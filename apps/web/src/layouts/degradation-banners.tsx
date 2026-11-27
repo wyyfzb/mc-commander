@@ -1,5 +1,7 @@
 /**
- * DegradationBanners —— 降级横幅组（连接降级与数据缺失的诚实提示）
+ * DegradationBanners —— 全局横幅组（连接降级、数据缺失与版本落后的诚实提示）
+ * - 面板版本与本页构建版本不一致：这台页面加载的是旧 bundle，必须换新资产才能对上；
+ *   自动重新加载，更新完成后即使人已经离开「关于」页也不会把刷新留给用户
  * - WS 断开：已降级 HTTP 轮询 + 手动重连按钮；间隔取自 queries 的常量。文案只陈述
  *   「WS 断了」这一已知事实，不替 HTTP 侧打包票（面板是否同样不可达这里无从判定）
  * - 从未连上（冷启动即断线 / 反代未放行 Upgrade）且连接超宽限期：顶栏只会停在
@@ -12,6 +14,7 @@
  *   故不给「前往启用」这类界面做不到的出口，只写实情与动作）
  * 设计纪律：NoticeBanner 四色 token；禁用文案值一律由代码常量拼接，不写死
  */
+import { useEffect } from 'react'
 import { CloudDownload, RefreshCw, ShieldAlert, WifiOff } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
@@ -19,7 +22,8 @@ import { getSocketSingleton } from '@/hooks/use-server-socket'
 import { useServerStore } from '@/stores/server'
 import { useConnectionStore } from '@/stores/connection'
 import { useDeployStatusFallback } from '@/features/instances/hooks/use-deploy-status-fallback'
-import { FALLBACK_POLL_INTERVAL_MS } from '@/api/queries'
+import { FALLBACK_POLL_INTERVAL_MS, usePanelHealth } from '@/api/queries'
+import { hasAttemptedAutoReload, scheduleAutoReload } from '@/lib/panel-update-reload'
 import { DEPLOY_STAGE_LABELS, useDeployStore } from '@/stores/deploy'
 
 export function DegradationBanners() {
@@ -33,6 +37,23 @@ export function DegradationBanners() {
   // 部署进度常驻：向导可关而服务端仍在跑，进度须在关窗后仍可见
   const deploying = useDeployStore((s) => s.deploying)
   const progress = useDeployStore((s) => s.progress)
+  // 面板更新后服务端版本变了、本页 bundle 还是旧版：1 分钟一查（聚焦时也会重取）
+  const health = usePanelHealth({ refetchInterval: 60_000 })
+  const serverVersion = health.data?.version
+  const pageOutdated = connectionReady && serverVersion != null && serverVersion !== __APP_VERSION__
+  /** 本页加载前已经为该版本自动刷新过：刷新后仍是旧界面，才需要手动兜底 */
+  const autoReloadBlocked =
+    pageOutdated && serverVersion != null && hasAttemptedAutoReload(serverVersion)
+
+  // 面板换了新版本、本页仍是旧 bundle：自动重新加载，不把刷新留给用户。
+  // 3 秒延迟只为让横幅可被看见；卸载时清定时器，避免快速导航后残留回调。
+  useEffect(() => {
+    if (!pageOutdated || serverVersion == null) return
+    const timer = scheduleAutoReload(serverVersion)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [pageOutdated, serverVersion])
 
   const wsDown = connectionReady && !socketConnected && (hasConnectedOnce || connectStalled)
   const rconDown =
@@ -40,10 +61,28 @@ export function DegradationBanners() {
     status.startupState !== 'starting' &&
     status.capabilities.rcon === false
 
-  if (!deploying && !wsDown && !rconDown) return null
+  if (!deploying && !wsDown && !rconDown && !pageOutdated) return null
 
   return (
     <div className="flex shrink-0 flex-col gap-1.5 px-4 pt-2">
+      {pageOutdated && (
+        <NoticeBanner variant="info" icon={RefreshCw}>
+          <span className="flex items-center justify-between gap-3">
+            <span className="min-w-0">
+              <b>面板版本 v{serverVersion}</b> ·{' '}
+              {autoReloadBlocked
+                ? `当前页面仍是 v${__APP_VERSION__}，自动重新加载没有换上新界面`
+                : `当前页面是 v${__APP_VERSION__}，正在自动重新加载新界面…`}
+            </span>
+            {autoReloadBlocked && (
+              <NoticeBannerAction onClick={() => window.location.reload()}>
+                <RefreshCw className="size-3" aria-hidden />
+                重新加载
+              </NoticeBannerAction>
+            )}
+          </span>
+        </NoticeBanner>
+      )}
       {deploying && (
         <NoticeBanner variant="neutral" icon={CloudDownload}>
           <span className="flex items-center justify-between gap-3">

@@ -1,9 +1,10 @@
 /**
- * UpdateCheckSection 测试（走 MSW，四态各自可辨）：
+ * UpdateCheckSection 测试（走 MSW，各态可辨）：
  * - 加载中：spinner + 文案
  * - 已是最新：绿色勾 + 当前版本
  * - 有更新：黄色提示 + 版本号 + releases 外链 + 「立即更新」
  * - 检查失败：不留白，给「没查到最新版本」+ 重试（点重试会重新发请求）
+ * - 更新提交后：等待态（目标版本 + 已等待）／面板带新版本回来 → 提示刷新页面
  * 版本数据为虚构值，与真实发布版本无关。
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
@@ -16,6 +17,8 @@ import { handlers } from '@tests/support/handlers'
 import { UpdateCheckSection } from '@/features/settings/components/update-check-section'
 import { useConnectionStore } from '@/stores/connection'
 
+const APP_VERSION = __APP_VERSION__
+
 const server = setupServer(...handlers)
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterAll(() => server.close())
@@ -27,6 +30,8 @@ beforeEach(() => {
     apiKey: 'demo-key-123',
     status: 'ready',
   })
+  // 自动重载的「已尝试版本」落在 sessionStorage；逐用例清掉，避免串味
+  sessionStorage.clear()
 })
 
 function ok(data: unknown) {
@@ -119,15 +124,16 @@ describe('UpdateCheckSection', () => {
   })
 })
 
-/* 面板内自更新：更新由 root 单元在面板进程之外执行，前端只负责把 tag 交上去。
-   面板此刻会被停掉，故前端不等结果——点完给「已开始」并锁住按钮即可。 */
+/* 面板内自更新：更新由 root 单元在面板进程之外执行，前端只负责把 tag 交上去，
+   随后轮询 /health 直到面板带着新版本回来。 */
 describe('UpdateCheckSection · 立即更新', () => {
-  function updateFlow({ status = 200 } = {}) {
+  function updateFlow({ status = 200, healthVersion = APP_VERSION } = {}) {
     let payload: unknown = null
     server.use(
       http.get('*/api/v1/check-update', () =>
         ok({ current: '0.9.0', latest: '0.9.1', hasUpdate: true }),
       ),
+      http.get('*/health', () => ok({ status: 'ok', version: healthVersion })),
       http.post('*/api/v1/panel/update', async ({ request }) => {
         payload = await request.json()
         if (status !== 200) {
@@ -161,12 +167,26 @@ describe('UpdateCheckSection · 立即更新', () => {
     await waitFor(() => expect(getPayload()).toEqual({ tag: 'v0.9.1' }))
   })
 
-  it('提交成功后按钮锁住并说「正在更新」，避免重复触发', async () => {
+  it('提交成功后进入等待态：显示目标版本与已等待时长，按钮不再可点', async () => {
     const user = userEvent.setup()
     updateFlow()
     renderSection()
     await user.click(await screen.findByRole('button', { name: '立即更新' }))
-    expect(await screen.findByRole('button', { name: '正在更新…' })).toBeDisabled()
+    expect(await screen.findByText('正在更新到 v0.9.1…')).toBeInTheDocument()
+    expect(screen.getByText(/已等待 \d+ 秒/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /立即更新|正在更新/ })).not.toBeInTheDocument()
+  })
+
+  it('面板带回新版本：页面自动重新加载，不要求用户点刷新', async () => {
+    const user = userEvent.setup()
+    // 面板重启后 /health 返回目标版本（虚构值，与真实版本无关）
+    updateFlow({ healthVersion: '0.9.1' })
+    renderSection()
+    await user.click(await screen.findByRole('button', { name: '立即更新' }))
+    expect(await screen.findByText('已更新到 v0.9.1')).toBeInTheDocument()
+    expect(screen.getByText('正在自动重新加载新界面…')).toBeInTheDocument()
+    // 刷新是自动的：正常路径不出现任何「刷新/重新加载」按钮
+    expect(screen.queryByRole('button', { name: /刷新|重新加载/ })).not.toBeInTheDocument()
   })
 
   it('提交失败时按钮解锁，用户可以重试', async () => {

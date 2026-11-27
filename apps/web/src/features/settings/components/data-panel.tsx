@@ -3,6 +3,9 @@
  *
  * 三种意图分开呈现，因为它们对数据的处置相反：停用（全留）、导出（全留且带走）、
  * 彻底删除（默认全删，可勾选保留存档）。
+ *
+ * 版本更新与运行环境不在这里：它们回答「这台面板在跑什么版本 / 该不该换」，
+ * 不处置数据，归「关于」页。
  */
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -18,8 +21,6 @@ import {
 } from '@/api/panel'
 import { DangerZonePanel, RemovalProgress } from './danger-zone-panel'
 import { MigrateDataSection } from './migrate-data-section'
-import { UpdateCheckSection } from './update-check-section'
-import { RuntimeStatusSection } from './runtime-status-section'
 
 export function DataPanel() {
   const config = useConnectionStore()
@@ -117,10 +118,6 @@ export function DataPanel() {
         removeError={removeError}
         onRemove={(payload) => removeMutation.mutate(payload)}
       />
-      {/* 面板自身的版本与运行环境：与上面几项同属「这台面板自身」，不是「关于」的
-          静态介绍——用户来这里是为了判断「要不要更新 / 环境有没有问题」 */}
-      <UpdateCheckSection />
-      <RuntimeStatusSection />
     </div>
   )
 }

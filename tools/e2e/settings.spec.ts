@@ -4,7 +4,7 @@ import { test, expect, type Page } from '@playwright/test'
 
 /**
  * 设置页 E2E（数据源：同目录 mock-server.mjs，实例数据为结构占位虚构内容）
- * 验收：子导航五页 / 连接表单保存 / 界面偏好 / 通知两组开关 / 推送与记录入口 / 关于弹窗
+ * 验收：子导航六页 / 连接表单保存 / 界面偏好 / 通知两组开关 / 推送与记录入口 / 关于子页
  * 备份是侧栏一级页面，其 e2e 在 backups.spec.ts
  */
 
@@ -45,21 +45,24 @@ async function mockApiKeyChannel(page: Page, enabled: boolean) {
 }
 
 test.describe('设置页', () => {
-  test('子导航：五子页 + 默认重定向连接与外观', async ({ page }) => {
+  test('子导航：六子页 + 默认重定向连接与外观', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/settings')
     // /settings → 重定向 /settings/device
     await expect(page).toHaveURL(/\/settings\/device/)
-    // 五项：分组判据是「换设备跟不跟过来」，不是到达频率
-    for (const label of ['连接与外观', '登录与密码', '通知', '推送与记录', '数据与卸载']) {
+    // 六项：分组判据是「换设备跟不跟过来」，不是到达频率
+    for (const label of ['连接与外观', '登录与密码', '通知', '推送与记录', '数据与卸载', '关于']) {
       await expect(page.getByRole('link', { name: label })).toBeVisible()
     }
     await expect(page.getByRole('link', { name: '连接与外观' })).toHaveAttribute(
       'aria-current',
       'page',
     )
-    // 关于不在子导航里（纯静态信息，走弹窗），但入口仍在：导航末尾的按钮
-    await expect(page.getByRole('button', { name: '关于' })).toBeVisible()
+    // 关于是路由子页，不再是弹窗入口
+    await expect(page.getByRole('link', { name: '关于' })).toHaveAttribute(
+      'href',
+      '/settings/about',
+    )
   })
 
   /**
@@ -354,25 +357,29 @@ test.describe('设置页', () => {
     await maybeShot(page, 'settings-notifications-dark.png')
   })
 
-  test('关于：从设置子导航打开弹窗（版本与链接）', async ({ page }) => {
+  test('关于：子页展示版本、链接与更新/运行环境', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/settings/device')
-    await page.getByRole('button', { name: '关于' }).click()
-    // 弹窗以标题承担可访问名
-    const dialog = page.getByRole('dialog', { name: 'MC Commander' })
-    await expect(dialog).toBeVisible()
+    await page.getByRole('link', { name: '关于' }).click()
+    await expect(page).toHaveURL(/\/settings\/about/)
+    // 页面头（h2）与卡片里的应用名（h3）分层
+    await expect(page.getByRole('heading', { name: '关于', level: 2 })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'MC Commander', level: 3 })).toBeVisible()
     // 精确匹配版本徽章：更新检查卡也有「当前 v…」，模糊匹配会命中两个
-    await expect(dialog.getByText(`v${APP_VERSION}`, { exact: true })).toBeVisible()
-    await expect(dialog.getByText('开源项目', { exact: true })).toBeVisible()
-    await expect(dialog.getByText('基于 AGPL-3.0 协议开源')).toBeVisible()
+    await expect(page.getByText(`v${APP_VERSION}`, { exact: true })).toBeVisible()
+    await expect(page.getByText('开源项目', { exact: true })).toBeVisible()
+    await expect(page.getByText('基于 AGPL-3.0 协议开源')).toBeVisible()
     // 外链（GitHub 主仓与 Gitee 镜像）
-    const repoLink = dialog.getByRole('link', { name: /GitHub 仓库/ })
+    const repoLink = page.getByRole('link', { name: /GitHub 仓库/ })
     await expect(repoLink).toHaveAttribute('href', /github\.com\/wyyfzb\/mc-commander/)
     await expect(repoLink).toHaveAttribute('target', '_blank')
-    const giteeLink = dialog.getByRole('link', { name: /Gitee 镜像仓库/ })
+    const giteeLink = page.getByRole('link', { name: /Gitee 镜像仓库/ })
     await expect(giteeLink).toHaveAttribute('href', /gitee\.com\/wyyfzb\/mc-commander/)
     await expect(giteeLink).toHaveAttribute('target', '_blank')
-    await expect(dialog.getByText('© 2026 MC_Commander · AGPL-3.0')).toBeVisible()
-    await maybeShot(page, 'settings-about-dialog-dark.png')
+    await expect(page.getByText('© 2026 MC_Commander · 社区开源项目')).toBeVisible()
+    // 更新与运行环境住在这里，不在「数据与卸载」
+    await expect(page.getByText('已是最新版本')).toBeVisible()
+    await expect(page.getByText('运行环境正常')).toBeVisible()
+    await maybeShot(page, 'settings-about-dark.png')
   })
 })

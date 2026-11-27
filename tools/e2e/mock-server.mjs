@@ -17,6 +17,7 @@
  */
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 // Node.js 24 可加载契约源码；E2E 的构建任务不产出 schemas/dist。
 /** @type {typeof import('../../apps/schemas/src/auth.ts')} */
@@ -27,6 +28,14 @@ const {
 } = await import(new URL('../../apps/schemas/src/auth.ts', import.meta.url).href)
 
 const PORT = Number(process.env.MOCK_PORT) || 5198
+
+/**
+ * 前端构建版本（apps/web/package.json）。/health 与 check-update 都用它：
+ * 两处与页面 hero 的版本徽章同源，避免「关于页显示 v0.14.0、更新卡说当前 v0.9.0」。
+ */
+const APP_VERSION = JSON.parse(
+  readFileSync(new URL('../../apps/web/package.json', import.meta.url), 'utf-8'),
+).version
 
 // 崩溃历史夹具：时间固定在 2026-10 上旬，与其余 mock 数据的「现在」同一档（相对时间才显示得出
 // 1 天前 / 6 天前）。文件名与消息均为虚构值。
@@ -802,9 +811,24 @@ const server = createServer((req, res) => {
       )
     }
 
+    // 面板健康检查（公开端点，无需凭据）：版本与前端构建同源，
+    // 默认不触发「面板已是新版、刷新页面」横幅
+    if (path === '/health') return res.end(ok({ status: 'ok', version: APP_VERSION }))
+
     // 更新检查：mock 的版本与 package.json 同档，故恒为「已是最新」
     if (path === '/api/v1/check-update')
-      return res.end(ok({ current: '0.9.0', latest: '0.9.0', hasUpdate: false }))
+      return res.end(ok({ current: APP_VERSION, latest: APP_VERSION, hasUpdate: false }))
+    // 运行环境（关于页）：返回与当前 mock 版本同档的健康态
+    if (path === '/api/v1/panel/runtime')
+      return res.end(
+        ok({
+          current: 'v24.22.2',
+          latest: 'v24.22.2',
+          hasUpdate: false,
+          managed: true,
+          reason: null,
+        }),
+      )
     if (path === '/api/v1/overview') return res.end(ok(overview))
     if (path === '/api/v1/system-stats') return res.end(ok(systemStats))
     // ── 安全主线：auth 端点（登录 e2e 用；mock 固定凭据，严禁真实密码） ──
