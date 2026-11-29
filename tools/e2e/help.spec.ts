@@ -104,14 +104,14 @@ test.describe('站内帮助·排障', () => {
     await setupConnection(page)
     await page.goto('/help')
 
-    // 「运行中」在侧栏状态行等处也有 ⇒ 断言限定在自检卡内
+    // 「已就绪」在侧栏状态行等处也有 ⇒ 断言限定在自检卡内
     const check = page.getByTestId('self-check')
     // mock 里唯一需要注意的项是「面板自身错误 记录 2 条」（崩溃记录在 24 小时窗口外 ⇒ 正常）
     await expect(check.getByText('记录 2 条')).toBeVisible()
-    await expect(check.getByText('运行中')).toHaveCount(0)
+    await expect(check.getByText('已就绪')).toHaveCount(0)
 
     await check.getByRole('button', { name: /其余 \d+ 项正常/ }).click()
-    await expect(check.getByText('运行中')).toBeVisible()
+    await expect(check.getByText('已就绪')).toBeVisible()
   })
 
   test('自检的出路是可用的页内锚点：点了目标真的进视口', async ({ page }) => {
