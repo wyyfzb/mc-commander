@@ -598,6 +598,27 @@ describe('DeployDialog 取消部署', () => {
     expect(screen.getByText(/推荐 4 GB；这台机器还要再开别的服，就选小一点/)).toBeInTheDocument()
   })
 
+  it('拖动内存滑块后提交带单位的 JVM 串：裸数字会变成非法堆参数', async () => {
+    renderDialog()
+    const user = userEvent.setup()
+
+    await waitVersion()
+    await user.click(screen.getByRole('button', { name: '下一步' }))
+    const slider = screen.getByRole('slider', { name: '内存分配' })
+    slider.focus()
+    await user.keyboard('{ArrowRight}')
+    // 推荐 8G 上移半档：显示与提交都必须带单位（-Xmx8.5 不是合法堆参数）
+    expect(screen.getByText('8.5 GB')).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('实例名称'), '我的生存服')
+    await user.click(screen.getByRole('button', { name: '下一步' }))
+    await user.click(screen.getByRole('checkbox', { name: /Minecraft EULA/ }))
+    await user.click(screen.getByRole('button', { name: '部署并启动' }))
+
+    expect(await screen.findByText('部署成功')).toBeInTheDocument()
+    expect(deployMock.lastBody?.maxMemory).toBe('8704M')
+  })
+
   it('内存已分完：给出超卖警示并阻断「下一步」', async () => {
     overviewMock.instances = [
       {

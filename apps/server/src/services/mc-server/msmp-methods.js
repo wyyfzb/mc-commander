@@ -218,7 +218,7 @@ export function saveWorld({ force = false } = {}) {
         this,
         'save-all flush',
         5000,
-        /^Saved the (?:game|world)[.!]?$/,
+        /Saved the (?:game|world)[.!]?/,
         '保存世界未成功：服务端未确认落盘',
       ),
   );
@@ -227,8 +227,8 @@ export function saveWorld({ force = false } = {}) {
 export function setAutoSave(enabled) {
   const message = `服务端未确认自动保存已${enabled ? '开启' : '关闭'}`;
   const confirmation = enabled
-    ? /^(?:Automatic saving is now enabled|Saving is already turned on)[.!]?$/
-    : /^(?:Automatic saving is now disabled|Saving is already turned off)[.!]?$/;
+    ? /Automatic saving is now enabled|Saving is already turned on/
+    : /Automatic saving is now disabled|Saving is already turned off/;
   return this._writeViaPreferredChannel(
     {
       method: 'minecraft:serversettings/autosave/set',
@@ -243,10 +243,9 @@ export function setAutoSave(enabled) {
 
 async function runConfirmedSaveCommand(instance, command, timeout, confirmation, message) {
   const reply = await instance.sendCommandWithResponse(command, { timeout });
-  if (
-    typeof reply !== 'string' ||
-    !reply.split(/\r?\n/).some((line) => confirmation.test(line.trim()))
-  ) {
+  // RCON 把「Saving the game…」与「Saved the game」拼成同一行且不留分隔符（26.3/1.21.4 实测），
+  // 故确认文本在整段回包内匹配，不按行锚定
+  if (typeof reply !== 'string' || !confirmation.test(reply)) {
     throw new Error(message);
   }
 }

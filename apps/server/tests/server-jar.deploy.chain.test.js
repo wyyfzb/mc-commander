@@ -1165,6 +1165,42 @@ describe('POST /instances/deploy · 下载异常与核心回退', () => {
     );
   });
 
+  it('maxMemory 用 M 单位：最小堆按同一单位折算，不产生 NaNG', async () => {
+    testState.latestBuild = {
+      downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
+    };
+    const { app } = buildApp();
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: 'MB Memory Server',
+      maxMemory: '3072M',
+    });
+
+    expect(res.status).toBe(200);
+    const config = JSON.parse(
+      fs.readFileSync(`${testState.serversDir}/${res.body.data.id}/instance.json`, 'utf8'),
+    );
+    expect(config.maxMemory).toBe('3072M');
+    expect(config.minMemory).toBe('1536M');
+  });
+
+  it('maxMemory 缺单位 → 400 且不落盘（避免创建永远起不来的实例）', async () => {
+    const { app } = buildApp();
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: 'Bad Memory Server',
+      maxMemory: '2.5',
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toContain('Invalid maxMemory');
+    expect(fs.readdirSync(testState.serversDir)).toHaveLength(0);
+  });
+
   it('purpur：真实 hashType=md5 → 按 md5 校验通过（上游只给 md5）', async () => {
     const jarMd5 = crypto.createHash('md5').update(JAR_BYTES).digest('hex');
     testState.latestBuild = {

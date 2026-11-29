@@ -311,6 +311,15 @@ describe('存档与停机', () => {
     expect(inst.sendCommandWithResponse).toHaveBeenCalledWith('save-all flush', { timeout: 5000 });
   });
 
+  it('26.3 RCON 把开始与完成提示拼成一行时仍确认落盘', async () => {
+    const inst = withMethods(null);
+    inst.sendCommandWithResponse = vi.fn(
+      async () => 'Saving the game (this may take a moment!)Saved the game',
+    );
+
+    await expect(inst.saveWorld()).resolves.toBe('command');
+  });
+
   it('存档未被确认 ⇒ 报错', async () => {
     const inst = withMethods(false);
 

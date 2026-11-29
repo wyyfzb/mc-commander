@@ -16,6 +16,7 @@ import {
 import config from '../config.js';
 import { error, ErrorCodes, AppError } from '../utils/response.js';
 import { getRecommendedJavaVersion } from '../utils/java-detector.js';
+import { parseMemoryMb, formatMemoryMb } from '../utils/memory.js';
 import { ensureJavaRuntime } from '../services/java-runtime.service.js';
 import { readJarVersionInfo } from '../services/mc-server/jar-version.js';
 import { InstanceModel } from '../db/index.js';
@@ -570,6 +571,22 @@ export function createServerJarRoutes(serverManager) {
           );
       }
 
+      // 内存串直接进 -Xms/-Xmx：非法形态会让实例创建成功却永远起不来，
+      // 故在落盘前 fail-closed（缺省与空串沿用默认 2G）
+      const ramSize =
+        typeof maxMemory === 'string' && maxMemory.trim() !== '' ? maxMemory.trim() : '2G';
+      const maxMemoryMb = parseMemoryMb(ramSize);
+      if (maxMemoryMb === null) {
+        return res
+          .status(400)
+          .json(
+            error(
+              ErrorCodes.VALIDATION_ERROR,
+              `Invalid maxMemory: ${maxMemory}. Expected value like 2G or 1024M`,
+            ),
+          );
+      }
+
       // 重复部署门控（路由层纵深防御）：页面残留的「部署中」进度、重连补发或断线期间的
       // 兜底查询都可能让客户端误判服务端空闲；此处以服务端注册表为准拒绝并发部署
       if (isDeployInFlight(serverManager)) {
@@ -702,7 +719,6 @@ export function createServerJarRoutes(serverManager) {
           }
         }
 
-        const ramSize = maxMemory || '2G';
         // jar 内 version.json 的 java_version 是权威值（vanilla/paper 均带；Forge 安装器读不到），
         // 读不到才退回与版本列表同一套推荐表
         const jarJavaVersion = readJarVersionInfo(jarPath)?.javaVersion ?? null;
@@ -812,7 +828,9 @@ export function createServerJarRoutes(serverManager) {
           type: deployMeta.type,
           jarFile,
           maxMemory: ramSize,
-          minMemory: Math.max(Math.floor(ramSize.replace('G', '')) / 2, 1) + 'G',
+          minMemory: formatMemoryMb(
+            Math.max(Math.floor(maxMemoryMb / 2), Math.min(1024, maxMemoryMb)),
+          ),
           mcVersion,
           loaderVersion: loaderVersion || undefined,
           javaVersion,

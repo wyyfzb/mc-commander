@@ -137,6 +137,48 @@ describe('Status Routes', () => {
       expect(res.body.data.id).toBe('s1');
     });
 
+    it('内存串缺单位 → 400，不落库（避免把起不来的配置写进实例）', async () => {
+      vi.clearAllMocks();
+      const instance = {
+        id: 's1',
+        name: 'S1',
+        startCommand: null,
+        javaPath: 'java',
+        maxMemory: '8G',
+        minMemory: '4G',
+        jarFile: null,
+        toStatus: () => ({ id: 's1', name: 'S1' }),
+      };
+      mockManager.getInstance.mockReturnValue(asInstance(instance));
+
+      const res = await request(app).put('/api/instances/s1').send({ maxMemory: '8.5' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('maxMemory 必须是带单位的内存值');
+      expect(InstanceModel.update).not.toHaveBeenCalled();
+    });
+
+    it('minMemory 大于 maxMemory → 400（-Xms 大于 -Xmx 会直接启动失败）', async () => {
+      vi.clearAllMocks();
+      const instance = {
+        id: 's1',
+        name: 'S1',
+        startCommand: null,
+        javaPath: 'java',
+        maxMemory: '8G',
+        minMemory: '4G',
+        jarFile: null,
+        toStatus: () => ({ id: 's1', name: 'S1' }),
+      };
+      mockManager.getInstance.mockReturnValue(asInstance(instance));
+
+      const res = await request(app).put('/api/instances/s1').send({ minMemory: '9G' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('minMemory 不能大于 maxMemory');
+      expect(InstanceModel.update).not.toHaveBeenCalled();
+    });
+
     it('should record INSTANCE_UPDATE audit with changed field list', async () => {
       vi.clearAllMocks();
       const instance = {

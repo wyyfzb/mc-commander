@@ -339,7 +339,7 @@ describe('在线备份保存屏障', () => {
         async (command) =>
           ({
             'save-off': 'Automatic saving is now disabled',
-            'save-all flush': 'Saving the game (this may take a moment!)\nSaved the game',
+            'save-all flush': 'Saving the game (this may take a moment!)Saved the game',
             'save-on': 'Automatic saving is now enabled',
           })[command],
       ),

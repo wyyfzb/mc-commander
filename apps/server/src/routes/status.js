@@ -8,6 +8,7 @@ import { InstanceModel, BackupModel } from '../db/index.js';
 import config from '../config.js';
 import { atomicWriteFile, isEulaAccepted, syncInstanceJson } from '../services/mc_server.js';
 import { recordAudit, AuditActions } from '../utils/audit.js';
+import { parseMemoryMb } from '../utils/memory.js';
 import {
   commandResponseSchema,
   instanceStatusListSchema,
@@ -400,6 +401,26 @@ export function createStatusRoutes(serverManager) {
           }
         }
         updates.jvmArgs = jvmArgs;
+      }
+      // 内存串直接进 -Xms/-Xmx：非法形态或 min > max 会让实例下次启动才失败，
+      // 故在落盘前 fail-closed
+      for (const key of ['maxMemory', 'minMemory']) {
+        if (body[key] !== undefined && parseMemoryMb(body[key]) === null) {
+          return res
+            .status(400)
+            .json(
+              error(ErrorCodes.VALIDATION_ERROR, `${key} 必须是带单位的内存值（如 2G、1024M）`),
+            );
+        }
+      }
+      if (body.maxMemory !== undefined || body.minMemory !== undefined) {
+        const maxMb = parseMemoryMb(body.maxMemory ?? instance.maxMemory);
+        const minMb = parseMemoryMb(body.minMemory ?? instance.minMemory);
+        if (maxMb !== null && minMb !== null && minMb > maxMb) {
+          return res
+            .status(400)
+            .json(error(ErrorCodes.VALIDATION_ERROR, 'minMemory 不能大于 maxMemory'));
+        }
       }
       // 允许更新的字段（驼峰命名，与 InstanceModel.FIELD_TO_COLUMN 对应）
       const allowedFields = [

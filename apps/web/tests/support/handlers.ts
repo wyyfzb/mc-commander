@@ -619,7 +619,7 @@ export const deployMock: {
   started: boolean
   /** 服务端回报的收尾未完成项 */
   warnings: string[]
-  lastBody: { eula?: boolean } | null
+  lastBody: { eula?: boolean; maxMemory?: string } | null
 } = {
   shouldFail: false,
   cancelEcho: false,
