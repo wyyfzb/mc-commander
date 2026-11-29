@@ -4,7 +4,7 @@
  * 提供 key 工厂 + 基础 hook（overview/system-stats/logs 等）；
  * 各领域 queries.ts 见 features/<domain>/queries.ts
  */
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type UseQueryOptions } from '@tanstack/react-query'
 import { apiGet } from './client'
 import { fetchAuthCapabilities } from './auth'
 import { fetchHttpsStatus } from './https'
@@ -23,6 +23,7 @@ import type {
   UpdateCheckResult,
 } from './types'
 import { apiGetAuditLogsPage, apiGetCommandHistoryPage, type AuditQueryParams } from './audit'
+import { apiPanelHealth, type PanelHealth } from './panel'
 
 /**
  * WS 断开时的保底轮询间隔（毫秒）。单一事实源：degradation-banners 的
@@ -85,6 +86,8 @@ export const queryKeys = {
   webhooks: () => [...queryKeys.all, 'webhooks'] as const,
   webhookDeliveries: (id: number) => [...queryKeys.all, 'webhooks', id, 'deliveries'] as const,
   checkUpdate: () => [...queryKeys.all, 'check-update'] as const,
+  /** 面板 /health 的版本号；按面板地址细分（换面板必须重取） */
+  panelHealth: (baseUrl: string) => [...queryKeys.all, 'panel-health', baseUrl] as const,
   /** 管理员活跃会话列表（登录与密码面板，30s 轮询） */
   authSessions: () => [...queryKeys.all, 'auth-sessions'] as const,
   /** 两步验证状态（登录与密码面板；挂靠/关闭成功后失效重取） */
@@ -260,6 +263,32 @@ export function useCheckUpdate() {
     queryFn: ({ signal }) => apiGet<UpdateCheckResult>('/api/v1/check-update', config, signal),
     enabled: config.status === 'ready',
     staleTime: 3_600_000,
+  })
+}
+
+/**
+ * 面板健康检查（`/health` 的版本号）。
+ *
+ * 两个消费面共用一个 query key：更新等待期 3s 轮询，直到面板带着新版本回来；
+ * 其余时间 60s 一轮（窗口聚焦时 React Query 也会重取），发现服务端版本与本页
+ * 构建版本不一致就提示刷新。`retry: false`：面板重启期间失败是预期态，
+ * 立即失败语义比「重试几次才知道」更贴合等待进度。
+ */
+export function usePanelHealth({
+  enabled = true,
+  refetchInterval = false,
+}: {
+  enabled?: boolean
+  refetchInterval?: UseQueryOptions<PanelHealth, Error>['refetchInterval']
+} = {}) {
+  const config = useConnectionStore()
+  return useQuery({
+    queryKey: queryKeys.panelHealth(config.baseUrl),
+    queryFn: ({ signal }) => apiPanelHealth(config, signal),
+    enabled: enabled && config.status === 'ready',
+    staleTime: 30_000,
+    refetchInterval,
+    retry: false,
   })
 }
 

@@ -30,6 +30,7 @@ import {
   taskRunHistorySchema,
   updateCheckResultSchema,
   authPasswordChangeRequestBodySchema,
+  panelRuntimeStatusSchema,
 } from '@mc-commander/schemas'
 
 /**
@@ -905,6 +906,20 @@ export const handlers = [
         latest: null,
         hasUpdate: false,
         offline: true,
+      }),
+    ),
+  ),
+  // 面板健康检查（公开端点）：默认回本页构建版本，不触发「版本落后」横幅
+  http.get('*/health', () => ok({ status: 'ok', version: __APP_VERSION__ })),
+  // 运行环境（关于页）：默认健康态
+  http.get('*/api/v1/panel/runtime', () =>
+    ok(
+      panelRuntimeStatusSchema.parse({
+        current: 'v24.22.2',
+        latest: 'v24.22.2',
+        hasUpdate: false,
+        managed: true,
+        reason: null,
       }),
     ),
   ),

@@ -4,6 +4,7 @@ import { AppShell } from '@/layouts/app-shell'
 import { hasUsableCredentials } from '@/stores/connection'
 import { installSessionExpiryHandler } from '@/lib/session-expiry'
 import {
+  AboutSettingsPage,
   DataSettingsPage,
   AccountSettingsPage,
   DeviceSettingsPage,
@@ -107,6 +108,7 @@ export const router = createBrowserRouter([
           { path: 'notifications', Component: NotificationsSettingsPage },
           { path: 'integration', Component: IntegrationSettingsPage },
           { path: 'data', Component: DataSettingsPage },
+          { path: 'about', Component: AboutSettingsPage },
         ],
       },
       { path: '*', loader: () => redirect('/dashboard') },

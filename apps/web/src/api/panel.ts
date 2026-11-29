@@ -18,6 +18,33 @@ export function apiPanelData(config: ConnectionConfig) {
   return apiGet<{ items: PanelDataItem[] }>('/api/v1/panel/data', config)
 }
 
+export interface PanelHealth {
+  /** 面板进程当前运行的版本（已去掉 v 前缀，与 __APP_VERSION__ 同口径） */
+  version: string
+}
+
+/**
+ * 读取面板 `/health` 的版本号（公开端点，不带凭据）。
+ *
+ * 不能走 apiGet：`/health` 不在 `/api` 前缀下，也不需要认证；它的用途是判断
+ * **面板进程是否已经换成新版本**——更新等待与「页面还是旧界面」的提示都依赖它。
+ * 面板重启期间请求失败即视为「还没回来」，由调用方决定继续等多久。
+ */
+export async function apiPanelHealth(
+  config: ConnectionConfig,
+  signal?: AbortSignal,
+): Promise<PanelHealth> {
+  const base = config.baseUrl.replace(/\/+$/, '')
+  const res = await fetch(`${base}/health`, { cache: 'no-store', signal })
+  if (!res.ok) throw new Error(`健康检查失败（HTTP ${res.status}）`)
+  const body = (await res.json()) as { data?: { version?: unknown } }
+  const version = body?.data?.version
+  if (typeof version !== 'string' || version.length === 0) {
+    throw new Error('健康检查响应缺少版本号')
+  }
+  return { version: version.replace(/^v/, '') }
+}
+
 /**
  * 数据目录迁移：把某一类数据搬到另一个分区。
  *

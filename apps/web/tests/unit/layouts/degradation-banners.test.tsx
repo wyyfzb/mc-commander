@@ -18,6 +18,7 @@ import { useDeployStore } from '@/stores/deploy'
 import { FALLBACK_POLL_INTERVAL_MS } from '@/api/queries'
 import { WS_HANDSHAKE_GRACE_MS } from '@/features/instances/hooks/use-deploy-status-fallback'
 import * as instancesApi from '@/api/instances'
+import * as panelApi from '@/api/panel'
 import { DegradationBanners } from '@/layouts/degradation-banners'
 import type { DeployStatusResponse } from '@/api/types'
 
@@ -64,6 +65,9 @@ describe('DegradationBanners', () => {
   beforeEach(() => {
     deployStatusImpl = () => Promise.resolve({ deploying: false })
     vi.spyOn(instancesApi, 'apiGetDeployStatus').mockImplementation(() => deployStatusImpl())
+    // 默认健康检查回本页构建版本：不触发「版本落后」横幅，避免干扰其余用例
+    vi.spyOn(panelApi, 'apiPanelHealth').mockResolvedValue({ version: __APP_VERSION__ })
+    sessionStorage.clear()
     useServerStore.setState({
       socketConnected: true,
       hasConnectedOnce: true,
@@ -82,6 +86,23 @@ describe('DegradationBanners', () => {
     renderBanners()
     expect(screen.queryByText(/WebSocket 已断开/)).not.toBeInTheDocument()
     expect(screen.queryByText(/RCON 未连接/)).not.toBeInTheDocument()
+  })
+
+  it('面板版本与本页构建版本不一致：自动重新加载（不要求用户点刷新）', async () => {
+    vi.mocked(panelApi.apiPanelHealth).mockResolvedValue({ version: '0.0.1' })
+    renderBanners()
+    expect(await screen.findByText(/面板版本 v0\.0\.1/)).toBeInTheDocument()
+    expect(screen.getByText(/正在自动重新加载新界面/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /重新加载|刷新/ })).not.toBeInTheDocument()
+  })
+
+  it('自动重新加载后仍是旧界面：显示一次手动兜底，不再循环刷新', async () => {
+    // 上一次加载已经为 0.0.1 自动刷新过（标记时间早于本次页面加载）
+    sessionStorage.setItem('mcs-auto-reload-version', JSON.stringify({ version: '0.0.1', at: 0 }))
+    vi.mocked(panelApi.apiPanelHealth).mockResolvedValue({ version: '0.0.1' })
+    renderBanners()
+    expect(await screen.findByText(/自动重新加载没有换上新界面/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /重新加载/ })).toBeInTheDocument()
   })
 
   it('WS 断开（曾连接过）：error 横幅 + 重连按钮 + 真实轮询间隔', () => {

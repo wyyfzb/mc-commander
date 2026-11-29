@@ -161,6 +161,12 @@ export default defineConfig({
         target: proxyTarget,
         changeOrigin: true,
       },
+      // 面板健康检查在 /api 前缀之外（服务端公开端点）；关于页的更新等待与
+      // 全局版本横幅都读它，dev/preview 必须一并转发到真实面板，否则会落到 SPA 兜底
+      '/health': {
+        target: proxyTarget,
+        changeOrigin: true,
+      },
       '/ws': {
         target: proxyTarget,
         ws: true,
@@ -172,6 +178,10 @@ export default defineConfig({
   preview: {
     proxy: {
       '/api': {
+        target: proxyTarget,
+        changeOrigin: true,
+      },
+      '/health': {
         target: proxyTarget,
         changeOrigin: true,
       },
