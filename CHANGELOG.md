@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/wyyfzb/mc-commander/compare/v0.15.0...v0.16.0) (2026-11-29)
+
+
+### Features
+
+* 新增圆形主题切换并修正实例运维结果 ([#721](https://github.com/wyyfzb/mc-commander/issues/721)) ([6096be5](https://github.com/wyyfzb/mc-commander/commit/6096be52aa2d9d0a3fd4f60ed5456fe949a8d059))
+
 ## [0.15.0](https://github.com/wyyfzb/mc-commander/compare/v0.14.0...v0.15.0) (2026-11-20)
 
 
