@@ -44,8 +44,7 @@ import {
 } from '@/lib/second-factor'
 import { useAuthStore } from '@/stores/auth'
 import { useConnectionStore } from '@/stores/connection'
-import { useUiStore } from '@/stores/ui'
-import { useResolvedTheme } from '@/hooks/use-resolved-theme'
+import { changeThemeFrom, useResolvedTheme } from '@/hooks/use-resolved-theme'
 import {
   assessPasswordStrength,
   STRENGTH_BAR_STYLES,
@@ -81,7 +80,7 @@ function StrengthBar({ score, label }: { score: number; label: string }) {
           />
         ))}
       </div>
-      <p className={cn('text-mcs-2xs font-medium', STRENGTH_TEXT_STYLES[score])}>
+      <p className={cn('text-mcs-xs font-medium', STRENGTH_TEXT_STYLES[score])}>
         密码强度：{label}
         {score > 0 && score < 3 && '（建议混合大小写字母、数字与符号）'}
       </p>
@@ -94,7 +93,6 @@ export function LoginPage() {
   const [searchParams] = useSearchParams()
   const returnTo = searchParams.get('returnTo') ?? '/dashboard'
   const theme = useResolvedTheme()
-  const toggleTheme = useUiStore((s) => s.toggleTheme)
 
   const [phase, setPhase] = useState<Phase>('probing')
   const [baseUrlOpen, setBaseUrlOpen] = useState(false)
@@ -278,7 +276,7 @@ export function LoginPage() {
       {/* 主题切换（本地偏好，与会话无关；登录态外仍可调） */}
       <button
         type="button"
-        onClick={toggleTheme}
+        onClick={(event) => changeThemeFrom(event.currentTarget)}
         aria-label={theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'}
         className="absolute right-4 top-4 z-(--mcs-z-local) rounded-mcs-md p-2 text-mcs-text-muted transition-colors hover:bg-mcs-state-hover hover:text-mcs-text-default"
       >
@@ -551,7 +549,7 @@ export function LoginPage() {
 
       {/* 底部辅助链接 */}
       <footer className="animate-mcs-fade-up mcs-delay-2 relative z-(--mcs-z-local) mt-6 flex flex-col items-center gap-1.5 text-center">
-        <p className="text-mcs-2xs text-mcs-text-muted">
+        <p className="text-mcs-xs text-mcs-text-muted">
           使用 API Key 直连（自动化 / 运维场景）？{' '}
           <Link
             to="/onboarding"

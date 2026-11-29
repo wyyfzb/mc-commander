@@ -14,40 +14,58 @@
  * - java-detector / db / config.serversDir（tmp 目录）：隔离宿主环境
  * - jar-download-guard / audit / validateBody：真实 import，语义原样
  */
-import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'node:os';
+import path from 'node:path';
+import { GAME_PORT_START, GAME_PORT_COUNT } from '@mc-commander/schemas';
 import express from 'express';
 import request from 'supertest';
 
 const testState = vi.hoisted(() => ({
   serversDir: null,
   spawnBehavior: 'exit0',
+  runtimeSpawnError: null,
+  onFirstLaunch: null,
   latestBuild: {},
   mcCoreVersions: [],
   mcCoreThrow: false,
   dbCreateError: null,
+  dbInstances: new Map(),
+  runtimeChildren: new Set(),
 }));
 
 const httpState = vi.hoisted(() => ({ jsonTable: {}, streamImpl: null }));
 
 vi.mock('../src/db/index.js', () => ({
   InstanceModel: {
-    create: vi.fn(() => {
+    create: vi.fn(({ type, ...fields }) => {
       if (testState.dbCreateError) throw testState.dbCreateError;
+      testState.dbInstances.set(fields.id, { ...fields, modLoader: type });
+      return fields.id;
     }),
+    getAll: vi.fn(() => [...testState.dbInstances.values()]),
+    getById: vi.fn((id) => testState.dbInstances.get(id)),
+    migrateFromJson: vi.fn((config, serverPath) => {
+      if (testState.dbInstances.has(config.id)) return false;
+      testState.dbInstances.set(config.id, { ...config, serverPath, modLoader: config.type });
+      return true;
+    }),
+    delete: vi.fn((id) => testState.dbInstances.delete(id)),
+    addUptime: vi.fn(),
     update: vi.fn(),
   },
   AuditLogModel: { create: vi.fn() },
+  CommandHistoryModel: {},
 }));
 
-vi.mock('../src/config.js', async () => {
-  const fsp = await import('node:fs/promises');
-  const os = await import('node:os');
-  const path = await import('node:path');
-  testState.serversDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'mcs-deploy-chain-'));
-  return { default: { serversDir: testState.serversDir } };
-});
+vi.mock('../src/config.js', () => ({ default: { serversDir: null } }));
+
+vi.mock('../src/services/port-allocator.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  probeBindable: vi.fn(async () => true),
+}));
 
 vi.mock('../src/utils/java-detector.js', () => ({
   getRecommendedJavaVersion: vi.fn(() => '21'),
@@ -56,13 +74,8 @@ vi.mock('../src/utils/java-detector.js', () => ({
 
 // 面板自供 Java：本组只验证部署主链，不触达真实运行时下载
 vi.mock('../src/services/java-runtime.service.js', () => ({
-  ensureJavaRuntime: vi.fn(async () => '/usr/bin/java'),
+  ensureJavaRuntime: vi.fn(async () => 'java'),
 }));
-
-vi.mock('../src/services/mc_server.js', async () => {
-  const fsSync = await import('node:fs');
-  return { atomicWriteFile: (p, c) => fsSync.writeFileSync(p, c) };
-});
 
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal();
@@ -70,18 +83,39 @@ vi.mock('child_process', async (importOriginal) => {
   return {
     ...actual,
     // 假 java/forge 进程：按 testState.spawnBehavior 决定退出/报错/挂起
-    spawn: vi.fn(() => {
+    spawn: vi.fn((_command, _args, options) => {
       const proc = new events.EventEmitter();
       proc.stdout = new events.EventEmitter();
       proc.stderr = new events.EventEmitter();
       proc.pid = 42424;
       proc.kill = vi.fn();
-      if (testState.spawnBehavior === 'exit0') queueMicrotask(() => proc.emit('exit', 0));
-      if (testState.spawnBehavior === 'exit1') queueMicrotask(() => proc.emit('exit', 1));
+      if (options.stdio) {
+        proc.stdin = new events.EventEmitter();
+        proc.stdin.write = vi.fn();
+        const spawnError = testState.runtimeSpawnError;
+        if (spawnError) {
+          proc.pid = undefined;
+          process.nextTick(() => proc.emit('error', spawnError));
+        } else {
+          testState.runtimeChildren.add(proc);
+          process.nextTick(() => proc.emit('spawn'));
+        }
+        return proc;
+      }
+      const exit = (code) => {
+        proc.emit('exit', code);
+        proc.emit('close', code);
+      };
+      if (testState.spawnBehavior === 'exit0') queueMicrotask(() => exit(0));
+      if (testState.spawnBehavior === 'exit1-with-logs') {
+        fs.mkdirSync(path.join(options.cwd, 'logs'));
+        queueMicrotask(() => exit(1));
+      }
       if (testState.spawnBehavior === 'error') {
+        proc.pid = undefined;
         queueMicrotask(() => proc.emit('error', new Error('spawn java ENOENT')));
       }
-      // 'hang'：不发射任何事件，等待测试用 fake timers 推进超时分支
+      testState.onFirstLaunch?.(proc);
       return proc;
     }),
   };
@@ -157,6 +191,10 @@ const { createServerJarRoutes } = await import('../src/routes/server-jar.js');
 const { ensureJavaRuntime } = await import('../src/services/java-runtime.service.js');
 const { InstanceModel, AuditLogModel } = await import('../src/db/index.js');
 const { errorHandler } = await import('../src/middleware/error_handler.js');
+const { default: config } = await import('../src/config.js');
+const { MCServerManager, MCServerInstance } = await import('../src/services/mc_server.js');
+const instanceIds = await import('../src/utils/instance-id.js');
+const { probeBindable, rconPortFor } = await import('../src/services/port-allocator.js');
 
 /** 注入假 jar 字节流的默认下载实现（可被单个用例覆写 httpState.streamImpl） */
 function defaultStreamImpl(jarBytes) {
@@ -180,25 +218,15 @@ const PAPER_URL = 'https://fill.papermc.io/v3';
 const JAR_BYTES = Buffer.from('fake-paper-server-jar-payload');
 const JAR_SHA256 = crypto.createHash('sha256').update(JAR_BYTES).digest('hex');
 
-/** 组装 app（与生产一致的路由 + 全局 errorHandler） */
+/** 组装真实部署路由和实例管理器，保留注册、运行态与事件转发。 */
 function buildApp() {
   const app = express();
+  const manager = new MCServerManager();
+  vi.spyOn(manager, 'emit');
   app.use(express.json());
-  // getInstance 供部署后的自动启动使用；按 id 返回同一个实例对象，
-  // 否则断言拿到的不是被调用过的那一个
-  const instanceById = new Map();
-  const mockManager = {
-    activeDeploys: new Map(),
-    emit: vi.fn(),
-    loadInstances: vi.fn(),
-    getInstance: vi.fn((id) => {
-      if (!instanceById.has(id)) instanceById.set(id, { start: vi.fn() });
-      return instanceById.get(id);
-    }),
-  };
-  app.use('/api', createServerJarRoutes(mockManager));
+  app.use('/api', createServerJarRoutes(manager));
   app.use(errorHandler);
-  return { app, manager: mockManager };
+  return { app, manager };
 }
 
 /** 从审计 mock 调用中取本次部署 instanceId（部署链路最早落库点） */
@@ -207,29 +235,31 @@ function lastDeployInstanceId() {
   return AuditLogModel.create.mock.calls[0][0].instanceId;
 }
 
-afterAll(async () => {
-  const fsp = await import('node:fs/promises');
-  if (testState.serversDir) {
-    await fsp.rm(testState.serversDir, { recursive: true, force: true });
-  }
-});
-
 beforeEach(() => {
   vi.clearAllMocks();
   testState.spawnBehavior = 'exit0';
+  testState.runtimeSpawnError = null;
+  testState.onFirstLaunch = null;
   testState.latestBuild = {};
   testState.mcCoreVersions = [];
   testState.mcCoreThrow = false;
   testState.dbCreateError = null;
+  testState.dbInstances.clear();
+  config.serversDir = testState.serversDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'mcs-deploy-chain-'),
+  );
   httpState.jsonTable = {};
   httpState.streamImpl = defaultStreamImpl(JAR_BYTES);
-  // 面板自供 Java：默认视为本机已满足，用例可覆盖
-  ensureJavaRuntime.mockImplementation(async () => '/usr/bin/java');
+  ensureJavaRuntime.mockResolvedValue('java');
+  vi.spyOn(MCServerInstance.prototype, '_detectPublicIp').mockResolvedValue(undefined);
 });
 
 afterEach(() => {
+  for (const child of testState.runtimeChildren) child.emit('exit', 0);
+  testState.runtimeChildren.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  fs.rmSync(testState.serversDir, { recursive: true, force: true });
 });
 
 describe('GET /versions 多核心版本分发', () => {
@@ -481,6 +511,298 @@ describe('POST /instances/deploy · loaderVersion 形态白名单', () => {
       // 上游夹具未就绪时是 502，此处只断言「没有被白名单拦下」
       expect(res.status).not.toBe(400);
     }
+  });
+});
+
+describe('POST /instances/deploy · 实例所有权', () => {
+  const id = 'vanilla-00000001';
+
+  beforeEach(() => {
+    testState.latestBuild = {
+      downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
+    };
+  });
+
+  it('部署并启动新实例时，保留运行中实例的对象、进程句柄和日志转发', async () => {
+    const serverPath = path.join(testState.serversDir, id);
+    fs.mkdirSync(serverPath);
+    fs.writeFileSync(path.join(serverPath, 'server.jar'), JAR_BYTES);
+    fs.writeFileSync(path.join(serverPath, 'eula.txt'), 'eula=true\n');
+    testState.dbInstances.set(id, {
+      id,
+      name: '正在运行的实例',
+      jarFile: 'server.jar',
+      serverPath,
+      port: 25567,
+    });
+    const { app, manager } = buildApp();
+    const running = manager.getInstance(id);
+    running.start();
+    const child = running.process;
+    vi.spyOn(instanceIds, 'generateInstanceId').mockReturnValueOnce('vanilla-00000002');
+    const onLog = vi.fn();
+    manager.on('instance:log', onLog);
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: '新实例',
+      eula: true,
+    });
+
+    expect(res.status).toBe(200);
+    const deployed = manager.getInstance(res.body.data.id);
+    expect(deployed).toMatchObject({ name: '新实例', modLoader: 'vanilla', isRunning: true });
+    expect(deployed.process).not.toBe(child);
+    expect(manager.getInstance(id) === running, '新部署不得替换运行中的实例').toBe(true);
+    expect(manager.getRunningInstances().map((instance) => instance.id)).toEqual([
+      id,
+      res.body.data.id,
+    ]);
+    expect(manager.getInstance(id).process).toBe(child);
+    child.stdout.emit('data', Buffer.from('仍由面板接收的日志\n'));
+    expect(onLog).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceId: id, text: '仍由面板接收的日志' }),
+    );
+  });
+
+  it('分配端口同时避开 DB 旧端口与磁盘上的实时 server-port', async () => {
+    const existingId = 'vanilla-00000003';
+    const existingPath = path.join(testState.serversDir, existingId);
+    fs.mkdirSync(existingPath);
+    fs.writeFileSync(
+      path.join(existingPath, 'server.properties'),
+      `server-port=${GAME_PORT_START + 1}\n`,
+    );
+    testState.dbInstances.set(existingId, {
+      id: existingId,
+      name: '端口已漂移的实例',
+      serverPath: existingPath,
+      port: GAME_PORT_START,
+    });
+    const { app, manager } = buildApp();
+    expect(manager.getInstance(existingId).properties['server-port']).toBe(
+      String(GAME_PORT_START + 1),
+    );
+    vi.spyOn(instanceIds, 'generateInstanceId').mockReturnValueOnce('vanilla-00000002');
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: '端口对账部署',
+    });
+
+    expect(res.status).toBe(200);
+    const deployedId = res.body.data.id;
+    // DB 记 25567、磁盘实时为 25568：两个都占用，新实例只能拿 25569
+    expect(InstanceModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({ id: deployedId, port: GAME_PORT_START + 2 }),
+    );
+    expect(
+      fs.readFileSync(path.join(testState.serversDir, deployedId, 'server.properties'), 'utf8'),
+    ).toContain(`server-port=${GAME_PORT_START + 2}`);
+  });
+
+  it('部署跳过已占用的游戏端口、RCON 端口和停机实例的新配置端口', async () => {
+    const existingPath = path.join(testState.serversDir, id);
+    fs.mkdirSync(existingPath);
+    testState.dbInstances.set(id, { id, name: '停机实例', serverPath: existingPath });
+    const { app } = buildApp();
+    fs.writeFileSync(
+      path.join(existingPath, 'server.properties'),
+      `server-port=${GAME_PORT_START + 2}\nrcon.port=${rconPortFor(GAME_PORT_START + 3)}\n`,
+    );
+    const busy = new Set([GAME_PORT_START, rconPortFor(GAME_PORT_START + 1)]);
+    probeBindable.mockImplementation(async (port) => !busy.has(port));
+    try {
+      const res = await request(app).post('/api/instances/deploy').send({
+        type: 'vanilla',
+        mcVersion: '1.21.4',
+        instanceName: '可用端口对',
+      });
+      expect(res.status).toBe(200);
+      expect(InstanceModel.getById(res.body.data.id)?.port).toBe(GAME_PORT_START + 4);
+    } finally {
+      probeBindable.mockResolvedValue(true);
+    }
+  });
+
+  it('DB 的 serverPath 过期时，按同名磁盘目录恢复实例', () => {
+    const existingId = 'vanilla-00000004';
+    const actualPath = path.join(testState.serversDir, existingId);
+    fs.mkdirSync(actualPath);
+    fs.writeFileSync(
+      path.join(actualPath, 'instance.json'),
+      JSON.stringify({ id: existingId, name: '磁盘旧配置', type: 'paper' }),
+    );
+    testState.dbInstances.set(existingId, {
+      id: existingId,
+      name: '数据库配置',
+      serverPath: path.join(testState.serversDir, '已搬走的旧目录'),
+      port: GAME_PORT_START + 4,
+    });
+
+    const { manager } = buildApp();
+    const instance = manager.getInstance(existingId);
+
+    expect(instance.serverPath).toBe(actualPath);
+    // 目录名只修正路径，配置仍以 DB 为准
+    expect(instance.name).toBe('数据库配置');
+    expect(InstanceModel.migrateFromJson).not.toHaveBeenCalled();
+  });
+
+  it('磁盘存在同 ID 副本时，实例仍使用有效的 DB 路径', () => {
+    const serverPath = path.join(testState.serversDir, id);
+    const copyPath = path.join(testState.serversDir, '副本');
+    fs.mkdirSync(serverPath);
+    fs.mkdirSync(copyPath);
+    fs.writeFileSync(path.join(copyPath, 'instance.json'), JSON.stringify({ id, name: '副本' }));
+    testState.dbInstances.set(id, { id, name: '已登记', serverPath });
+
+    expect(new MCServerManager().getInstance(id)?.serverPath).toBe(serverPath);
+  });
+
+  it('DB 路径指向另一个实例时，改用唯一匹配该 ID 的目录', () => {
+    const wrongPath = path.join(testState.serversDir, 'vanilla-00000009');
+    const actualPath = path.join(testState.serversDir, id);
+    for (const [directory, instanceId] of [
+      [wrongPath, 'vanilla-00000009'],
+      [actualPath, id],
+    ]) {
+      fs.mkdirSync(directory);
+      fs.writeFileSync(
+        path.join(directory, 'instance.json'),
+        JSON.stringify({ id: instanceId, name: instanceId }),
+      );
+    }
+    testState.dbInstances.set(id, { id, name: '已登记', serverPath: wrongPath });
+
+    expect(new MCServerManager().getInstance(id)?.serverPath).toBe(actualPath);
+  });
+
+  it('只剩 DB 记录时不重建已删除的实例目录', () => {
+    const serverPath = path.join(testState.serversDir, id);
+    testState.dbInstances.set(id, { id, name: '已删除', serverPath });
+
+    expect(new MCServerManager().getInstance(id)).toBeUndefined();
+    expect(fs.existsSync(serverPath)).toBe(false);
+  });
+
+  it('没有 DB 记录且存在同 ID 的多个目录时不猜测归属', () => {
+    for (const dir of [id, '副本']) {
+      const target = path.join(testState.serversDir, dir);
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, 'instance.json'), JSON.stringify({ id, name: dir }));
+    }
+
+    expect(new MCServerManager().getInstance(id)).toBeUndefined();
+    expect(InstanceModel.migrateFromJson).not.toHaveBeenCalled();
+  });
+
+  it('失败清理时目录删不掉：移除 instance.json，并在 502 响应中报告清理异常', async () => {
+    const deployedId = 'vanilla-00000006';
+    vi.spyOn(instanceIds, 'generateInstanceId').mockReturnValueOnce(deployedId);
+    const { app, manager } = buildApp();
+    vi.spyOn(manager, 'createInstance').mockImplementationOnce(() => {
+      throw new Error('register failed');
+    });
+    const instancePath = path.join(testState.serversDir, deployedId);
+    const actualRmSync = fs.rmSync.bind(fs);
+    const rmSpy = vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+      if (path.resolve(String(target)) === path.resolve(instancePath)) {
+        const err = new Error('EPERM: operation not permitted');
+        err.code = 'EPERM';
+        throw err;
+      }
+      return actualRmSync(target, options);
+    });
+
+    try {
+      const res = await request(app).post('/api/instances/deploy').send({
+        type: 'vanilla',
+        mcVersion: '1.21.4',
+        instanceName: '清理失败部署',
+      });
+
+      expect(res.status).toBe(502);
+      expect(res.body.message).toContain('register failed');
+      expect(res.body.details?.cleanup).toContain('实例目录未能删除');
+      // 目录可能因句柄占用删不掉，但恢复入口必须移除——否则重启会把它迁移成幽灵实例
+      expect(fs.existsSync(instancePath)).toBe(true);
+      expect(fs.existsSync(path.join(instancePath, 'instance.json'))).toBe(false);
+      expect(InstanceModel.delete).toHaveBeenCalledWith(deployedId);
+    } finally {
+      rmSpy.mockRestore();
+    }
+  });
+
+  it('生成的 ID 已被磁盘目录占用时，不接管或清理该目录', async () => {
+    vi.spyOn(instanceIds, 'generateInstanceId').mockReturnValue(id);
+    const serverPath = path.join(testState.serversDir, id);
+    fs.mkdirSync(serverPath);
+    fs.writeFileSync(path.join(serverPath, 'server.jar'), '既有实例文件');
+    const { app, manager } = buildApp();
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: '重名目录部署',
+    });
+
+    expect(res.status).toBe(409);
+    expect(fs.readFileSync(path.join(serverPath, 'server.jar'), 'utf8')).toBe('既有实例文件');
+    expect(InstanceModel.create).not.toHaveBeenCalled();
+    expect(manager.getInstance(id)).toBeUndefined();
+    expect(manager.emit).not.toHaveBeenCalled();
+  });
+
+  it('拒绝用同一 ID 重新注册实例', () => {
+    const { manager } = buildApp();
+    const instance = manager.createInstance({ id, name: '已登记', jarFile: 'server.jar' });
+
+    expect(() => manager.createInstance({ id, name: '待创建', jarFile: 'server.jar' })).toThrow(
+      expect.objectContaining({ code: 40919 }),
+    );
+    expect(manager.getInstance(id)).toBe(instance);
+  });
+
+  it('DB 已占用 ID 时，部署在取得目录前拒绝', async () => {
+    const { app } = buildApp();
+    testState.dbInstances.set(id, { id, name: '已登记' });
+    vi.spyOn(instanceIds, 'generateInstanceId').mockReturnValue(id);
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: '待创建',
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40919);
+    expect(AuditLogModel.create).not.toHaveBeenCalled();
+    expect(fs.readdirSync(testState.serversDir)).toEqual([]);
+  });
+
+  it('游戏端口段已分配完时，报告冲突而不留下半成品', async () => {
+    const { app } = buildApp();
+    InstanceModel.getAll.mockReturnValueOnce(
+      Array.from({ length: GAME_PORT_COUNT }, (_, i) => ({
+        id: `occupied-${i}`,
+        port: GAME_PORT_START + i,
+      })),
+    );
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: '无空闲端口',
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40920);
+    expect(res.body.message).toContain('请先卸载不用的实例');
+    expect(InstanceModel.create).not.toHaveBeenCalled();
+    expect(fs.readdirSync(testState.serversDir)).toEqual([]);
   });
 });
 
@@ -843,6 +1165,42 @@ describe('POST /instances/deploy · 下载异常与核心回退', () => {
     );
   });
 
+  it('maxMemory 用 M 单位：最小堆按同一单位折算，不产生 NaNG', async () => {
+    testState.latestBuild = {
+      downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
+    };
+    const { app } = buildApp();
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: 'MB Memory Server',
+      maxMemory: '3072M',
+    });
+
+    expect(res.status).toBe(200);
+    const config = JSON.parse(
+      fs.readFileSync(`${testState.serversDir}/${res.body.data.id}/instance.json`, 'utf8'),
+    );
+    expect(config.maxMemory).toBe('3072M');
+    expect(config.minMemory).toBe('1536M');
+  });
+
+  it('maxMemory 缺单位 → 400 且不落盘（避免创建永远起不来的实例）', async () => {
+    const { app } = buildApp();
+
+    const res = await request(app).post('/api/instances/deploy').send({
+      type: 'vanilla',
+      mcVersion: '1.21.4',
+      instanceName: 'Bad Memory Server',
+      maxMemory: '2.5',
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toContain('Invalid maxMemory');
+    expect(fs.readdirSync(testState.serversDir)).toHaveLength(0);
+  });
+
   it('purpur：真实 hashType=md5 → 按 md5 校验通过（上游只给 md5）', async () => {
     const jarMd5 = crypto.createHash('md5').update(JAR_BYTES).digest('hex');
     testState.latestBuild = {
@@ -1015,10 +1373,10 @@ describe('POST /instances/deploy · 下载异常与核心回退', () => {
   });
 
   it('mkdirSync 失败 → 502 且不产生审计（受理前置失败）', async () => {
+    const { app, manager } = buildApp();
     const mkdirSpy = vi.spyOn(fs, 'mkdirSync').mockImplementationOnce(() => {
       throw new Error('EACCES: permission denied');
     });
-    const { app, manager } = buildApp();
 
     const res = await request(app)
       .post('/api/instances/deploy')
@@ -1031,20 +1389,32 @@ describe('POST /instances/deploy · 下载异常与核心回退', () => {
     expect(mkdirSpy).toHaveBeenCalled();
   });
 
-  it('InstanceModel.create 抛错 → 部署不阻断仍 200（DB 故障仅降级记录）', async () => {
+  it('写库失败时实例仍可管理并保留端口，面板重启可从磁盘恢复记录', async () => {
     testState.dbCreateError = new Error('SQLITE_BUSY: database is locked');
     testState.latestBuild = {
       downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
     };
-    const { app } = buildApp();
+    const { app, manager } = buildApp();
+    const deploy = (instanceName) =>
+      request(app)
+        .post('/api/instances/deploy')
+        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName });
 
-    const res = await request(app)
-      .post('/api/instances/deploy')
-      .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Db Busy Server' });
+    const first = await deploy('待恢复实例');
+    expect(first.status).toBe(200);
+    const { id } = first.body.data;
+    expect(first.body.data.warnings.join()).toContain('实例未能写入数据库');
+    expect(manager.getInstance(id).properties['server-port']).toBe('25567');
+    expect(InstanceModel.getById(id)).toBeUndefined();
 
-    expect(res.status).toBe(200);
-    expect(res.body.status).toBe('ok');
-    expect(fs.existsSync(`${testState.serversDir}/${res.body.data.id}/server.jar`)).toBe(true);
+    testState.dbCreateError = null;
+    const second = await deploy('另一实例');
+    expect(second.status).toBe(200);
+    expect(InstanceModel.getById(second.body.data.id).port).toBe(25568);
+
+    const restartedManager = new MCServerManager();
+    expect(restartedManager.getInstance(id).properties['server-port']).toBe('25567');
+    expect(InstanceModel.getById(id).port).toBe(25567);
   });
 });
 
@@ -1106,7 +1476,7 @@ describe('generateServerProperties 落盘契约', () => {
       jarFile: 'server.jar',
       maxMemory: '2G',
       minMemory: '1G',
-      javaPath: '/usr/bin/java',
+      javaPath: 'java',
     });
   });
 
@@ -1160,8 +1530,8 @@ describe('runFirstLaunch 首启行为', () => {
     };
   });
 
-  it('首启退出码非 0 且无 logs 目录 → 记录告警但不阻断部署（resolve）', async () => {
-    testState.spawnBehavior = 'exit1';
+  it('首启退出码非 0，即使有 logs 目录也返回告警', async () => {
+    testState.spawnBehavior = 'exit1-with-logs';
     const { app } = buildApp();
 
     const res = await request(app)
@@ -1169,10 +1539,10 @@ describe('runFirstLaunch 首启行为', () => {
       .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Exit1 Server', eula: true });
 
     expect(res.status).toBe(200);
-    expect(res.body.data.id).toMatch(/^vanilla-[0-9a-f]{8}$/);
+    expect(res.body.data.warnings).toEqual([expect.stringContaining('退出码 1')]);
   });
 
-  it('首启 spawn 出错（如 java 缺失）→ 记录告警但不阻断部署（resolve）', async () => {
+  it('首启 spawn 出错时把错误交给部署告警', async () => {
     testState.spawnBehavior = 'error';
     const { app } = buildApp();
 
@@ -1184,6 +1554,48 @@ describe('runFirstLaunch 首启行为', () => {
     });
 
     expect(res.status).toBe(200);
+    expect(res.body.data.warnings).toEqual([expect.stringContaining('spawn java ENOENT')]);
+  });
+
+  it('首启超时终止后未确认退出 → 失败且不注册实例', async () => {
+    testState.spawnBehavior = 'hang';
+    testState.onFirstLaunch = (proc) => {
+      proc.pid = undefined;
+    };
+    const { app, manager } = buildApp();
+    const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
+    const pending = Promise.resolve(
+      request(app).post('/api/instances/deploy').send({
+        type: 'vanilla',
+        mcVersion: '1.21.4',
+        instanceName: 'Timeout Failure',
+        eula: true,
+      }),
+    );
+
+    let timeoutCall = null;
+    for (let i = 0; i < 200 && !timeoutCall; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      timeoutCall = setTimeoutSpy.mock.calls.find(([, ms]) => ms === 60000) || null;
+    }
+    expect(timeoutCall).not.toBeNull();
+    const callIdx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 60000);
+    clearTimeout(setTimeoutSpy.mock.results[callIdx].value);
+    timeoutCall[0]();
+    const confirmIdx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 5000);
+    expect(confirmIdx).toBeGreaterThanOrEqual(0);
+    clearTimeout(setTimeoutSpy.mock.results[confirmIdx].value);
+    setTimeoutSpy.mock.calls[confirmIdx][0]();
+
+    const res = await pending;
+    const deployedId = lastDeployInstanceId();
+    const directory = path.join(testState.serversDir, deployedId);
+    expect(res.status).toBe(502);
+    expect(res.body.message).toContain('未确认进程退出');
+    expect(manager.getInstance(deployedId)).toBeUndefined();
+    expect(InstanceModel.create).not.toHaveBeenCalled();
+    expect(fs.existsSync(directory)).toBe(true);
+    expect(fs.existsSync(path.join(directory, 'instance.json'))).toBe(false);
   });
 
   it('首启 60s 超时 → 按进程组终止（kill(-pid, SIGKILL)）+ 单进程兜底 + 部署完成', async () => {
@@ -1211,19 +1623,20 @@ describe('runFirstLaunch 首启行为', () => {
       }
       expect(timeoutCall, 'runFirstLaunch 应注册 60s 首启定时器').not.toBeNull();
 
-      // 模拟 60s 到期：取消真实定时器后手动触发超时回调（进程树终止 + resolve）
       const callIdx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 60000);
       clearTimeout(setTimeoutSpy.mock.results[callIdx].value);
       timeoutCall[0]();
 
+      const { spawn } = await import('child_process');
+      const firstProcess = spawn.mock.results[0].value;
+      expect(killSpy).toHaveBeenCalledWith(-42424, 'SIGKILL');
+      expect(firstProcess.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(InstanceModel.create).not.toHaveBeenCalled();
+      firstProcess.emit('exit', null, 'SIGKILL');
+
       const res = await inflight;
       expect(res.status).toBe(200);
-      expect(res.body.data.id).toMatch(/^vanilla-[0-9a-f]{8}$/);
-      // 进程树终止：Linux/macOS spawn 带 detached（pid 即 PGID）→ 负 pid 发组信号
-      expect(killSpy).toHaveBeenCalledWith(-42424, 'SIGKILL');
-      // 单进程 SIGKILL 兜底
-      const { spawn } = await import('child_process');
-      expect(spawn.mock.results[0].value.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(res.body.data.warnings).toContainEqual(expect.stringContaining('首次启动超时'));
     } finally {
       Object.defineProperty(process, 'platform', origPlatform);
     }
@@ -1243,7 +1656,8 @@ describe('runFirstLaunch 首启行为', () => {
 
       expect(res.status).toBe(200);
       const inst = manager.getInstance(res.body.data.id);
-      expect(inst.start).toHaveBeenCalled();
+      expect(inst.isRunning).toBe(true);
+      expect(inst.process).not.toBeNull();
       expect(InstanceModel.update).toHaveBeenCalledWith(res.body.data.id, { status: 'running' });
     });
 
@@ -1259,7 +1673,8 @@ describe('runFirstLaunch 首启行为', () => {
 
       expect(res.status).toBe(200);
       const inst = manager.getInstance(res.body.data.id);
-      expect(inst.start).not.toHaveBeenCalled();
+      expect(inst.isRunning).toBe(false);
+      expect(inst.process).toBeNull();
     });
 
     it('自动启动失败不阻断部署（实例已建好，可手动点启动）', async () => {
@@ -1267,16 +1682,9 @@ describe('runFirstLaunch 首启行为', () => {
         downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
       };
       const { app, manager } = buildApp();
-      // 让启动抛错
-      const origGet = manager.getInstance.bind(manager);
-      manager.getInstance = (id) => {
-        const inst = origGet(id);
-        if (inst)
-          inst.start = () => {
-            throw new Error('boom');
-          };
-        return inst;
-      };
+      vi.spyOn(MCServerInstance.prototype, 'start').mockImplementationOnce(() => {
+        throw new Error('测试启动失败');
+      });
 
       const res = await request(app)
         .post('/api/instances/deploy')
@@ -1287,6 +1695,23 @@ describe('runFirstLaunch 首启行为', () => {
       expect(res.body.data.started).toBe(false);
       expect(res.body.data.warnings.join()).toContain('未能自动启动');
       expect(res.body.data.warnings.join()).toContain('手动启动');
+      expect(manager.getInstance(res.body.data.id).isRunning).toBe(false);
+    });
+
+    it('自动启动异步失败时不登记运行态，保留已部署实例', async () => {
+      testState.runtimeSpawnError = new Error('spawn java ENOENT');
+      const { app, manager } = buildApp();
+      const res = await request(app)
+        .post('/api/instances/deploy')
+        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: '启动失败', eula: true });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.started).toBe(false);
+      expect(res.body.data.warnings).toContainEqual(expect.stringContaining('spawn java ENOENT'));
+      expect(manager.getInstance(res.body.data.id)?.isRunning).toBe(false);
+      expect(InstanceModel.update).not.toHaveBeenCalledWith(res.body.data.id, {
+        status: 'running',
+      });
     });
 
     it('启动成功时 started 为 true 且没有启动相关警告', async () => {

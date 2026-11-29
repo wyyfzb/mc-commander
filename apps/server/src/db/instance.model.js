@@ -17,6 +17,7 @@ const COLUMN_TO_FIELD = {
   port: 'port',
   auto_start: 'autoStart',
   auto_restart: 'autoRestart',
+  circuit_breaker_crash_count: 'circuitBreakerCrashCount',
   total_uptime: 'totalUptime',
   jvm_args: 'jvmArgs',
   created_at: 'createdAt',
@@ -38,6 +39,7 @@ const FIELD_TO_COLUMN = {
   port: 'port',
   autoStart: 'auto_start',
   autoRestart: 'auto_restart',
+  circuitBreakerCrashCount: 'circuit_breaker_crash_count',
   totalUptime: 'total_uptime',
   jvmArgs: 'jvm_args',
 };
@@ -80,26 +82,11 @@ export class InstanceModel {
     const modLoader = instanceData.type ? capitalizeFirst(instanceData.type) : 'Vanilla';
     const port = instanceData.port !== undefined ? instanceData.port : 25565;
 
-    // 窄列 upsert：整行覆盖（INSERT OR REPLACE）在 id 冲突时先删后插，未列出的列
-    // （description/status/start_command/auto_start/auto_restart/total_uptime/
-    // jvm_args）会被静默清空或重置、created_at 被重置；这些列只由 update() 维护，
-    // create() 一律不得回退它们。范式与 db/admin.model.js 的窄列 UPDATE 一致。
     db.prepare(`
       INSERT INTO instances (
         id, name, mod_loader, jar_file, java_path, max_memory, min_memory,
         server_path, mc_version, port
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        mod_loader = excluded.mod_loader,
-        jar_file = excluded.jar_file,
-        java_path = excluded.java_path,
-        max_memory = excluded.max_memory,
-        min_memory = excluded.min_memory,
-        server_path = excluded.server_path,
-        mc_version = excluded.mc_version,
-        port = excluded.port,
-        updated_at = CURRENT_TIMESTAMP
     `).run(
       instanceData.id,
       instanceData.name,
@@ -181,12 +168,24 @@ export class InstanceModel {
 
   static migrateFromJson(instanceConfig, serverPath) {
     const db = getDb();
-    const existing = db.prepare('SELECT id FROM instances WHERE id = ?').get(instanceConfig.id);
-    if (existing) {
-      return false;
-    }
-    this.create({ ...instanceConfig, serverPath });
-    return true;
+    return db.transaction(() => {
+      if (db.prepare('SELECT id FROM instances WHERE id = ?').get(instanceConfig.id)) {
+        return false;
+      }
+      this.create({ ...instanceConfig, serverPath });
+      const restore = {};
+      for (const key of ['description', 'startCommand', 'jvmArgs', 'autoStart', 'autoRestart']) {
+        if (instanceConfig[key] !== undefined) restore[key] = instanceConfig[key];
+      }
+      if (
+        Number.isSafeInteger(instanceConfig.circuitBreakerCrashCount) &&
+        instanceConfig.circuitBreakerCrashCount > 0
+      ) {
+        restore.circuitBreakerCrashCount = instanceConfig.circuitBreakerCrashCount;
+      }
+      if (Object.keys(restore).length > 0) this.update(instanceConfig.id, restore);
+      return true;
+    })();
   }
 }
 

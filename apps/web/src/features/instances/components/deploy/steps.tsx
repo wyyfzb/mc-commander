@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { formatMemoryForJvm, parseMemoryGB } from '@/lib/instance-memory'
 import { TONE_SELECTED_SURFACE_CLASSES } from '@/components/mcs/tone'
 import {
   SERVER_TYPES,
@@ -195,9 +196,9 @@ export function DeployStepConfig({
      说「分配了」不说「占了」：这是 -Xmx 之和，实测 -Xmx4G 空转服务器 RSS 只有几十 MB */
   const allocatedText =
     budget.otherCount > 0 ? `已有 ${budget.otherCount} 个实例分配了 ${budget.othersGB} GB` : null
-  /* 表单里 memory 是 '8G' 这种字符串（提交给服务端的 maxMemory 就是它），
-     滑块要数值：解析失败时回落到推荐值，不抛错——上限与推荐都由预算派生，两者同源 */
-  const memoryGB = Number.parseFloat(form.memory) || recommendGB
+  /* 表单里 memory 是 '2G'/'2560M' 这种 JVM 串；滑块要 GB 数值，解析失败时回落到推荐值。
+     上限与推荐都由预算派生，两者同源 */
+  const memoryGB = parseMemoryGB(form.memory) ?? recommendGB
   /* max 不低于 min：可用量为 0（内存已分完）时 max<min 会让滑块失效。
      该情形由下方「内存已分完」提示交代 */
   const sliderMax = Math.max(1, Math.floor(budget.availableGB * 2) / 2)
@@ -228,7 +229,7 @@ export function DeployStepConfig({
         <Label>内存分配</Label>
         <div className="flex items-baseline gap-2">
           <span className="font-mono text-mcs-xl font-semibold text-mcs-accent-fg">
-            {form.memory}
+            {memoryGB} GB
           </span>
           <span className="text-mcs-sm text-mcs-text-muted">
             / 还能分配 {budget.availableGB.toFixed(1)} GB
@@ -241,7 +242,7 @@ export function DeployStepConfig({
           max={sliderMax}
           step={0.5}
           value={[memoryGB]}
-          onValueChange={([v]) => onMemoryChange(`${v}`)}
+          onValueChange={([v]) => onMemoryChange(formatMemoryForJvm(v ?? memoryGB))}
         />
         {allocatedText !== null && (
           <p className="text-mcs-xs text-mcs-text-muted">{allocatedText}</p>

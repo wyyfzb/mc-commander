@@ -29,6 +29,7 @@ import {
   instanceStatusSchema,
   taskRunHistorySchema,
   updateCheckResultSchema,
+  authPasswordChangeRequestBodySchema,
 } from '@mc-commander/schemas'
 
 /**
@@ -48,7 +49,16 @@ export const mockOverview: OverviewData = {
   totalMemory: 16,
   freeMemory: 11.8,
   // 该实例已分配 2G：部署向导扣掉它后才算「还能给新实例多少」
-  instances: [{ id: 'demo', name: '演示实例', isRunning: true, playerCount: 0, maxMemory: '2G' }],
+  instances: [
+    {
+      id: 'demo',
+      name: '演示实例',
+      isRunning: true,
+      startupState: 'ready',
+      playerCount: 0,
+      maxMemory: '2G',
+    },
+  ],
 }
 
 export const mockSystemStats: SystemStats = {
@@ -82,6 +92,7 @@ export const mockInstanceStatus: InstanceStatus = {
   id: 'demo',
   name: '演示实例',
   isRunning: true,
+  startupState: 'ready',
   capabilities: { rcon: true, msmp: false, msmpPush: false },
   autoRestart: true,
   autoStart: false,
@@ -608,7 +619,7 @@ export const deployMock: {
   started: boolean
   /** 服务端回报的收尾未完成项 */
   warnings: string[]
-  lastBody: { eula?: boolean } | null
+  lastBody: { eula?: boolean; maxMemory?: string } | null
 } = {
   shouldFail: false,
   cancelEcho: false,
@@ -899,7 +910,11 @@ export const handlers = [
   ),
   http.get('*/api/v1/instances', () =>
     ok([
-      instanceStatusSchema.parse({ ...mockInstanceStatus, isRunning: instanceListMock.running }),
+      instanceStatusSchema.parse({
+        ...mockInstanceStatus,
+        isRunning: instanceListMock.running,
+        startupState: instanceListMock.running ? 'ready' : 'stopped',
+      }),
     ]),
   ),
   http.get('*/api/v1/instances/:id', () => ok(instanceStatusSchema.parse(mockInstanceStatus))),
@@ -1020,7 +1035,8 @@ export const handlers = [
     return ok({ accepted: true })
   }),
   http.post('*/api/v1/instances/:id/stop', () => ok({ stopped: true })),
-  http.post('*/api/v1/instances/:id/restart', () => ok({ restarted: true })),
+  http.post('*/api/v1/instances/:id/restart', () => ok(null)),
+  http.post('*/api/v1/instances/:id/save', () => ok(null)),
   // 裸 `gamerule` **不是**合法命令（实测 26.3 与 1.21.4 都回 Unknown or incomplete command），
   // 故这里不为它提供响应；规则名单与当前值走 /gamerules 端点
   http.post('*/api/v1/instances/:id/command', async ({ request }) => {
@@ -1030,7 +1046,7 @@ export const handlers = [
     if (/^gamerule\s+\S+\s+\S+\s*$/i.test(cmd)) {
       return ok('Game rule has been updated')
     }
-    return ok({ response: `已执行: ${cmd}` })
+    return ok(`已执行: ${cmd}`)
   }),
   // GET /gamerules：名单与当前值由服务端自述，解析不在前端
   http.get('*/api/v1/instances/:id/gamerules', () => {
@@ -1345,7 +1361,27 @@ export const handlers = [
   ),
   // 登出 / 改密 / 踢单设备（结构占位）
   http.post('*/api/v1/auth/logout', () => ok({ ok: true })),
-  http.put('*/api/v1/auth/password', () => ok({ ok: true, kickedSessions: 2 })),
+  http.put('*/api/v1/auth/password', async ({ request }) => {
+    // 服务端会剥离未知字段；测试拒绝额外字段以锁定实际发送的 JSON。
+    const body = authPasswordChangeRequestBodySchema.strict().safeParse(await request.json())
+    if (!body.success) {
+      return HttpResponse.json(
+        {
+          status: 'error',
+          code: 40000,
+          message: body.error.issues.map(({ message }) => message).join('; '),
+          details: body.error.issues.map(({ path, code, message }) => ({
+            path: path.join('.'),
+            code,
+            message,
+          })),
+          timestamp: new Date().toISOString(),
+        },
+        { status: 400 },
+      )
+    }
+    return ok({ ok: true, kickedSessions: 2 })
+  }),
   http.delete('*/api/v1/auth/sessions/:id', () => ok({ ok: true, current: false })),
   // 两步验证状态（默认未启用；各用例按需覆写 enabled/剩余数量）
   http.get('*/api/v1/auth/totp/status', () =>

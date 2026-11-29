@@ -37,7 +37,7 @@ import {
   CommandShortcut,
 } from '@/components/ui/command'
 import { useUiStore } from '@/stores/ui'
-import { useResolvedTheme } from '@/hooks/use-resolved-theme'
+import { changeThemeFrom, useResolvedTheme } from '@/hooks/use-resolved-theme'
 import { queryFailed } from '@/lib/query-phase'
 import { useCommandBus } from '@/stores/command-bus'
 import { useServerStore } from '@/stores/server'
@@ -47,7 +47,7 @@ import { usePlayersUiStore } from '@/features/players/store'
 import { useCreateBackup } from '@/features/backup/queries'
 import { useStopInstance } from '@/hooks/use-instance-stop'
 import { usePanelPreferencesStore } from '@/stores/panel-preferences'
-import { apiPost } from '@/api/client'
+import { apiRestartInstance, INSTANCE_RESTART_SPAWNED } from '@/api/instances'
 import { getFriendlyErrorText } from '@/api/errors'
 import { instanceLabel } from '@/lib/instance-label'
 import { queryKeys } from '@/api/queries'
@@ -75,7 +75,6 @@ export function CommandPalette() {
   const open = useUiStore((s) => s.commandPaletteOpen)
   const setOpen = useUiStore((s) => s.setCommandPaletteOpen)
   const theme = useResolvedTheme()
-  const toggleTheme = useUiStore((s) => s.toggleTheme)
   const navigate = useNavigate()
   // 双槽消费：仪表盘终端回显优先，否则全局执行器
   const overlayRunner = useCommandBus((s) => s.overlayRunner)
@@ -96,14 +95,13 @@ export function CommandPalette() {
   const [pendingAction, setPendingAction] = useState<'重启' | '停止' | null>(null)
   const [confirmExecuting, setConfirmExecuting] = useState(false)
 
-  /** 重启：与实例页同源 apiPost；发令成功后失效实例状态（WS status 事件后续驱动） */
   const restartMutation = useMutation({
     mutationFn: async (id: string) => {
-      await apiPost(`/api/v1/instances/${id}/restart`, config)
+      await apiRestartInstance(config, id)
       return id
     },
     onSuccess: (_data, id) => {
-      toast.success('重启指令已发送')
+      toast.success(INSTANCE_RESTART_SPAWNED)
       void queryClient.invalidateQueries({ queryKey: queryKeys.instance(id) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.instances() })
     },
@@ -258,7 +256,7 @@ export function CommandPalette() {
     icon: theme === 'dark' ? Sun : Moon,
     keywords: 'theme 主题 暗色 亮色 dark light',
     run: () => {
-      toggleTheme()
+      changeThemeFrom(null)
       setOpen(false)
     },
   }

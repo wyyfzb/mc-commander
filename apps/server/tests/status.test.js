@@ -137,6 +137,48 @@ describe('Status Routes', () => {
       expect(res.body.data.id).toBe('s1');
     });
 
+    it('内存串缺单位 → 400，不落库（避免把起不来的配置写进实例）', async () => {
+      vi.clearAllMocks();
+      const instance = {
+        id: 's1',
+        name: 'S1',
+        startCommand: null,
+        javaPath: 'java',
+        maxMemory: '8G',
+        minMemory: '4G',
+        jarFile: null,
+        toStatus: () => ({ id: 's1', name: 'S1' }),
+      };
+      mockManager.getInstance.mockReturnValue(asInstance(instance));
+
+      const res = await request(app).put('/api/instances/s1').send({ maxMemory: '8.5' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('maxMemory 必须是带单位的内存值');
+      expect(InstanceModel.update).not.toHaveBeenCalled();
+    });
+
+    it('minMemory 大于 maxMemory → 400（-Xms 大于 -Xmx 会直接启动失败）', async () => {
+      vi.clearAllMocks();
+      const instance = {
+        id: 's1',
+        name: 'S1',
+        startCommand: null,
+        javaPath: 'java',
+        maxMemory: '8G',
+        minMemory: '4G',
+        jarFile: null,
+        toStatus: () => ({ id: 's1', name: 'S1' }),
+      };
+      mockManager.getInstance.mockReturnValue(asInstance(instance));
+
+      const res = await request(app).put('/api/instances/s1').send({ minMemory: '9G' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('minMemory 不能大于 maxMemory');
+      expect(InstanceModel.update).not.toHaveBeenCalled();
+    });
+
     it('should record INSTANCE_UPDATE audit with changed field list', async () => {
       vi.clearAllMocks();
       const instance = {
@@ -261,6 +303,7 @@ describe('Status Routes', () => {
         const instance = {
           id: 's2',
           name: 'S2',
+          description: '旧描述',
           modLoader: 'purpur',
           mcVersion: '1.21.9',
           startCommand: null,
@@ -268,19 +311,27 @@ describe('Status Routes', () => {
           maxMemory: null,
           minMemory: null,
           jarFile: 'server-1.21.9.jar',
+          autoStart: true,
+          autoRestart: false,
           serverPath: tmpDir,
           toStatus: () => ({ id: 's2' }),
         };
         mockManager.getInstance.mockReturnValue(asInstance(instance));
         InstanceModel.update.mockReturnValue({ changes: 1 });
 
-        const res = await request(app).put('/api/instances/s2').send({ name: 'Renamed' });
+        const res = await request(app)
+          .put('/api/instances/s2')
+          .send({ name: 'Renamed', description: '新描述' });
 
         expect(res.status).toBe(200);
         const synced = JSON.parse(fs.readFileSync(path.join(tmpDir, 'instance.json'), 'utf-8'));
         expect(synced.type).toBe('purpur');
         expect(synced.mcVersion).toBe('1.21.9');
         expect(synced.jarFile).toBe('server-1.21.9.jar');
+        expect(synced.description).toBe('新描述');
+        expect(synced.autoStart).toBe(true);
+        expect(synced.autoRestart).toBe(false);
+        expect(instance.description).toBe('新描述');
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
@@ -476,7 +527,9 @@ describe('Status Routes', () => {
         'white-list': 'true',
       });
       // white-list 支持运行中修改 → 下发 /whitelist on，无需重启
-      expect(mockInstance.sendCommand).toHaveBeenCalledWith('whitelist on');
+      expect(mockInstance.sendCommand).toHaveBeenCalledWith('whitelist on', {
+        requireResponse: true,
+      });
       expect(res.body.data.restartRequired).toEqual([]);
     });
 
