@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/wyyfzb/mc-commander/compare/v0.16.0...v0.17.0) (2026-11-29)
+
+
+### Features
+
+* **web:** 关于页接管更新检查，更新完成后自动重载 ([#724](https://github.com/wyyfzb/mc-commander/issues/724)) ([1936b3e](https://github.com/wyyfzb/mc-commander/commit/1936b3ed397db024746aaf6af83a68233992fa35))
+
 ## [0.16.0](https://github.com/wyyfzb/mc-commander/compare/v0.15.0...v0.16.0) (2026-11-29)
 
 
