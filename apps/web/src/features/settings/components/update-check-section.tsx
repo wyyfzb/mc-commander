@@ -113,8 +113,13 @@ export function UpdateCheckSection() {
         description: '面板回来后页面会自动重新加载，无需手动刷新。',
         duration: 8000,
       })
-    } catch {
-      // 具体原因由 api 层统一提示（权限缺失 / 单元不存在等），这里只解除按钮锁
+    } catch (err) {
+      // 服务端已把失败原因本地化（安装目录不可写 / sudo 白名单缺失等），必须原样透出：
+      // 否则点击后按钮只闪一下，用户看到的是「没有任何反应」。
+      toast.error('更新未能启动', {
+        description: err instanceof Error ? err.message : '请检查面板连接后重试',
+        duration: 8000,
+      })
     } finally {
       setSubmitting(false)
     }

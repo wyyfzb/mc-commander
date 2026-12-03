@@ -5,17 +5,21 @@
  * - 有更新：黄色提示 + 版本号 + releases 外链 + 「立即更新」
  * - 检查失败：不留白，给「没查到最新版本」+ 重试（点重试会重新发请求）
  * - 更新提交后：等待态（目标版本 + 已等待）／面板带新版本回来 → 提示刷新页面
+ * - 更新提交失败：说明服务端原因并解锁按钮
  * 版本数据为虚构值，与真实发布版本无关。
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { setupServer } from 'msw/node'
 import { http, HttpResponse } from 'msw'
+import { toast } from 'sonner'
 import { handlers } from '@tests/support/handlers'
 import { UpdateCheckSection } from '@/features/settings/components/update-check-section'
 import { useConnectionStore } from '@/stores/connection'
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const APP_VERSION = __APP_VERSION__
 
@@ -24,6 +28,7 @@ beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterAll(() => server.close())
 
 beforeEach(() => {
+  vi.clearAllMocks()
   // 查询以 status === 'ready' 为前提：不置位就永远停在未发起状态
   useConnectionStore.setState({
     baseUrl: 'https://192.168.1.100:25566',
@@ -189,13 +194,18 @@ describe('UpdateCheckSection · 立即更新', () => {
     expect(screen.queryByRole('button', { name: /刷新|重新加载/ })).not.toBeInTheDocument()
   })
 
-  it('提交失败时按钮解锁，用户可以重试', async () => {
+  it('提交失败时说明原因并解锁按钮，用户可以重试', async () => {
     const user = userEvent.setup()
     updateFlow({ status: 500 })
     renderSection()
     await user.click(await screen.findByRole('button', { name: '立即更新' }))
     // 失败不该把按钮永久锁死：权限缺失时要能补完权限再点一次
     await waitFor(() => expect(screen.getByRole('button', { name: '立即更新' })).not.toBeDisabled())
+    // 服务端的失败原因必须到达用户：静默失败等于「点击没反应」
+    expect(toast.error).toHaveBeenCalledWith(
+      '更新未能启动',
+      expect.objectContaining({ description: '面板没有自更新的权限' }),
+    )
   })
 
   it('已是最新时不出现更新按钮', async () => {
