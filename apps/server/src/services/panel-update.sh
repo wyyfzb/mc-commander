@@ -176,7 +176,13 @@ for must in package.json src/index.js mc-schemas/dist/index.js; do
   fi
 done
 
-# 5. 换代码：先清后铺，避免旧版本已移除的文件残留
+# 5. 停面板后再换代码：下面会删掉正在运行的 src/public/node_modules，
+#    留着旧进程服务只会让每个请求撞上已不存在的模块（满屏 500，看起来像“面板死了”）。
+#    下载与备份都在停机前完成，把不可用窗口压到换文件+装依赖这一段。
+if ! systemctl stop mc-commander 2>/dev/null; then
+  warn "无法停止面板服务，更新中止"
+  restore_and_exit 1
+fi
 for entry in src public mc-schemas; do
   rm -rf "${INSTALL_DIR:?}/$entry"
 done
@@ -189,9 +195,12 @@ chown -R mc-commander:mc-commander "$INSTALL_DIR" 2>/dev/null || true
 # 6. 重建依赖：npm ci 会先清空 node_modules，故停面板这一步必须在它之前
 cd "$INSTALL_DIR" || restore_and_exit 1
 export npm_config_node_mirror="https://npmmirror.com/mirrors/node/"
-if ! npm ci --omit=dev --registry=https://registry.npmmirror.com; then
+# --ignore-scripts 是硬要求：better-sqlite3 自带 prebuilds 产物，npm 见到 binding.gyp
+# 会隐式跑 node-gyp rebuild（先找工具链、再读 binding.gyp），无 Visual Studio/无外网
+# headers 时必失败；编出来的东西运行时也不会加载。
+if ! npm ci --omit=dev --ignore-scripts --registry=https://registry.npmmirror.com; then
   warn "依赖安装失败（国内镜像）"
-  if ! npm ci --omit=dev --registry=https://registry.npmjs.org; then
+  if ! npm ci --omit=dev --ignore-scripts --registry=https://registry.npmjs.org; then
     warn "依赖安装失败（官方源）"
     restore_and_exit 1
   fi
