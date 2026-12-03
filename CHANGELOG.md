@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/wyyfzb/mc-commander/compare/v0.17.0...v0.18.0) (2026-12-03)
+
+
+### Features
+
+* 通知系统重构与官方运维能力接入 ([#726](https://github.com/wyyfzb/mc-commander/issues/726)) ([ee48bfe](https://github.com/wyyfzb/mc-commander/commit/ee48bfeb8ce126f51ee658892887038f9bac6fe4))
+
 ## [0.17.0](https://github.com/wyyfzb/mc-commander/compare/v0.16.0...v0.17.0) (2026-11-29)
 
 
