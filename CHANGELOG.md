@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.1](https://github.com/wyyfzb/mc-commander/compare/v0.18.0...v0.18.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* 修复面板自更新失败与无反馈 ([#731](https://github.com/wyyfzb/mc-commander/issues/731)) ([cacb32f](https://github.com/wyyfzb/mc-commander/commit/cacb32fdea385b3d76fee4f35b6ef5a3f0286b21))
+
 ## [0.18.0](https://github.com/wyyfzb/mc-commander/compare/v0.17.0...v0.18.0) (2026-12-03)
 
 
