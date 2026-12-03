@@ -2,7 +2,7 @@
  * 插件市场侧滑面板集成测试（延伸：Modrinth 一键安装）
  * MSW 拦截市场三端点（搜索/版本/安装），覆盖：
  * - 打开即浏览热门（空关键词默认请求）+ 结果渲染
- * - 版本过滤预填实例 mcVersion
+ * - 版本过滤预填服务器 mcVersion
  * - 展开版本面板 + 通道徽章 + 安装成功 toast
  * - 40912 同名冲突 → 覆盖确认弹窗 → 覆盖安装成功
  * - 搜索失败错误态 + 重试按钮
@@ -181,7 +181,7 @@ describe('MarketSheet', () => {
     expect(screen.getByText(/共 2 个结果/)).toBeInTheDocument()
   })
 
-  it('版本过滤预填实例 mcVersion', async () => {
+  it('版本过滤预填服务器 mcVersion', async () => {
     useServerStore.setState({
       status: { mcVersion: '1.21.4' } as never,
       systemStats: null,

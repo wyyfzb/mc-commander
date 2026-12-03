@@ -207,6 +207,42 @@ describe('WebSocket 系统广播域（broadcastAll / 全局通知 / 系统统计
     });
   });
 
+  describe('部署进度广播', () => {
+    it.each(['complete', 'error', 'cancelled'])(
+      '15 秒内仍下发阶段变化和终态 %s，同阶段重复进度保持节流',
+      (terminal) => {
+        const ws = connect(wss);
+        const emit = (stage, percent = 0) =>
+          serverManager.emit(WSEvents.DEPLOY_PROGRESS, {
+            instanceId: 'vanilla-demo',
+            stage,
+            percent,
+            transferred: stage === 'download' ? percent * 100 : 0,
+            total: stage === 'download' ? 100 : 0,
+          });
+
+        emit('download', 0.2);
+        emit('download', 0.3);
+        emit('download_complete', 1);
+        emit('prepare_java');
+        if (terminal === 'complete') emit('starting');
+        emit(terminal);
+
+        const progress = ws.send.mock.calls
+          .map(([message]) => JSON.parse(message))
+          .filter((message) => message.type === WSEvents.DEPLOY_PROGRESS)
+          .map(({ data: { stage, percent } }) => [stage, percent]);
+        expect(progress).toEqual([
+          ['download', 0.2],
+          ['download_complete', 1],
+          ['prepare_java', 0],
+          ...(terminal === 'complete' ? [['starting', 0]] : []),
+          [terminal, 0],
+        ]);
+      },
+    );
+  });
+
   describe('broadcastGlobalNotification 全局通知（经部署终态驱动）', () => {
     it('终态通知落库 instance_id NULL、消息携带 id 且无 instanceId 字段，未订阅客户端也可见', () => {
       const wsA = connect(wss);

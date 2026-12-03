@@ -1,13 +1,13 @@
 /**
- * FleetTable —— 全实例一行一实例的密集清单
+ * FleetTable —— 全服务器一行一服务器的密集清单
  *
- * 形态判据（为什么不是卡片墙）：卡片墙每张 ~180px，12 个实例就要滚两屏，而「哪个在跑、
+ * 形态判据（为什么不是卡片墙）：卡片墙每张 ~180px，12 个服务器就要滚两屏，而「哪个在跑、
  * 哪个卡了」要的是**同屏可比**——指标对齐成列才能一眼看出离群值，卡片里每个数字各在各的
- * 位置，比较就得来回扫。故一行一实例，行高 ~36px，12 行 432px 一屏装得下。
+ * 位置，比较就得来回扫。故一行一服务器，行高 ~36px，12 行 432px 一屏装得下。
  *
  * 列按**容器宽**上列（不是视口）：侧栏 56↔208px、md 以下抽屉、主从页借走 420px，同视口下
  * 这块的实宽能差六百多 px。
- * 窄容器下四项运行指标由「实例名」下的摘要行承担——表格式对齐换不来回读的可读性，
+ * 窄容器下四项运行指标由「服务器名」下的摘要行承担——表格式对齐换不来回读的可读性，
  * 摘要行是省略式状态行（以单位收尾），故 2xs 合规。
  */
 import { useNavigate } from 'react-router'
@@ -32,9 +32,9 @@ import { fleetRowSummary, INSTANCE_LIFECYCLE, type FleetRow } from '../fleet-hea
  * 列上列阈值（容器档，Tailwind v4 默认档：@2xl=672 / @3xl=768）。
  *
  * 四项运行指标（在线/TPS/内存/存档）对齐成列，各列最小可用宽合计约 648px
- * （实例名 140 + 状态 72 + 需关注 76 + 在线 56 + TPS 52 + 内存 80 + 存档 60，另加 7 格
- * 横向内距 112）——低于此宽会把实例名压到读不出，故取 @2xl(672) 起上列。
- * 版本列再需 ~80px，@3xl(768) 起上列；再窄时版本仍可在实例名的 title 里读到。
+ * （服务器名 140 + 状态 72 + 需关注 76 + 在线 56 + TPS 52 + 内存 80 + 存档 60，另加 7 格
+ * 横向内距 112）——低于此宽会把服务器名压到读不出，故取 @2xl(672) 起上列。
+ * 版本列再需 ~80px，@3xl(768) 起上列；再窄时版本仍可在服务器名的 title 里读到。
  *
  * 上列与摘要行是**同一处开关**（都切 @2xl）：错开档位会出现「摘要行已隐藏、对应列还没上」
  * 的窗口，那一段宽度里指标凭空消失。
@@ -47,7 +47,7 @@ const BASE_CELL = 'px-2 py-2'
  * 列宽表：table-fixed 下由表头声明，数据列不再各自写宽。
  *
  * 状态与需关注两列给**响应式宽**：它们在任何档都在列，而窄容器（375 视口下表格区约 343px）
- * 两列各占 96/112px 会把实例名压到只剩「E2E ...」。窄档收到 64px——两列里的药丸都是
+ * 两列各占 96/112px 会把服务器名压到只剩「E2E ...」。窄档收到 64px——两列里的药丸都是
  * 4 字以内（已就绪/就绪未知/反复退出），2xs 档约 40px 加内距，64px 装得下。
  */
 const COLUMN_WIDTH = {
@@ -73,7 +73,7 @@ export function FleetTable({ rows, isLoading, error }: FleetTableProps) {
   const navigate = useNavigate()
 
   /**
-   * 打开实例：切到它再进仪表盘。总览的价值是「看清 → 处理」，只读不给入口等于让人
+   * 打开服务器：切到它再进仪表盘。总览的价值是「看清 → 处理」，只读不给入口等于让人
    * 记住名字再去别处找一遍（识别优于回忆）。
    */
   const openInstance = (id: string) => {
@@ -85,7 +85,7 @@ export function FleetTable({ rows, isLoading, error }: FleetTableProps) {
     <thead>
       <tr className="border-b border-mcs-border-muted">
         <th scope="col" className={cn(BASE_CELL, 'text-left font-medium text-mcs-text-muted')}>
-          实例
+          服务器
         </th>
         <th
           scope="col"
@@ -129,7 +129,7 @@ export function FleetTable({ rows, isLoading, error }: FleetTableProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex items-center gap-2">
-        <CardTitle as="h3">全部实例</CardTitle>
+        <CardTitle as="h3">全部服务器</CardTitle>
         {!isLoading && <CountBadge>{rows.length}</CountBadge>}
       </div>
       <DataTableShell
@@ -139,10 +139,10 @@ export function FleetTable({ rows, isLoading, error }: FleetTableProps) {
         isLoading={isLoading}
         error={error}
         isEmpty={rows.length === 0}
-        emptyText="暂无已安装的实例"
+        emptyText="暂无已安装的服务器"
         emptyActions={
           <Button size="sm" variant="outline" onClick={() => void navigate('/instances')}>
-            去实例页部署
+            去服务器页部署
           </Button>
         }
         skeletonRows={5}
@@ -242,7 +242,7 @@ function FleetRowView({
           <Chip
             tone="error"
             className="px-0.5 text-mcs-2xs font-semibold whitespace-nowrap underline underline-offset-2 @2xl:px-2"
-            ariaLabel={`查看 ${label} 反复退出的实例卡`}
+            ariaLabel={`查看 ${label} 反复退出的服务器卡`}
             title={issue.description}
             onClick={onOpenCircuitBreaker}
           >

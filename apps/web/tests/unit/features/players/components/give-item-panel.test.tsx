@@ -166,7 +166,7 @@ beforeEach(() => {
 
 // ── 目录与清单 ───────────────────────────────────────────────────
 
-/** 该版本货架上应有多少件（目录按实例版本过滤，不再靠角标提示） */
+/** 该版本货架上应有多少件（目录按服务器版本过滤，不再靠角标提示） */
 function availableCatalogSize(mcVersion: string): number {
   return (
     MINECRAFT_ITEMS.filter((i) => isItemAvailableIn(i.id, mcVersion)).length +
@@ -284,8 +284,8 @@ describe('给予工作台：目录与清单', { timeout: 15000 }, () => {
 
 // ── 版本过滤 ─────────────────────────────────────────────────────
 
-describe('给予工作台：按实例版本过滤目录', { timeout: 15000 }, () => {
-  it('1.21.4 实例：26.x 物品根本不进货架（不是灰格子 + 点击才拒）', () => {
+describe('给予工作台：按服务器版本过滤目录', { timeout: 15000 }, () => {
+  it('1.21.4 服务器：26.x 物品根本不进货架（不是灰格子 + 点击才拒）', () => {
     renderPanel({ mcVersion: '1.21.4' })
     expect(screen.queryByTestId('item-cell-sulfur')).not.toBeInTheDocument()
     expect(screen.queryByTestId('item-cell-golden_dandelion')).not.toBeInTheDocument()
@@ -293,7 +293,7 @@ describe('给予工作台：按实例版本过滤目录', { timeout: 15000 }, ()
     expect(screen.getByTestId('item-cell-diamond')).toBeInTheDocument()
   })
 
-  it('26.2 实例：这些物品回到货架', () => {
+  it('26.2 服务器：这些物品回到货架', () => {
     renderPanel({ mcVersion: '26.2' })
     expect(screen.getByTestId('item-cell-sulfur')).toBeInTheDocument()
     expect(screen.getByTestId('item-cell-golden_dandelion')).toBeInTheDocument()
@@ -346,7 +346,7 @@ describe('给予工作台：按实例版本过滤目录', { timeout: 15000 }, ()
   })
 
   it('最近发放里来自更高版本的 id 不入单（不变成可点入口）', () => {
-    // 本机在 26.2 实例上发过硫磺；换到 1.21.4 实例后这条最近记录不该出现
+    // 本机在 26.2 服务器上发过硫磺；换到 1.21.4 服务器后这条最近记录不该出现
     localStorage.setItem('mcs-give-recent-items', JSON.stringify(['sulfur', 'diamond']))
     renderPanel({ mcVersion: '1.21.4' })
     expect(screen.getByRole('button', { name: '最近：钻石' })).toBeInTheDocument()
@@ -645,7 +645,7 @@ describe('给予工作台：礼包预设', { timeout: 15000 }, () => {
     expect(screen.getByText(/quartz_block/)).toBeInTheDocument()
   })
 
-  it('应用礼包：当前版本没有的物品同样跳过并点名（礼包是跨实例的偏好快照）', async () => {
+  it('应用礼包：当前版本没有的物品同样跳过并点名（礼包是跨服务器的偏好快照）', async () => {
     usePanelPreferencesStore.setState({
       remote: {
         kits: [

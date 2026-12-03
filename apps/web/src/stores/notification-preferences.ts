@@ -1,79 +1,36 @@
 import { create } from 'zustand'
-import {
-  NOTIFICATION_TYPE_META,
-  NOTIFICATION_TYPE_ORDER,
-  type NotificationCategory,
-  type NotificationType,
-} from '@/lib/notifications'
-import { usePanelPreferencesStore } from './panel-preferences'
+import { notificationPreferencesSchema, type NotificationPreferences } from '@mc-commander/schemas'
 
 /**
- * 通知偏好 store
- * - 每类型单渠道开关（Web 通知唯一可见渠道为通知面板，单开关默认开）
- * - 游戏/服务器类默认开（服务端事件兜底可见）
- * - 类级批量开关
- * - 落点：服务端偏好台账（换设备/换浏览器一致），仅存非默认值（false 项）
- * - 过滤接入：notifications store 的 dispatchWsEvent 逐条检查 isEnabled（getState 直读，无 React 依赖）
+ * 通知偏好的内存副本（真实来源是服务端偏好台账）。
+ *
+ * 按「后果」存三档 + 两个附加项，而不是 38 个逐类型开关：写入侧（服务端总线）
+ * 用它决定事实的 remind，界面侧只渲染当前值。没有本地持久化，也没有默认值映射表。
  */
+export type NotificationLevel = NotificationPreferences['level']
 
-/** 持久化格式：{ [typeName]: { toast: boolean } } */
-type StoredPrefs = Partial<Record<NotificationType, { toast: boolean }>>
-
-/** 读取单类型开关（无配置时默认开） */
-export function isToastEnabledRaw(stored: StoredPrefs, type: NotificationType): boolean {
-  return stored[type]?.toast ?? true
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  level: 'faults-and-alerts',
+  scope: null,
+  playerPresence: 'record',
 }
 
 interface NotificationPreferenceState {
-  /** 仅保存非默认（false）项；读取时兜底 true */
-  prefs: StoredPrefs
-
-  /** 单类型开关是否开启 */
-  isEnabled: (type: NotificationType) => boolean
-  /** 设置单类型开关 */
-  setEnabled: (type: NotificationType, enabled: boolean) => void
-  /** 类级批量开关 */
-  setCategoryEnabled: (category: NotificationCategory, enabled: boolean) => void
-  /** 服务端偏好拉回后整体替换（不经保存流程，避免回灌自己） */
-  replaceAll: (prefs: StoredPrefs) => void
+  prefs: NotificationPreferences
+  /** 服务端偏好拉回后整体替换（含显式保存成功后的确认值） */
+  replaceAll: (prefs: NotificationPreferences | undefined) => void
 }
 
-/**
- * 写入服务端。失败时静默：开关是高频轻操作，弹错会打断连续调整，
- * 而失败的下一次调整会重试同一份完整快照。
- */
-function persist(prefs: StoredPrefs) {
-  void usePanelPreferencesStore
-    .getState()
-    .save({ notificationPreferences: prefs })
-    .catch(() => {})
-}
-
-export const useNotificationPreferenceStore = create<NotificationPreferenceState>()((set, get) => ({
-  prefs: {},
-
-  isEnabled: (type) => isToastEnabledRaw(get().prefs, type),
-
-  setEnabled: (type, enabled) => {
-    set((s) => {
-      const prefs = { ...s.prefs, [type]: { toast: enabled } }
-      persist(prefs)
-      return { prefs }
-    })
+export const useNotificationPreferenceStore = create<NotificationPreferenceState>()((set) => ({
+  prefs: DEFAULT_NOTIFICATION_PREFERENCES,
+  // 台账存的是任意 JSON：形状不合契约时按「从未配置」渲染，否则设置页会一个选项都不选中
+  replaceAll: (prefs) => {
+    const parsed = notificationPreferencesSchema.safeParse(prefs)
+    set({ prefs: parsed.success ? parsed.data : DEFAULT_NOTIFICATION_PREFERENCES })
   },
-
-  setCategoryEnabled: (category, enabled) => {
-    set((s) => {
-      const prefs = { ...s.prefs }
-      for (const type of NOTIFICATION_TYPE_ORDER) {
-        if (NOTIFICATION_TYPE_META[type].category === category) {
-          prefs[type] = { toast: enabled }
-        }
-      }
-      persist(prefs)
-      return { prefs }
-    })
-  },
-
-  replaceAll: (prefs) => set({ prefs }),
 }))
+
+/** 同步读取当前偏好（非 React 场景，如事件处理） */
+export function readNotificationPreferences(): NotificationPreferences {
+  return useNotificationPreferenceStore.getState().prefs
+}

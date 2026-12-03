@@ -68,7 +68,7 @@ const server = setupServer(
     lastPutBody = await request.json()
     return ok({ restartRequired: ['view-distance'] })
   }),
-  // 错误传播专用实例（正常用例不可见，仅错误用例命中）
+  // 错误传播专用服务器（正常用例不可见，仅错误用例命中）
   http.get('*/api/v1/instances/inst-err/world', () => err(50300, 'server offline', 503)),
 )
 

@@ -21,8 +21,15 @@ interface PanelPreferencesState {
   saving: boolean
   /** 从服务端拉取全量偏好；失败静默（下次打开面板再拉） */
   hydrate: () => Promise<void>
+  /** 丢弃内存快照（换面板时先清，避免上一台面板的偏好被当成当前值） */
+  reset: () => void
   /** 写入若干项；乐观更新内存，失败回滚并抛出由调用方提示 */
   save: (patch: PanelPreferences) => Promise<void>
+}
+
+function connectionIdentity() {
+  const { baseUrl, apiKey } = useConnectionStore.getState()
+  return `${baseUrl}|${apiKey}`
 }
 
 export const usePanelPreferencesStore = create<PanelPreferencesState>()((set, get) => ({
@@ -32,13 +39,18 @@ export const usePanelPreferencesStore = create<PanelPreferencesState>()((set, ge
   hydrate: async () => {
     const config = useConnectionStore.getState()
     if (config.status !== 'ready') return
+    const identity = connectionIdentity()
     try {
       const data = await apiGetPreferences(config)
+      // 换面板后旧请求才返回：不能把它写进新面板的快照
+      if (connectionIdentity() !== identity) return
       set({ remote: data })
     } catch {
       // 拉取失败保持未拉取状态：调用方按默认值渲染，不打断使用
     }
   },
+
+  reset: () => set({ remote: null, saving: false }),
 
   save: async (patch) => {
     // 未拉取完成时拒绝写入：此时内存里没有服务端那份，调用方算出的「新列表」

@@ -9,7 +9,7 @@
  * - 恢复仅 completed；任一行 restoring 或
  *   恢复请求在途 → 全列表恢复按钮禁用；creating/restoring 行
  *   不可删除（服务端互斥状态机拒绝）
- * - 30s 轮询（useBackups 自带）+ useBackupEventRefresh 事件驱动刷新；确认框 ConfirmDialog（danger）
+ * - 30s 轮询（useBackups 自带）+ 服务端备份事件即时失效；确认框 ConfirmDialog（danger）
  * - 实底卡片（列表/表单实底）；tone 类 bg-mcs-{tone}-bg-subtle + text-mcs-{tone}-fg
  *   + border-mcs-{tone}-border（token 唯一来源 src/styles/）
  */
@@ -61,7 +61,6 @@ import {
 import { confirmTargetLabel } from '@/lib/format'
 import { restoreConfirmTarget } from '@mc-commander/schemas'
 import {
-  useBackupEventRefresh,
   useBackups,
   useCancelBackupOperation,
   useCreateBackup,
@@ -72,7 +71,7 @@ import { useInstances } from '@/api/queries'
 import { useInstanceStatus } from '@/api/queries'
 import { useStopInstance } from '@/hooks/use-instance-stop'
 
-/** 备份面板只挂在一台实例上：无实例的空态由页面（backups-page）统一承担 */
+/** 备份面板只挂在一台服务器上：无服务器的空态由页面（backups-page）统一承担 */
 interface BackupPanelProps {
   instanceId: string
 }
@@ -98,12 +97,12 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
   /** 待确认的恢复/删除目标（null = 对话框关闭） */
   const [restoreTarget, setRestoreTarget] = useState<BackupItem | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<BackupItem | null>(null)
-  /** 恢复危险确认：实例名输入（不匹配禁用确认） */
+  /** 恢复危险确认：服务器名输入（不匹配禁用确认） */
   const [restoreInput, setRestoreInput] = useState('')
   /** 是否展开全部备份（默认只显示最近 10 条，超出时提供展开入口） */
   const [showAll, setShowAll] = useState(false)
 
-  // 实例名（恢复危险确认输入匹配；无实例时按钮路径已拦截）
+  // 服务器名（恢复危险确认输入匹配；无服务器时按钮路径已拦截）
   const instancesQuery = useInstances()
   const instanceName = instancesQuery.data?.find((i) => i.id === instanceId)?.name ?? ''
   // 运行状态走查询而非 useServerStore.status：后者只由仪表盘页写入，其他页读到 null
@@ -119,12 +118,11 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
   const restoreMutation = useRestoreBackup(instanceId)
   const deleteMutation = useDeleteBackup(instanceId)
   const cancelMutation = useCancelBackupOperation(instanceId)
-  useBackupEventRefresh(instanceId)
   // WS 进度推送（1s 节流）：rsync 路径有百分比；robocopy/ditto 降级路径无推送，
   // 进度条退化为转圈不确定态
   const progress = useBackupProgressStore((s) => s.progress[instanceId])
-  // 确认目标由契约层单一派生（实例名 → 无名称时退到备份名 → 再退到备份 id）：
-  // 空名实例下实例名确认会空转（空串天然匹配），服务端同用这一条派生链
+  // 确认目标由契约层单一派生（服务器名 → 无名称时退到备份名 → 再退到备份 id）：
+  // 空名服务器下服务器名确认会空转（空串天然匹配），服务端同用这一条派生链
   const restoreConfirm = restoreTarget
     ? restoreConfirmTarget({
         instanceName,
@@ -135,9 +133,9 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
   // 两侧都 trim（与服务端比对口径一致）：升级前库里的名字可能带首尾空白，
   // 按原样比对会让按钮永久禁用（有备份却恢复不了）
   const restoreInputMatches = restoreInput.trim() === restoreConfirm
-  // 实例列表未回时 instanceName 是占位空串，此刻放行只会发出一个注定 400 的提交
-  // （服务端按实例名全等比对，空串命中的是「实例名恰好为空」那类语义）——等名字到了再放行。
-  // 注意不能用 instanceName.trim() === '' 当判据：真的无名称实例本就以空串确认（服务端接受）
+  // 服务器列表未回时 instanceName 是占位空串，此刻放行只会发出一个注定 400 的提交
+  // （服务端按服务器名全等比对，空串命中的是「服务器名恰好为空」那类语义）——等名字到了再放行。
+  // 注意不能用 instanceName.trim() === '' 当判据：真的无名称服务器本就以空串确认（服务端接受）
   const instanceNameLoaded = instancesQuery.data !== undefined
 
   const backups = backupsQuery.data ?? []
@@ -149,7 +147,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
   /** 恢复中：任一行 restoring 或恢复请求在途 → 全列表恢复按钮禁用（检查全量，防止截断后遗漏） */
   const restoringLocked = restoreMutation.isPending || backups.some((b) => b.status === 'restoring')
 
-  /** 本实例有进行中的备份/恢复（请求在途覆盖轮询间隙）→ 显示进度区与取消入口 */
+  /** 本服务器有进行中的备份/恢复（请求在途覆盖轮询间隙）→ 显示进度区与取消入口 */
   const activeInProgress =
     createMutation.isPending ||
     restoreMutation.isPending ||
@@ -380,8 +378,8 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
         )}
       </div>
 
-      {/* 恢复确认：红色警示 + 影响说明 + 信息块（快照名/时间/覆盖范围）+ 输入实例名确认（不匹配禁用）。
-          按钮点名备份（`恢复到「<备份名>」`）：同实例有多条快照，通用动词读不出回滚到哪一条；
+      {/* 恢复确认：红色警示 + 影响说明 + 信息块（快照名/时间/覆盖范围）+ 输入服务器名确认（不匹配禁用）。
+          按钮点名备份（`恢复到「<备份名>」`）：同服务器有多条快照，通用动词读不出回滚到哪一条；
           备份名可能为空（服务端允许），此时退到备份 id ── */}
       <ConfirmDialog
         open={restoreTarget !== null}
@@ -445,7 +443,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
           )}
           <div className="flex items-center gap-1.5">
             <ServerOff className="size-3 shrink-0 text-mcs-error-fg" aria-hidden />
-            <span>覆盖范围：实例「{instanceName}」全部世界数据</span>
+            <span>覆盖范围：服务器「{instanceName}」全部世界数据</span>
           </div>
         </div>
         <div className="flex flex-col gap-1.5">
@@ -454,7 +452,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
               htmlFor="restore-confirm-input"
               className="text-mcs-xs font-semibold text-mcs-text-muted"
             >
-              输入{instanceName.trim() === '' ? '备份名' : '实例名'}「{restoreConfirm}」以确认
+              输入{instanceName.trim() === '' ? '备份名' : '服务器名'}「{restoreConfirm}」以确认
             </label>
             {/* 归 ui/input 基座，只保留危险语义焦点环（确认框的「红色 = 不可逆」提示） */}
             <Input
@@ -465,13 +463,13 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
               className="font-mono focus-visible:border-mcs-error-fg focus-visible:ring-mcs-error-fg"
             />
           </NoTranslate>
-          {/* 确认目标取自实例列表：读不到名字时确认按钮会一直禁用，必须给出原因
+          {/* 确认目标取自服务器列表：读不到名字时确认按钮会一直禁用，必须给出原因
               （否则用户只看到一个永远点不动的按钮，不知道是加载失败还是自己没输对） */}
           {!instanceNameLoaded && (
             <p className="text-mcs-xs text-mcs-text-muted">
               {instancesQuery.isError
-                ? '实例信息加载失败，无法确认恢复，请刷新页面重试'
-                : '正在加载实例信息…'}
+                ? '服务器信息加载失败，无法确认恢复，请刷新页面重试'
+                : '正在加载服务器信息…'}
             </p>
           )}
         </div>
@@ -510,7 +508,7 @@ function BackupRow({
   restoringLocked: boolean
   onRestore: (backup: BackupItem) => void
   onDelete: (backup: BackupItem) => void
-  /** 进行中行显示取消入口（取消按实例发起，两模式共用同一 mutation） */
+  /** 进行中行显示取消入口（取消按服务器发起，两模式共用同一 mutation） */
   onCancel: () => void
 }) {
   const status = backup.status

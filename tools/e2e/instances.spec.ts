@@ -2,8 +2,8 @@ import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
 
 /**
- * 实例页 E2E（数据源：同目录 mock-server.mjs，实例/部署数据为结构占位虚构内容）
- * 验收：实例卡片 / 部署向导三步流程 / 卸载确认 / 视觉截图
+ * 服务器页 E2E（数据源：同目录 mock-server.mjs，服务器/部署数据为结构占位虚构内容）
+ * 验收：服务器卡片 / 部署向导三步流程 / 卸载确认 / 视觉截图
  */
 
 // 可选截图（调试用）：设 E2E_SHOT=1 时输出到 test-results/shots/，默认关闭
@@ -22,33 +22,34 @@ async function setupConnection(page: Page) {
   })
 }
 
-test.describe('实例页', () => {
-  test('实例卡片：名称/状态/版本徽章/当前徽章渲染', async ({ page }) => {
+test.describe('服务器页', () => {
+  test('服务器卡片：名称/状态/版本徽章/当前徽章渲染', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/instances')
-    // 卡片名称（first：顶栏实例选择器同名）+ 运行状态文本
-    await expect(page.getByText('E2E 演示实例').first()).toBeVisible()
+    // 卡片名称（first：顶栏服务器选择器同名）+ 运行状态文本
+    await expect(page.getByText('E2E 演示服务器').first()).toBeVisible()
     await expect(page.getByText(/已就绪 · \d+ 人在线/).first()).toBeVisible()
     // 版本徽章（detailStatuses 拉取）
     await expect(page.getByText('1.21.4')).toBeVisible()
-    // 当前实例徽章 + 操作行（启停主操作 + 操作菜单触发器；配置/升级/卸载已收进菜单）
-    await expect(page.getByText('当前')).toBeVisible()
-    await expect(page.getByRole('button', { name: '停止 E2E 演示实例' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'E2E 演示实例 操作菜单' })).toBeVisible()
+    // 当前服务器徽章 + 操作行（启停主操作 + 操作菜单触发器；配置/升级/卸载已收进菜单）
+    // exact：侧栏分组名「当前服务器」含该子串，子串匹配会撞成 strict violation
+    await expect(page.getByText('当前', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '停止 E2E 演示服务器' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' })).toBeVisible()
     await maybeShot(page, 'instances-cards-dark.png')
   })
 
-  test('刷新实例页仍区分启动中和已就绪，启动中可停止', async ({ page }) => {
+  test('刷新服务器页仍区分启动中和已就绪，启动中可停止', async ({ page }) => {
     await page.setExtraHTTPHeaders({ 'x-mock-instance-startup-state': 'starting' })
     await setupConnection(page)
     await page.goto('/instances')
     for (let visit = 0; visit < 2; visit++) {
       await expect(page.getByText('启动中', { exact: true }).first()).toBeVisible()
       await expect(page.getByText(/已就绪 · \d+ 人在线/)).toHaveCount(0)
-      await expect(page.getByRole('button', { name: '停止 E2E 演示实例' })).toBeEnabled()
+      await expect(page.getByRole('button', { name: '停止 E2E 演示服务器' })).toBeEnabled()
       if (visit === 0) await page.reload()
     }
-    const card = page.getByRole('group', { name: 'E2E 演示实例', exact: true })
+    const card = page.getByRole('group', { name: 'E2E 演示服务器', exact: true })
     await maybeShot(page, 'instances-starting-dark.png')
     await page.route('**/api/v1/instances/e2e-demo/stop', async (route) => {
       await page.setExtraHTTPHeaders({ 'x-mock-instance-running': 'false' })
@@ -62,7 +63,7 @@ test.describe('实例页', () => {
         },
       })
     })
-    await card.getByRole('button', { name: '停止 E2E 演示实例' }).click()
+    await card.getByRole('button', { name: '停止 E2E 演示服务器' }).click()
     const confirm = page.getByRole('dialog', { name: '停止服务器' })
     await expect(
       confirm.getByText('如果服务器没有响应，面板将强制结束进程。', { exact: false }),
@@ -79,7 +80,7 @@ test.describe('实例页', () => {
     await setupConnection(page)
     await page.clock.install()
     const id = 'demo-breaker'
-    const name = '待排查示例实例'
+    const name = '待排查示例服务器'
     const instancesPath = '/api/v1/instances'
     const instancePath = `${instancesPath}/${id}`
     const startPath = `${instancePath}/start`
@@ -135,13 +136,16 @@ test.describe('实例页', () => {
     const stop = card.getByRole('button', { name: `停止 ${name}`, exact: true })
     const paused = card.getByText('服务器反复退出，已暂停自动启动。')
     const diagnosis = card.getByRole('link', { name: '查看原因', exact: true })
+    const rollback = card.getByRole('link', { name: '回退上一代存档', exact: true })
     await expect(paused).toBeVisible()
+    // 异常现场的第二个出口：崩溃多半与存档写坏有关，入口要在这里而不只在备份页
+    await expect(rollback).toHaveAttribute('href', '/backups?rollback=1&instance=demo-breaker')
     await retry.click()
     await expect(page.getByText(/^启动失败：/)).toBeVisible()
     await expect(retry).toBeEnabled()
     await expect(paused).toBeVisible()
 
-    const currentCard = page.getByRole('group', { name: 'E2E 演示实例', exact: true })
+    const currentCard = page.getByRole('group', { name: 'E2E 演示服务器', exact: true })
     await expect(currentCard.getByText('当前', { exact: true })).toBeVisible()
     await diagnosis.click()
     await expect(page).toHaveURL(`/help?instance=${id}`)
@@ -162,7 +166,7 @@ test.describe('实例页', () => {
   test('部署向导：三步流程到部署成功', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/instances')
-    await page.getByRole('button', { name: '部署新实例' }).click()
+    await page.getByRole('button', { name: '部署新服务器' }).click()
     // 步骤①：默认原版（Vanilla）已选中；版本下拉自动查询回填
     // （默认值取原版而非 Paper——预选 Paper 会让没注意的用户装错类型）
     await expect(page.getByText('选择服务端', { exact: true })).toBeVisible()
@@ -173,9 +177,9 @@ test.describe('实例页', () => {
     await maybeShot(page, 'deploy-step1-dark.png')
     // 步骤②：名称 + 内存
     await page.getByRole('button', { name: '下一步' }).click()
-    await expect(page.getByText('实例配置')).toBeVisible()
-    await page.getByLabel('实例名称').fill('E2E 新服务器')
-    // 内存分母是「还能分配」而不是整机：mock 已有 1 个 4G 实例，16 − 2 − 4 = 10 GB
+    await expect(page.getByText('服务器配置')).toBeVisible()
+    await page.getByLabel('服务器名称').fill('E2E 新服务器')
+    // 内存分母是「还能分配」而不是整机：mock 已有 1 个 4G 服务器，16 − 2 − 4 = 10 GB
     await expect(page.getByText('/ 还能分配 10.0 GB')).toBeVisible()
     await maybeShot(page, 'deploy-step2-dark.png')
     await page.getByRole('button', { name: '下一步' }).click()
@@ -188,29 +192,29 @@ test.describe('实例页', () => {
     await page.getByRole('button', { name: '部署并启动' }).click()
     // mock 直接成功：结果块 + 自动启动状态（已勾选 EULA → 部署完成自动启动）+ 完成
     await expect(page.getByText('部署成功')).toBeVisible()
-    await expect(page.getByText('服务器进程已启动，是否就绪请在实例卡片上查看。')).toBeVisible()
-    await expect(page.getByText('新部署实例').first()).toBeVisible()
+    await expect(page.getByText('服务器进程已启动，是否就绪请在服务器卡片上查看。')).toBeVisible()
+    await expect(page.getByText('新部署服务器').first()).toBeVisible()
     await maybeShot(page, 'deploy-done-dark.png')
     await page.getByRole('button', { name: '完成' }).click()
-    await expect(page.getByText(/实例 "新部署实例" 部署完成/)).toBeVisible()
+    await expect(page.getByText(/服务器 "新部署服务器" 部署完成/)).toBeVisible()
   })
 
-  test('实例设置弹窗：内存/Aikar/高级参数 + 保存关闭', async ({ page }) => {
+  test('服务器设置弹窗：内存/Aikar/高级参数 + 保存关闭', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/instances')
-    await page.getByRole('button', { name: 'E2E 演示实例 操作菜单' }).click()
-    await page.getByRole('menuitem', { name: '实例设置' }).click()
-    // 弹窗标题 + 实例名 + 内存预填（mock maxMemory 4096MB → 4.0 GB）
-    await expect(page.getByRole('heading', { name: '实例设置' })).toBeVisible()
+    await page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' }).click()
+    await page.getByRole('menuitem', { name: '服务器设置' }).click()
+    // 弹窗标题 + 服务器名 + 内存预填（mock maxMemory 4096MB → 4.0 GB）
+    await expect(page.getByRole('heading', { name: '服务器设置' })).toBeVisible()
     // exact：分母那行「/ 最多 14.0 GB」也含「4.0 GB」，子串匹配会同时命中两个元素
     await expect(page.getByText('4.0 GB', { exact: true })).toBeVisible()
     // 滑块分母是「这台最多能给多少」（16 GB 机器扣 2 GB 系统保留），不是整机内存
     await expect(page.getByText('/ 最多 14.0 GB')).toBeVisible()
     // 默认不开 JVM 调优：现代 JVM 先不加 flag，卡顿或有 GC 问题再开
     await expect(page.getByRole('switch', { name: "JVM 优化 (Aikar's Flags)" })).not.toBeChecked()
-    // 自动重启是本实例的配置，住这里（mock 默认 autoRestart=true）；说明里写明「默认开启」
+    // 自动重启是本服务器的配置，住这里（mock 默认 autoRestart=true）；说明里写明「默认开启」
     await expect(page.getByRole('switch', { name: '意外停止后自动重启' })).toBeChecked()
-    await expect(page.getByText(/新建实例默认开启/)).toBeVisible()
+    await expect(page.getByText(/新建服务器默认开启/)).toBeVisible()
     // 高级参数默认收起：先把「不动也能用」的结论摆出来，命令与参数藏进折叠区
     await expect(page.getByText('不动这里也能正常用', { exact: false })).toBeVisible()
     // exact：引导句里也含「实际启动命令」这四个字，子串匹配会命中引导句本身
@@ -228,51 +232,43 @@ test.describe('实例页', () => {
     // 本用例没改动任何项 ⇒ 回执如实说「与之前一致，无需重启」：笼统说「已保存」会诱导一次
     // 无必要重启，也不该让用户以为待生效
     await expect(page.getByText('设置已保存（与之前一致，无需重启）')).toBeVisible()
-    await expect(page.getByRole('heading', { name: '实例设置' })).toBeHidden()
+    await expect(page.getByRole('heading', { name: '服务器设置' })).toBeHidden()
   })
 
-  test('实例设置弹窗：实时推送随「保存配置」提交，保存后卡片注明「待重启」', async ({ page }) => {
+  test('服务器设置不提供实时推送开关：由面板在启动前自动配置', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/instances')
-    await page.getByRole('button', { name: 'E2E 演示实例 操作菜单' }).click()
-    await page.getByRole('menuitem', { name: '实例设置' }).click()
+    await page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' }).click()
+    await page.getByRole('menuitem', { name: '服务器设置' }).click()
 
-    // 拨动开关只改本地草稿：此刻还没提交，弹窗也没关
-    await page.getByRole('switch', { name: '实时推送' }).click()
-    await expect(page.getByRole('heading', { name: '实例设置' })).toBeVisible()
-
-    await page.getByRole('button', { name: '保存配置' }).click()
-    // 只改了推送 ⇒ 回执点名推送，并说明它和启动配置一样要重启才生效
-    await expect(page.getByText('实时推送已开启，重启实例后生效')).toBeVisible()
-    await expect(page.getByRole('heading', { name: '实例设置' })).toBeHidden()
-
-    // 逐台注明：卡片上直接出现「待重启」，用户不必拿名字去比对页头横幅是哪一台
-    const card = page.locator('[data-instance-id="e2e-demo"]')
-    await expect(card.getByText('待重启')).toBeVisible()
-    // mock 里该实例在运行中 ⇒ 横幅说「重启后生效」，卡片上同时有重启与停止两枚操作
-    await expect(page.getByText('E2E 演示实例 的设置已修改，重启后生效')).toBeVisible()
-    await expect(card.getByRole('button', { name: '重启 E2E 演示实例' })).toBeVisible()
-    await expect(card.getByRole('button', { name: '停止 E2E 演示实例' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '服务器设置' })).toBeVisible()
+    // 限定在弹窗内：卡片上的状态行也会出现「实时推送」这个词
+    const dialog = page.getByRole('dialog')
+    // 实现细节不该摊到用户面前：没有开关，也没有「要重启才生效」的推送说明
+    await expect(dialog.getByRole('switch', { name: '实时推送' })).toHaveCount(0)
+    await expect(dialog.getByText('实时推送')).toHaveCount(0)
   })
 
-  test('实例设置：自动重启随保存提交，回执说「立即生效」（不需要重启实例）', async ({ page }) => {
+  test('服务器设置：自动重启随保存提交，回执说「立即生效」（不需要重启服务器）', async ({
+    page,
+  }) => {
     await setupConnection(page)
     await page.goto('/instances')
-    await page.getByRole('button', { name: 'E2E 演示实例 操作菜单' }).click()
-    await page.getByRole('menuitem', { name: '实例设置' }).click()
+    await page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' }).click()
+    await page.getByRole('menuitem', { name: '服务器设置' }).click()
 
     // 拨到关：只改草稿，弹窗保持打开
     await page.getByRole('switch', { name: '意外停止后自动重启' }).click()
-    await expect(page.getByRole('heading', { name: '实例设置' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '服务器设置' })).toBeVisible()
     // 未保存就关：必须问一句（否则用户以为已经关掉了）
     await page.getByRole('button', { name: '取消' }).click()
     await expect(page.getByText('上面有未保存的更改，关闭后这些改动将丢失。')).toBeVisible()
     await page.getByRole('button', { name: '继续编辑' }).click()
 
     await page.getByRole('button', { name: '保存配置' }).click()
-    // 自动重启改的是服务端内存态 ⇒ 回执不能跟着启动配置说「重启实例后生效」
+    // 自动重启改的是服务端内存态 ⇒ 回执不能跟着启动配置说「重启服务器后生效」
     await expect(page.getByText('自动重启已关闭，立即生效')).toBeVisible()
-    await expect(page.getByRole('heading', { name: '实例设置' })).toBeHidden()
+    await expect(page.getByRole('heading', { name: '服务器设置' })).toBeHidden()
     // 只改自动重启 ⇒ 不该出现「待重启」（启动配置逐字未变）
     await expect(page.getByText('待重启')).toHaveCount(0)
   })
@@ -280,10 +276,10 @@ test.describe('实例页', () => {
   test('卸载确认：对话框 + 取消', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/instances')
-    await page.getByRole('button', { name: 'E2E 演示实例 操作菜单' }).click()
-    await page.getByRole('menuitem', { name: '卸载实例' }).click()
-    await expect(page.getByRole('heading', { name: '卸载实例' })).toBeVisible()
-    await expect(page.getByText(/确定要卸载实例 "E2E 演示实例"/)).toBeVisible()
+    await page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' }).click()
+    await page.getByRole('menuitem', { name: '卸载服务器' }).click()
+    await expect(page.getByRole('heading', { name: '卸载服务器' })).toBeVisible()
+    await expect(page.getByText(/确定要卸载服务器 "E2E 演示服务器"/)).toBeVisible()
     // 三条款警告文案
     await expect(
       page.getByText(
@@ -291,37 +287,37 @@ test.describe('实例页', () => {
       ),
     ).toBeVisible()
     await page.getByRole('button', { name: '取消' }).click()
-    await expect(page.getByRole('heading', { name: '卸载实例' })).toBeHidden()
+    await expect(page.getByRole('heading', { name: '卸载服务器' })).toBeHidden()
   })
 
-  test('卸载：输入实例名经服务端校验后成功，提示保留的备份份数', async ({ page }) => {
+  test('卸载：输入服务器名经服务端校验后成功，提示保留的备份份数', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/instances')
-    await page.getByRole('button', { name: 'E2E 演示实例 操作菜单' }).click()
-    await page.getByRole('menuitem', { name: '卸载实例' }).click()
+    await page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' }).click()
+    await page.getByRole('menuitem', { name: '卸载服务器' }).click()
 
-    // 服务端强制实例名确认：名字未输入前确认按钮不可用（UI 前置态）
-    const confirmButton = page.getByRole('button', { name: '卸载「E2E 演示实例」' })
+    // 服务端强制服务器名确认：名字未输入前确认按钮不可用（UI 前置态）
+    const confirmButton = page.getByRole('button', { name: '卸载「E2E 演示服务器」' })
     await expect(confirmButton).toBeDisabled()
-    await page.getByLabel(/输入实例名/).fill('E2E 演示实例')
+    await page.getByLabel(/输入服务器名/).fill('E2E 演示服务器')
     await expect(confirmButton).toBeEnabled()
     await confirmButton.click()
 
     // mock 确认通过：卸载不再销毁备份，成功提示必须报出保留份数（e2e-demo 有 2 份快照）
-    await expect(page.getByText('实例 "E2E 演示实例" 已卸载，已保留 2 份备份')).toBeVisible()
-    await expect(page.getByRole('heading', { name: '卸载实例' })).toBeHidden()
+    await expect(page.getByText('服务器 "E2E 演示服务器" 已卸载，已保留 2 份备份')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '卸载服务器' })).toBeHidden()
   })
 
-  // 按钮文案带上实例名后比通用动词长，窄屏必须仍是一整块可点区域：
+  // 按钮文案带上服务器名后比通用动词长，窄屏必须仍是一整块可点区域：
   // 基座是 whitespace-nowrap + shrink-0，超出只会溢出、不会换行，故量几何而不是看类名。
-  // 用超长实例名（部署表单允许 50 字）压这一刻度：名字走 confirmTargetLabel 截断到
+  // 用超长服务器名（部署表单允许 50 字）压这一刻度：名字走 confirmTargetLabel 截断到
   // 26 个半角单位，不截断的话按钮会撑出对话框（列表接口在此用例内覆写）
-  const LONG_NAME = '超长的中文实例名称用于压测按钮宽度'.repeat(3)
+  const LONG_NAME = '超长的中文服务器名称用于压测按钮宽度'.repeat(3)
   for (const width of [375, 480]) {
-    test(`窄屏 ${width}：点名实例的卸载按钮不溢出对话框也不被裁切`, async ({ page }) => {
+    test(`窄屏 ${width}：点名服务器的卸载按钮不溢出对话框也不被裁切`, async ({ page }) => {
       await page.setViewportSize({ width, height: 812 })
       await setupConnection(page)
-      // 覆写列表：只改名称，其余字段复用真实 mock 的实例视图
+      // 覆写列表：只改名称，其余字段复用真实 mock 的服务器视图
       await page.route('**/api/v1/instances', async (route) => {
         const response = await route.fetch()
         const body = await response.json()
@@ -332,7 +328,7 @@ test.describe('实例页', () => {
       })
       await page.goto('/instances')
       await page.getByRole('button', { name: `${LONG_NAME} 操作菜单` }).click()
-      await page.getByRole('menuitem', { name: '卸载实例' }).click()
+      await page.getByRole('menuitem', { name: '卸载服务器' }).click()
 
       const button = page.getByRole('button', { name: /^卸载「.*」$/ })
       await expect(button).toBeVisible()
@@ -359,7 +355,7 @@ test.describe('实例页', () => {
   test('深链接：?tab=deploy 自动打开部署向导', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/instances?tab=deploy')
-    // 向导自动打开（无需点击「部署新实例」）
+    // 向导自动打开（无需点击「部署新服务器」）
     await expect(page.getByText('选择服务端', { exact: true })).toBeVisible()
     await expect(page.getByRole('radio', { name: /^原版/ })).toBeChecked()
     await expect(page).toHaveURL(/tab=deploy/)
@@ -368,12 +364,12 @@ test.describe('实例页', () => {
     await expect(page).toHaveURL(/\/instances$/)
   })
 
-  test('单实例：恒定三列网格 + 引导块跨两列（列数不随实例数变化）', async ({ page }) => {
+  test('单服务器：恒定三列网格 + 引导块跨两列（列数不随服务器数变化）', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await setupConnection(page)
     await page.goto('/instances')
 
-    // mock 只有 1 个实例：网格仍是三列（列数恒定 ⇒ 骨架与真实网格不跳变），
+    // mock 只有 1 个服务器：网格仍是三列（列数恒定 ⇒ 骨架与真实网格不跳变），
     // 卡片占 1 列、引导块跨 2 列补满整行
     const grid = page.locator('[data-instance-id]').first().locator('..')
     expect(

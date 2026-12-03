@@ -92,9 +92,9 @@ describe('AuditPage 空态 CTA', () => {
   it('筛选（操作类型）后空态：文案变更 + 「清空筛选」按钮出现', async () => {
     const user = userEvent.setup()
     renderPage()
-    // 选择操作类型「启动实例」（radix Select 需要 pointer capture stub 环境）
+    // 选择操作类型「启动服务器」（radix Select 需要 pointer capture stub 环境）
     await user.click(screen.getByRole('combobox', { name: '操作类型' }))
-    await user.click(screen.getByRole('option', { name: '启动实例' }))
+    await user.click(screen.getByRole('option', { name: '启动服务器' }))
     await waitFor(() => expect(screen.getByText('当前筛选条件下暂无记录')).toBeInTheDocument())
     expect(screen.getByTestId('audit-clear-filters')).toBeInTheDocument()
     // 透传了 action 参数

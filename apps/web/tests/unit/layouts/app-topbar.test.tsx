@@ -1,13 +1,13 @@
 /**
- * AppTopBar 实例名三态（列表语义必须如实）：
- * - 列表确实为空 → 「暂无实例」+ 下拉给出「暂无实例，前往部署」
- * - 列表未到（加载中）→ 中性占位，不得谎报「一个实例都没有」
- * - 列表请求失败 → 「实例列表加载失败」，同样不谎报空
- * - 有实例但未选中 → 「未选择实例」（也不得假造并不存在的实例名）
+ * AppTopBar 服务器名三态（列表语义必须如实）：
+ * - 列表确实为空 → 「暂无服务器」+ 下拉给出「暂无服务器，前往部署」
+ * - 列表未到（加载中）→ 中性占位，不得谎报「一个服务器都没有」
+ * - 列表请求失败 → 「服务器列表加载失败」，同样不谎报空
+ * - 有服务器但未选中 → 「未选择服务器」（也不得假造并不存在的服务器名）
  * - 退出登录：会话 + 残留 API Key 一并清除并落到 /login（只清会话会被守卫弹回、toast 失真）
- * - 状态点只表达面板连接档位：刷新时机与实例健康都属实例事实，载体是实例卡片
+ * - 状态点只表达面板连接档位：刷新时机与服务器健康都属服务器事实，载体是服务器卡片
  *   （刷新时机见 instance-cards.test.tsx / app-sidebar.test.tsx，低 TPS 见 instance-cards.test.tsx）
- * MSW 拦截实例列表（结构占位虚构数据，严禁真实服务器信息）
+ * MSW 拦截服务器列表（结构占位虚构数据，严禁真实服务器信息）
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll, beforeAll, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
@@ -58,7 +58,7 @@ function renderTopbar() {
   return router
 }
 
-/** 打开实例选择器下拉（按可访问名定位触发器） */
+/** 打开服务器选择器下拉（按可访问名定位触发器） */
 async function openInstanceMenu(user: ReturnType<typeof userEvent.setup>, name: string) {
   await user.click(await screen.findByRole('button', { name }))
 }
@@ -92,54 +92,54 @@ beforeEach(() => {
   })
 })
 
-describe('AppTopBar 实例名三态', () => {
-  it('列表为空：显示「暂无实例」+ 下拉给出部署入口', async () => {
+describe('AppTopBar 服务器名三态', () => {
+  it('列表为空：显示「暂无服务器」+ 下拉给出部署入口', async () => {
     server.use(http.get('*/api/v1/instances', () => instancesOk([])))
     const user = userEvent.setup()
     renderTopbar()
-    await openInstanceMenu(user, '暂无实例')
-    expect(screen.getByRole('menuitem', { name: '暂无实例，前往部署' })).toBeInTheDocument()
+    await openInstanceMenu(user, '暂无服务器')
+    expect(screen.getByRole('menuitem', { name: '暂无服务器，前往部署' })).toBeInTheDocument()
   })
 
-  it('列表加载中：显示中性占位，不谎报「暂无实例」', async () => {
+  it('列表加载中：显示中性占位，不谎报「暂无服务器」', async () => {
     server.use(http.get('*/api/v1/instances', () => new Promise<Response>(() => {})))
     renderTopbar()
     expect(await screen.findByText('加载中…')).toBeInTheDocument()
-    expect(screen.queryByText('暂无实例')).not.toBeInTheDocument()
+    expect(screen.queryByText('暂无服务器')).not.toBeInTheDocument()
   })
 
-  it('列表请求失败：显示「实例列表加载失败」，不谎报「暂无实例」', async () => {
+  it('列表请求失败：显示「服务器列表加载失败」，不谎报「暂无服务器」', async () => {
     server.use(http.get('*/api/v1/instances', () => HttpResponse.error()))
     renderTopbar()
-    expect(await screen.findByText('实例列表加载失败')).toBeInTheDocument()
-    expect(screen.queryByText('暂无实例')).not.toBeInTheDocument()
+    expect(await screen.findByText('服务器列表加载失败')).toBeInTheDocument()
+    expect(screen.queryByText('暂无服务器')).not.toBeInTheDocument()
   })
 
-  it('有实例但未选中：显示「未选择实例」，不假造实例名', async () => {
+  it('有服务器但未选中：显示「未选择服务器」，不假造服务器名', async () => {
     renderTopbar()
-    expect(await screen.findByText('未选择实例')).toBeInTheDocument()
-    expect(screen.queryByText('暂无实例')).not.toBeInTheDocument()
-    // 未选中实例 → 不渲染实例固定色相点（否则会与占位文案一起假装有个实例）
-    const display = screen.getByText('未选择实例')
+    expect(await screen.findByText('未选择服务器')).toBeInTheDocument()
+    expect(screen.queryByText('暂无服务器')).not.toBeInTheDocument()
+    // 未选中服务器 → 不渲染服务器固定色相点（否则会与占位文案一起假装有个服务器）
+    const display = screen.getByText('未选择服务器')
     expect(display.parentElement?.querySelector('[data-instance-hue]')).toBeNull()
   })
 
-  it('单实例：选择器降级为纯展示（不给下拉触发器），实例名与色相点照常可见', async () => {
+  it('单服务器：选择器降级为纯展示（不给下拉触发器），服务器名与色相点照常可见', async () => {
     useServerStore.setState({ instanceId: 'demo' })
     renderTopbar()
-    const name = await screen.findByText('演示实例')
+    const name = await screen.findByText('演示服务器')
     // 只有一个选项的下拉除了展开什么也做不了，不该长期占着顶栏一级空间
-    expect(screen.queryByRole('button', { name: /演示实例/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /演示服务器/ })).not.toBeInTheDocument()
     expect(name.parentElement?.querySelector('[data-instance-hue]')).not.toBeNull()
   })
 
-  it('单实例但选中的 id 不在列表里（陈旧 id）：仍给下拉，可把唯一实例选回来', async () => {
+  it('单服务器但选中的 id 不在列表里（陈旧 id）：仍给下拉，可把唯一服务器选回来', async () => {
     useServerStore.setState({ instanceId: 'ghost' })
     const user = userEvent.setup()
     renderTopbar()
-    // 此时顶栏没有可点的实例名 → 降级为纯展示会把用户锁死在「未选择实例」上
-    await openInstanceMenu(user, '未选择实例')
-    expect(await screen.findByRole('menuitem', { name: /演示实例/ })).toBeInTheDocument()
+    // 此时顶栏没有可点的服务器名 → 降级为纯展示会把用户锁死在「未选择服务器」上
+    await openInstanceMenu(user, '未选择服务器')
+    expect(await screen.findByRole('menuitem', { name: /演示服务器/ })).toBeInTheDocument()
   })
 
   // 地址 chip：内网地址必须显式标注，否则用户照着「复制给玩家」却连不上且无线索。
@@ -205,12 +205,12 @@ describe('AppTopBar 实例名三态', () => {
     expect(success).not.toHaveBeenCalled()
   })
 
-  it('多实例：仍给下拉，可切换实例', async () => {
+  it('多服务器：仍给下拉，可切换服务器', async () => {
     server.use(
       http.get('*/api/v1/instances', () =>
         instancesOk([
           { ...mockInstanceStatus, isRunning: true },
-          { ...mockInstanceStatus, id: 'demo-2', name: '第二实例', isRunning: false },
+          { ...mockInstanceStatus, id: 'demo-2', name: '第二服务器', isRunning: false },
         ]),
       ),
     )
@@ -218,14 +218,14 @@ describe('AppTopBar 实例名三态', () => {
     const user = userEvent.setup()
     renderTopbar()
 
-    await openInstanceMenu(user, '演示实例')
-    expect(await screen.findByRole('menuitem', { name: /第二实例/ })).toBeInTheDocument()
+    await openInstanceMenu(user, '演示服务器')
+    expect(await screen.findByRole('menuitem', { name: /第二服务器/ })).toBeInTheDocument()
   })
 
-  it('已选中实例：实例名旁渲染该实例的固定色相点（类名钉死，映射漂移即红）', async () => {
+  it('已选中服务器：服务器名旁渲染该服务器的固定色相点（类名钉死，映射漂移即红）', async () => {
     useServerStore.setState({ instanceId: 'demo' })
     renderTopbar()
-    const name = await screen.findByText('演示实例')
+    const name = await screen.findByText('演示服务器')
     const dot = name.parentElement?.querySelector('[data-instance-hue]')
     expect(dot).not.toBeNull()
     // 字面量断言（不调 instanceHueFillClass 自证）：demo → slot 3；改哈希或改槽位映射都会让本用例变红
@@ -311,7 +311,7 @@ describe('AppTopBar 实例名三态', () => {
 })
 
 describe('AppTopBar 状态点只报面板连接档位', () => {
-  /** 详情按给定 capabilities 返回（刷新时机那条事实的真值来源，现落在实例卡片上） */
+  /** 详情按给定 capabilities 返回（刷新时机那条事实的真值来源，现落在服务器卡片上） */
   function detailWith(capabilities: { rcon: boolean; msmp: boolean; msmpPush: boolean }) {
     server.use(
       http.get('*/api/v1/instances/:id', () =>
@@ -328,7 +328,7 @@ describe('AppTopBar 状态点只报面板连接档位', () => {
 
   const dot = () => screen.getByRole('banner').querySelector('[data-status]')
 
-  it('整个顶栏内不出现刷新语义：那两档由实例卡片承担', async () => {
+  it('整个顶栏内不出现刷新语义：那两档由服务器卡片承担', async () => {
     // 详情给足真值：msmpPush=true 正是以前会在顶栏追加「实时」的那一支（药丸 + title + sr-only）
     detailWith({ rcon: true, msmp: true, msmpPush: true })
     useServerStore.setState({ socketConnected: true, status: null, instanceId: 'demo' })
@@ -346,11 +346,11 @@ describe('AppTopBar 状态点只报面板连接档位', () => {
       }
     }
     // 刷新时机药丸的槽位已随语义归位一起撤掉；这个选择器留一条反向断言，
-    // 防止后人「顺手补一颗」再次把实例事实塞进外壳
+    // 防止后人「顺手补一颗」再次把服务器事实塞进外壳
     expect(banner.querySelector('[data-status-pill]')).toBeNull()
   })
 
-  it('面板连接正常但实例 TPS 偏低：状态点仍是「已连接」，实例健康不染连接档位', async () => {
+  it('面板连接正常但服务器 TPS 偏低：状态点仍是「已连接」，服务器健康不染连接档位', async () => {
     detailWith({ rcon: true, msmp: true, msmpPush: false })
     // store 里的运行态给低 TPS：以前这一支会把顶栏状态点染成「异常」
     useServerStore.setState({

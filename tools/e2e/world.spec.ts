@@ -121,7 +121,7 @@ test.describe('世界页', () => {
     expect(overflow).toBe(0)
   })
 
-  test('侧栏实例卡刷新语义（结果说明）：未连通时说「轮询」且不截断', async ({ page }) => {
+  test('侧栏服务器卡刷新语义（结果说明）：未连通时说「轮询」且不截断', async ({ page }) => {
     await setupConnection(page)
     // 故意从世界页进：这条结果的真值不依赖当前页面（它若取 store，只有仪表盘会写，
     // 于是从别的页面进来会拿到空值）
@@ -138,7 +138,7 @@ test.describe('世界页', () => {
     expect(await line.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
   })
 
-  test('侧栏实例卡刷新语义：实例详情报 msmpPush=true ⇒ 说「实时」', async ({ page }) => {
+  test('侧栏服务器卡刷新语义：服务器详情报 msmpPush=true ⇒ 说「实时」', async ({ page }) => {
     await setupConnection(page)
     // 用 route 造出「推送面已连通」这一真值：mock 的通道是关的，缺这条就只剩单测证据
     await page.route('**/api/v1/instances/*', async (route) => {
@@ -184,16 +184,16 @@ test.describe('世界页', () => {
     // 取数次数由本 spec 自己数：端点回包与「保存后重取」都只有这一条链路的证据
     let gameruleHits = 0
     page.on('request', (req) => {
-      if (req.url().includes('/gamerules')) gameruleHits++
+      if (req.url().includes('/gamerules') && req.method() === 'GET') gameruleHits++
     })
-    // 保存下发的值从请求体里取，不从夹具常量推：mock 的规则值会被写命令改掉，
+    // 保存下发的值从请求体里取，不从夹具常量推：mock 的规则值会被写入改掉，
     // 写死期望值在 CI 重试时（同一进程的第二次运行）会把断言锚在旧状态上
     let sentRule = ''
     page.on('request', (req) => {
-      if (!req.url().endsWith('/command')) return
-      const body = req.postDataJSON() as { command?: string } | null
-      const m = /^gamerule\s+(\S+)\s+(\S+)$/.exec(body?.command ?? '')
-      if (m) sentRule = `${m[1]} = ${m[2]}`
+      if (!/\/gamerules\/[^/?]+$/.test(req.url()) || req.method() !== 'PUT') return
+      const name = decodeURIComponent(req.url().split('/').pop() ?? '')
+      const body = req.postDataJSON() as { value?: string } | null
+      if (name && body?.value != null) sentRule = `${name} = ${body.value}`
     })
     await page.goto('/world')
     await page.getByRole('tab', { name: '游戏规则' }).click()
@@ -329,5 +329,37 @@ test.describe('世界页', () => {
     const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
     expect(scrollWidth).toBeLessThanOrEqual(375)
     await maybeShot(page, 'world-properties-375.png')
+  })
+
+  test('游戏规则窄屏（375px）：值控件在屏内，规则行不横向溢出', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await setupConnection(page)
+    await page.goto('/world?tab=gamerule')
+
+    const row = page.getByTestId('gamerule-row-doDaylightCycle')
+    const control = row.getByRole('switch', { name: 'doDaylightCycle 开关' })
+    await expect(control).toBeVisible()
+
+    // 值控件被固定宽度挤出屏外时，right 会超过 375；这比只看「存在」更接近用户看到的东西
+    const box = await control.boundingBox()
+    expect(box).not.toBeNull()
+    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(375)
+    // 行自身也不能横向滚动：固定列宽相加超过容器时这里会为 false
+    expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+
+  test('游戏规则中等宽度（1024px，展开侧栏）：规则行不横向溢出', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 812 })
+    await setupConnection(page)
+    await page.goto('/world?tab=gamerule')
+
+    const row = page.getByTestId('gamerule-row-doDaylightCycle')
+    const control = row.getByRole('switch', { name: 'doDaylightCycle 开关' })
+    await expect(control).toBeVisible()
+
+    const box = await control.boundingBox()
+    expect(box).not.toBeNull()
+    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(1024)
+    expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   })
 })

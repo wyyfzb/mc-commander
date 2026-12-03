@@ -192,7 +192,7 @@ export function _msmpNotifConnect() {
   if (!this._msmpNotifActive) return;
   const { endpoint, reason } = this._msmpResolveEndpointResult();
   if (!endpoint) {
-    // 未开启是用户的决定：就此收手，不空转重连（等下次实例启动或用户开启）
+    // 未开启只可能来自面板外的手改：本次运行收手，不空转重连；下次启动前会改回开启
     if (reason === 'disabled') {
       this._msmpNotifActive = false;
       return;

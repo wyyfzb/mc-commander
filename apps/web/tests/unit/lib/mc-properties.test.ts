@@ -191,15 +191,17 @@ describe('buildUnknownPropertyDef（未知属性追加）', () => {
     expect(def.isHotReload).toBe(false)
   })
 
-  it('面板接管的键族（management-server-*）行上说明「由面板管理」，不当成普通设置项', () => {
+  it('面板接管的键族（management-server-*）行上说明「由面板自动配置」，不当成普通设置项', () => {
     // 用户真正想手改的位置就是这几行：只写「server.properties 设置项」等于这里一句提醒都没有
-    expect(buildUnknownPropertyDef('management-server-enabled', 'false').desc).toBe('由面板管理')
-    expect(buildUnknownPropertyDef('management-server-secret', 'x').desc).toBe('由面板管理')
+    expect(buildUnknownPropertyDef('management-server-enabled', 'false').desc).toBe(
+      '由面板自动配置',
+    )
+    expect(buildUnknownPropertyDef('management-server-secret', 'x').desc).toBe('由面板自动配置')
     expect(buildUnknownPropertyDef('management-server-tls-enabled', 'false').desc).toBe(
-      '由面板管理',
+      '由面板自动配置',
     )
     // host / allowed-origins / port 面板不写（非本机提示还要求用户自己改回 localhost），
-    // 说成「由面板管理」会挡住用户改它们
+    // 说成「由面板自动配置」会挡住用户改它们
     expect(buildUnknownPropertyDef('management-server-host', 'localhost').desc).toBe(
       'server.properties 设置项',
     )
@@ -242,7 +244,7 @@ describe('buildPropertiesPayload（提交载荷：只回传改动键）', () => 
   })
 
   it('面板管不到的键一个都不回传（否则服务端逐键白名单会整批 400）', () => {
-    // 真实实例的 server.properties 含面板管不到的键：引擎首启补齐的 26.3 键、
+    // 真实服务器的 server.properties 含面板管不到的键：引擎首启补齐的 26.3 键、
     // 模板写入的 texture-pack、由面板其它入口管理的 management-server-*
     const current: Record<string, string> = {
       motd: '旧欢迎语',
@@ -289,7 +291,7 @@ describe('vanilla 官方默认值', () => {
   })
 
   // 26.3 起官方把 white-list 默认值改为 true（发行说明 Server Properties 节原文：
-  // 「The `white-list` property is now `true` by default」）⇒ 升级到 26.3 的既有实例
+  // 「The `white-list` property is now `true` by default」）⇒ 升级到 26.3 的既有服务器
   // 可能突然启用白名单，故该值必须跟随官方而非沿用旧的 false
   it('white-list=true（26.3 官方新默认）', () => {
     expect(SERVER_PROPERTY_DEF_MAP.get('white-list')?.defaultValue).toBe('true')
@@ -312,7 +314,7 @@ describe('vanilla 官方默认值', () => {
   })
 
   // 26.3 官方默认清单里 difficulty 是 easy（wiki Server.properties 的 Default content 段与
-  // Keys 表同列 easy；实例模板 routes/server-jar.js 亦写 easy）——不是旧认知的 normal
+  // Keys 表同列 easy；服务器模板 routes/server-jar.js 亦写 easy）——不是旧认知的 normal
   it('difficulty=easy（26.3 官方默认）', () => {
     expect(SERVER_PROPERTY_DEF_MAP.get('difficulty')?.defaultValue).toBe('easy')
   })

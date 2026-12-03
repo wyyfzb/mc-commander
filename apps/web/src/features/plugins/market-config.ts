@@ -31,17 +31,17 @@ export const TARGET_TEXT = {
   plugin: {
     noun: '插件',
     pageTitle: '插件管理',
-    effectHint: '管理 Bukkit 系插件（Paper/Spigot）：启停与增删在重启实例后生效',
+    effectHint: '管理 Bukkit 系插件（Paper/Spigot）：启停与增删在重启服务器后生效',
     emptyDir: 'plugins',
-    marketHint: '从 Modrinth 社区搜索并一键安装 Bukkit 系插件；安装后需重启实例生效',
+    marketHint: '从 Modrinth 社区搜索并一键安装 Bukkit 系插件；安装后需重启服务器生效',
   },
   mod: {
     noun: '模组',
     pageTitle: '模组管理',
-    effectHint: '管理 Fabric/Forge 模组（mods/）：增删在重启实例后生效，不支持按文件启停',
+    effectHint: '管理 Fabric/Forge 模组（mods/）：增删在重启服务器后生效，不支持按文件启停',
     emptyDir: 'mods',
     marketHint:
-      '从 Modrinth 搜索并一键安装服务端可用模组（已滤除纯客户端模组）；安装后需重启实例生效',
+      '从 Modrinth 搜索并一键安装服务端可用模组（已滤除纯客户端模组）；安装后需重启服务器生效',
   },
 } as const satisfies Record<MarketKind, Record<string, string>>
 

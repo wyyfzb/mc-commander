@@ -26,7 +26,7 @@ const PATH_TXT = '/示例世界/readme.txt'
 const editorCall = vi.hoisted(() => {
   // loader.config 由组件模块在**导入期**调用一次，而 vitest 5 会在模块求值后重置
   // hoisted 的 `vi.fn()`（实测：调用确已发生——经 globalThis 计数确认为 1 次——但
-  // `mock.calls` 读回 0，因为记录落在了被替换掉的实例上）。故这里用普通数组自行留痕，
+  // `mock.calls` 读回 0，因为记录落在了被替换掉的服务器上）。故这里用普通数组自行留痕，
   // 不用 `vi.fn()`；否则本用例在 vitest 5 下会假红。
   const loaderConfigCalls: unknown[][] = []
   const loaderConfig = (...args: unknown[]) => {
@@ -242,16 +242,16 @@ describe('头部条', () => {
     const user = userEvent.setup()
     render(<MonacoEditorPane {...makeProps({ path: PATH_PROPERTIES })} />)
     // 正文不常驻
-    expect(screen.queryByText(/保存后需重启实例生效/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/保存后需重启服务器生效/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '生效方式说明' }))
     const hint = await screen.findByRole('dialog', { name: '生效方式说明' })
-    expect(hint).toHaveTextContent('保存后需重启实例生效')
+    expect(hint).toHaveTextContent('保存后需重启服务器生效')
     expect(hint).toHaveTextContent('即时生效')
   })
 
   it('非 server.properties 文件不渲染生效方式标识', () => {
     render(<MonacoEditorPane {...makeProps({ path: '/示例世界/logs/latest.log' })} />)
-    expect(screen.queryByText(/需重启实例生效/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/需重启服务器生效/)).not.toBeInTheDocument()
   })
 
   it('encoding 徽章：utf-8 → 「UTF-8」，gbk → 「GBK」', () => {

@@ -205,7 +205,7 @@ export function PluginDetailSheet({
                 </Button>
               )}
               <InfoHint label="启停生效时机说明">
-                启停与增删在重启实例后生效（Bukkit 插件仅启动时加载）
+                启停与增删在重启服务器后生效（Bukkit 插件仅启动时加载）
               </InfoHint>
             </div>
           )}

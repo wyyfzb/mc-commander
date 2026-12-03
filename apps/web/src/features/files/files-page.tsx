@@ -1,6 +1,6 @@
 /**
  * FilesPage —— 文件页（双栏布局）：左栏文件列表（面包屑/工具栏/删除入口）+ 右栏 Monaco 编辑器
- * - URL 深链接 ?dir=&file=（可分享、可刷新保持）；实例切换重置回初始态
+ * - URL 深链接 ?dir=&file=（可分享、可刷新保持）；服务器切换重置回初始态
  * - 编辑内容为组件 state，与 query 缓存隔离（保存成功由 mutation 失效列表/内容缓存）
  */
 import { useEffect, useRef, useState, useCallback } from 'react'
@@ -87,7 +87,7 @@ export function FilesPage() {
     [searchParams, setSearchParams],
   )
 
-  // 实例切换：目录/选中文件重置（跳过首次挂载；draft/基线重置见下方 useFileEditor 解构）
+  // 服务器切换：目录/选中文件重置（跳过首次挂载；draft/基线重置见下方 useFileEditor 解构）
   const prevInstanceRef = useRef<string | null>(null)
   useEffect(() => {
     if (prevInstanceRef.current !== null && prevInstanceRef.current !== instanceId) {
@@ -97,7 +97,7 @@ export function FilesPage() {
       setDraft('')
     }
     prevInstanceRef.current = instanceId
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- setDir 为渲染期重建的包装函数，实例切换后 effect 重跑仅重复幂等赋值，省略不影响语义
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- setDir 为渲染期重建的包装函数，服务器切换后 effect 重跑仅重复幂等赋值，省略不影响语义
   }, [instanceId])
 
   // ── 对话框状态 ──
@@ -151,7 +151,7 @@ export function FilesPage() {
   /** 路由切换守卫：编辑未保存切页确认 */
   const guard = useUnsavedGuard(dirty)
 
-  // 无实例门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
+  // 无服务器门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
   if (!instanceId) {
     return <InstanceRequiredState />
   }

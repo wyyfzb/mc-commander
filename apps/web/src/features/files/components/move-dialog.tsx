@@ -6,7 +6,7 @@
  * （`entryNameError`），故移动必须由本对话框承担。
  *
  * 目标目录为手填路径而非树选择器：服务端列表端点一次只给一层，做树要递归拉全仓
- * （大实例很贵），而文件页本就有可粘贴的路径面包屑。校验只拦「显然错」的形态，
+ * （大服务器很贵），而文件页本就有可粘贴的路径面包屑。校验只拦「显然错」的形态，
  * 真正的合法性（存在性 / 越界 / 冲突）由服务端裁决并把错误码翻译回来。
  */
 import {
@@ -50,7 +50,7 @@ export function MoveDialog({
           <DialogTitle>移动 {target?.name}</DialogTitle>
           <DialogDescription>
             将{kind}
-            {target?.path}移动到此实例内的另一个目录（同名文件已存在时会被拒绝，不覆盖）
+            {target?.path}移动到此服务器内的另一个目录（同名文件已存在时会被拒绝，不覆盖）
           </DialogDescription>
         </DialogHeader>
         <div className="py-2">

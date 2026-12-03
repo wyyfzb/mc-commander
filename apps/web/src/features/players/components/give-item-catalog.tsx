@@ -5,8 +5,8 @@
  * 不截断的最长中文名（7 字 ≈ 84px），列数随可用宽自然增减，工作台在 606px 与更宽时
  * 都得到同样的格子尺寸。键盘模型中整张栅格只占一个 Tab 停靠点（roving tabindex）。
  *
- * 货架只列**目标实例能发**的物品：版本判据在数据层就过滤掉（不是灰格子 + 点击 toast），
- * 最近发放与礼包同样过这道闸——它们都可能来自别的实例。
+ * 货架只列**目标服务器能发**的物品：版本判据在数据层就过滤掉（不是灰格子 + 点击 toast），
+ * 最近发放与礼包同样过这道闸——它们都可能来自别的服务器。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Gift, Search, Terminal } from 'lucide-react'
@@ -199,7 +199,7 @@ export function GiveCatalog({
 
   const selectedById = useMemo(() => new Map(entries.map((e) => [e.item.id, e])), [entries])
 
-  /* 目录只列**这个实例能发的**物品：版本不支持的 id 不进货架，而不是摆成灰格子让用户点了
+  /* 目录只列**这个服务器能发的**物品：版本不支持的 id 不进货架，而不是摆成灰格子让用户点了
      才被 toast 拒——面板拿到 mcVersion 就是为了替用户判掉，不是把判断转嫁给点击。
      版本未知（''）时不过滤：判据不存在时不能猜，此时全列出来由清单的常驻告警兜底。 */
   const { filteredItems, hiddenByVersion } = useMemo(() => {
@@ -224,7 +224,7 @@ export function GiveCatalog({
   // 用户下一次方向键会在新落点继续走（无须用 effect 回写状态，那会多一轮渲染）
   const tabbableIndex = Math.min(activeIndex, Math.max(0, filteredItems.length - 1))
 
-  /** 最近发放来自本机其他实例，可能含当前版本没有的 id：同样在入口处判掉 */
+  /** 最近发放来自本机其他服务器，可能含当前版本没有的 id：同样在入口处判掉 */
   const recentItems = recentIds
     .map((id) => MINECRAFT_ITEMS.find((i) => i.id === id))
     .filter((i): i is MinecraftItem => i !== undefined)

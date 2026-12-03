@@ -15,7 +15,8 @@ import { LoadingButton } from '@/components/mcs/loading-button'
  * - danger：破坏性操作（停止服务器等）确认按钮走 destructive 深红实底
  * - warning：不可逆提示小字（「此操作不可撤销」）
  * - children：自定义内容插槽（表单类确认，如消息输入）
- * - 强制显式确认（onInteractOutside 阻止点击遮罩关闭）
+ * - 操作在途（loading）时阻止点击遮罩与 Esc 关闭：否则用户在结果返回前关掉对话框，
+ *   会以为操作已取消，而请求仍在继续
  */
 interface ConfirmDialogProps {
   open: boolean
@@ -57,11 +58,11 @@ export function ConfirmDialog({
       <DialogContent
         className="sm:max-w-sm"
         onInteractOutside={(e) => {
-          // 强制显式确认：阻止点击遮罩关闭
-          if (!loading) e.preventDefault()
+          // 在途时禁止点遮罩关闭；空闲时保持既有行为（点遮罩＝取消）
+          if (loading) e.preventDefault()
         }}
         onEscapeKeyDown={(e) => {
-          if (!loading) e.preventDefault()
+          if (loading) e.preventDefault()
         }}
       >
         <DialogHeader>

@@ -14,7 +14,7 @@ MC_Commander 由两部分组成：**服务端**（Node.js，部署在 Minecraft 
 └─────────────┘   事件广播     └──────────────────────┘                 └──────────────┘
                                     │ 文件系统
                                     ▼
-                        var/servers/<实例>/  data/  backups/
+                        var/servers/<服务器>/  data/  backups/
 ```
 
 ## 服务端（apps/server/）
@@ -31,15 +31,15 @@ MC_Commander 由两部分组成：**服务端**（Node.js，部署在 Minecraft 
   只读凭据（5 个读数端点 + 1 个身份自省，其余 403，WS 只投递读数事件）／作用域凭据（台账化、
   只读三档、可单独吊销）。后两种按作用域判定默认拒绝：不在白名单内的端点一律 403，新增端点
   自动关闭（唯一声明源是 `utils/scopes.js` 的 `SCOPE_ENDPOINTS`，只读白名单由它推导）
-- **实例管理**：`services/mc_server.js` —— 子进程生命周期（spawn/崩溃检测/自动重启）、
+- **服务器管理**：`services/mc_server.js` —— 子进程生命周期（spawn/崩溃检测/自动重启）、
   RCON 双向通道（命令下发 + 响应读取）、日志/性能指标采集、旧版与 26.x 新版
   目录结构兼容（如 `world_gen_settings.dat` 拆分）
-- **部署**：`routes/server-jar.js` —— PaperMC API 拉取版本清单/下载 jar（进度事件）、
-  首启 eula/properties 生成、Forge installServer 支持
+- **部署**：`routes/server-jar.js` —— 获取版本、下载 JAR、安装 Forge 并写初始配置；
+  注册实例后，仅在用户同意 EULA 时通过 `MCServerInstance.start()` 启动并生成世界
 - **备份**：`services/backup.service.js` —— 目录快照 + 硬链接增量
   （rsync `--link-dest`，Windows 降级 robocopy）
 - **定时任务**：`services/task_scheduler.js`（croner）—— 5 类任务 + 临时封禁到期轮询
-- **数据**：better-sqlite3（实例/备份/计划任务/封禁记录），schema 迁移见 `db/database.js`
+- **数据**：better-sqlite3（服务器/备份/计划任务/封禁记录），schema 迁移见 `db/database.js`
 - **实时**：`websocket.js` —— 事件广播（目录与分类见契约包 `WS_EVENT_TYPES` / `WS_EVENT_KINDS`）、
   断线补齐、心跳保活、背压保护
 
@@ -79,9 +79,9 @@ WebSocket 事件分两类，**新加事件必须在 `@mc-commander/schemas` 的 
 2. **状态快照里的字段要能区分「空闲」与「未知」**：对象＝在途、`null`＝确认空闲（客户端清残留）、
    **字段缺席＝未知**（保持现状）。少了后两者的区分，「服务端没告诉我」会被读成「没有升级」，
    把正在跑的进度条抹掉。字段还要**按角色裁剪**——快照是只读连接也能收的。
-3. **触发点按作用域选**：**实例作用域**的状态在该实例被订阅时补发（客户端看的是这个实例）；
-   **全局**状态（例如部署进度——部署向导不依赖实例订阅）在**登记（鉴权）时**补发。
-   选错触发点会让补偿在错误的时刻到达：全局状态挂在订阅上，不看实例的页面就永远收不到。
+3. **触发点按作用域选**：**服务器作用域**的状态在该服务器被订阅时补发（客户端看的是这个服务器）；
+   **全局**状态（例如部署进度——部署向导不依赖服务器订阅）在**登记（鉴权）时**补发。
+   选错触发点会让补偿在错误的时刻到达：全局状态挂在订阅上，不看服务器的页面就永远收不到。
 
 事件的落库面是 `NOTIFICATION_EVENT_TYPES`（断线补齐用），只收 `event` 类；服务端与前端都从契约包取，
 不各存一份。

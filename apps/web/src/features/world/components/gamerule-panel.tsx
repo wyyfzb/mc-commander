@@ -30,11 +30,11 @@ import { StatusPill } from '@/components/mcs/status-pill'
 import { toast } from 'sonner'
 import { ApiError } from '@/api/client'
 import { getFriendlyErrorMessage } from '@/api/errors'
-import { COMMAND_DELIVERED_WITHOUT_RESPONSE } from '@/api/players'
+import { apiSetGamerule } from '@/api/world'
+import { useConnectionStore } from '@/stores/connection'
 import { useGamerules } from '../queries'
 import {
   GAMERULE_CATEGORY_LABELS,
-  buildGameruleSetCommand,
   gameruleValueError,
   pickGameruleSet,
   type GameruleDef,
@@ -44,8 +44,8 @@ interface GamerulePanelProps {
   instanceId: string
   mcVersion: string
   isRconConnected: boolean
-  /** 发送命令；返回命令响应文本（失败抛错，由调用方 toast） */
-  onSendCommand: (command: string) => Promise<string | null>
+  /** MSMP 结构化通道可用：读走 minecraft:gamerules，写走 gamerules/update */
+  msmpAvailable: boolean
 }
 
 /** 错误 → 友好文案（ApiError 走错误码映射，其余网络错误兜底） */
@@ -81,8 +81,12 @@ export function GamerulePanel({
   instanceId,
   mcVersion,
   isRconConnected,
-  onSendCommand,
+  msmpAvailable,
 }: GamerulePanelProps) {
+  const config = useConnectionStore()
+  /** 两条通道任一可用即可读写：MSMP 覆盖结构化读写，RCON 是旧版兜底 */
+  const canWrite = isRconConnected || msmpAvailable
+
   /** 文案表：按版本选一册、按小写名字索引（只给中文名/描述/分类，不参与名单） */
   const copy = useMemo(() => {
     const byName = new Map<string, GameruleDef>()
@@ -92,7 +96,7 @@ export function GamerulePanel({
 
   const { data, isPending, isFetching, isError, error, refetch } = useGamerules(
     instanceId,
-    isRconConnected,
+    canWrite,
   )
 
   /** 保存成功后的乐观值：端点刷新落定前先显示刚提交的值（Map<名字, 值>） */
@@ -106,7 +110,7 @@ export function GamerulePanel({
   const sourceNone = data?.source === 'none'
   /** 通道通、但名单这一问没答上来（rules 为空）——与「通道都不可用」是两件事 */
   const rosterFailed = data?.rosterFailed === true
-  const loading = isRconConnected && isPending
+  const loading = canWrite && isPending
 
   /**
    * 刷新：重取快照。
@@ -160,21 +164,18 @@ export function GamerulePanel({
     setEdit({ name, draft: next })
   }
 
-  /** 确认保存：下发命令 → 乐观写值 + toast → 重取一次当前值；失败回滚并给友好错误 */
+  /** 确认保存：服务端类型化写入 → 乐观写值 + toast → 重取一次当前值；失败回滚并给友好错误 */
   const commitSave = async () => {
     if (!edit) return
     const { name, draft } = edit
     setSavingName(name)
     try {
-      const response = await onSendCommand(buildGameruleSetCommand(name, draft))
-      if (response === null) {
-        setEdit(null)
-        toast.warning(COMMAND_DELIVERED_WITHOUT_RESPONSE)
-        return
-      }
-      setOptimistic((prev) => new Map(prev).set(name, draft))
+      const saved = await apiSetGamerule(config, instanceId, name, draft)
+      setOptimistic((prev) => new Map(prev).set(name, saved.value))
       setEdit(null)
-      toast.success(`已更新规则 ${name} = ${draft}`)
+      // 写通道与读通道可能不是同一条：MSMP 写失败退回 RCON 时必须说出来
+      const channelNote = saved.channel === 'rcon' ? '（经 RCON 写入）' : ''
+      toast.success(`已更新规则 ${name} = ${saved.value}${channelNote}`)
       await reload()
     } catch (e) {
       setEdit(null)
@@ -184,13 +185,13 @@ export function GamerulePanel({
     }
   }
 
-  const controlsDisabled = !isRconConnected || savingName !== null
+  const controlsDisabled = !canWrite || savingName !== null
   // 通道断开时丢弃编辑态（推导而非在 effect 里 setState）：留着草稿等于让用户对着一条改不动的行输入
-  const activeEdit = isRconConnected ? edit : null
+  const activeEdit = canWrite ? edit : null
   const sourceLabel = data?.source === 'msmp' ? 'MSMP' : data?.source === 'rcon' ? 'RCON' : null
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="@container flex min-h-0 flex-1 flex-col gap-2">
       {/* ── 头部：标题 + 取值通道 + 刷新 ── */}
       <div className="flex items-center gap-2">
         <span className="text-mcs-sm font-semibold text-mcs-text-default">游戏规则</span>
@@ -206,7 +207,7 @@ export function GamerulePanel({
           size="sm"
           className="ml-auto"
           onClick={() => void reload()}
-          disabled={loading || isFetching || !isRconConnected}
+          disabled={loading || isFetching || !canWrite}
           aria-label="刷新规则"
         >
           <RefreshCw aria-hidden />
@@ -215,9 +216,9 @@ export function GamerulePanel({
       </div>
 
       {/* ── 通道不可用：不发请求，也不显示任何默认值 ── */}
-      {!isRconConnected && (
+      {!canWrite && (
         <NoticeBanner variant="info" icon={Plug}>
-          gamerule 修改需要 RCON 连接
+          gamerule 修改需要 RCON 或 MSMP 连接
         </NoticeBanner>
       )}
 
@@ -225,7 +226,7 @@ export function GamerulePanel({
            请求失败＝这次取数没成；source='none'＝两条通道都不可用；rosterFailed＝通道通、
            但名单这一问没答上来。三者都空 rules，处置却不同（查连接 vs 重试），压成一句就是
            把「名单超时」报成「连不上」——那是假结论 */}
-      {isRconConnected && (isError || sourceNone || rosterFailed) && (
+      {canWrite && (isError || sourceNone || rosterFailed) && (
         <NoticeBanner variant="warning" icon={AlertTriangle}>
           <span className="flex items-center justify-between gap-3">
             <span className="min-w-0">
@@ -244,7 +245,7 @@ export function GamerulePanel({
       )}
 
       {/* ── 搜索 + 分类 FilterChip ── */}
-      {isRconConnected && !sourceNone && !rosterFailed && !isError && (
+      {canWrite && !sourceNone && !rosterFailed && !isError && (
         <div className="flex flex-wrap items-center gap-1.5">
           <SearchInput
             value={search}
@@ -267,7 +268,7 @@ export function GamerulePanel({
 
       {/* ── 生效方式说明（与属性面板同一口径：一行说清「改了要不要重启」）──
              gamerule 经 RCON 命令作用于运行中的服务器，全部即时生效，无逐项例外 */}
-      <p className="text-mcs-xs text-mcs-text-muted">规则修改保存后即时生效，无需重启实例</p>
+      <p className="text-mcs-xs text-mcs-text-muted">规则修改保存后即时生效，无需重启服务器</p>
 
       {/* ── 规则列表 ── */}
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -281,8 +282,7 @@ export function GamerulePanel({
               <Skeleton key={i} className="h-9 w-full" />
             ))}
           </div>
-        ) : !isRconConnected || isError || sourceNone || rosterFailed ? null : filtered.length ===
-          0 ? (
+        ) : !canWrite || isError || sourceNone || rosterFailed ? null : filtered.length === 0 ? (
           <p className="py-8 text-center text-mcs-xs text-mcs-text-muted">
             {rows.length === 0 ? '未读取到任何规则' : '无匹配规则'}
           </p>
@@ -347,10 +347,10 @@ function RuleRow({
     <div
       data-testid={`gamerule-row-${rule.name}`}
       data-rule-status={rule.status}
-      className="flex items-center gap-3 border-b border-mcs-border-subtle px-2 py-1.5 last:border-b-0"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-mcs-border-subtle px-2 py-1.5 last:border-b-0"
     >
       <span
-        className="w-56 shrink-0 truncate font-mono text-mcs-xs text-mcs-text-default"
+        className="w-32 shrink-0 truncate font-mono text-mcs-xs text-mcs-text-default @lg:w-56"
         title={rule.name}
       >
         {rule.name}
@@ -372,7 +372,7 @@ function RuleRow({
         </span>
       )}
 
-      <div className="flex w-44 shrink-0 items-center justify-end">
+      <div className="flex w-32 shrink-0 items-center justify-end @lg:w-44">
         {isCurrent ? (
           type === 'bool' ? (
             <Switch

@@ -82,14 +82,14 @@ function ok(data: unknown) {
 }
 
 describe('InstancesPage 服务器反复退出', () => {
-  it('深链接等待列表后聚焦目标卡，当前实例相同时也定位', async () => {
+  it('深链接等待列表后聚焦目标卡，当前服务器相同时也定位', async () => {
     const { router } = renderPage('/instances?focus=demo')
-    const card = await screen.findByRole('group', { name: '演示实例' })
+    const card = await screen.findByRole('group', { name: '演示服务器' })
     expect(card).toHaveFocus()
     expect(router.state.location.search).toBe('')
   })
 
-  it('再试一次只启动目标实例，收到运行状态后确认稳定性，收到恢复状态后移除提醒', async () => {
+  it('再试一次只启动目标服务器，收到运行状态后确认稳定性，收到恢复状态后移除提醒', async () => {
     const user = userEvent.setup()
     const requests: string[] = []
     let detail = { ...TRIPPED, id: 'beta', name: '虚构乙服' }
@@ -133,7 +133,7 @@ describe('InstancesPage 服务器反复退出', () => {
     expect(card.getByRole('button', { name: '停止 虚构乙服' })).toBeEnabled()
   })
 
-  it('停机卡上的查看原因直接打开该实例的帮助中心排障', async () => {
+  it('停机卡上的查看原因直接打开该服务器的帮助中心排障', async () => {
     const user = userEvent.setup()
     const { router } = renderPage()
     await user.click(await screen.findByRole('link', { name: '查看原因' }))

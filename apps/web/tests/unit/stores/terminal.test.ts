@@ -1,5 +1,5 @@
 /**
- * terminal store 单测：缓冲生命周期与实例隔离
+ * terminal store 单测：缓冲生命周期与服务器隔离
  * 真实调用 store action 断言状态变迁（行为级范式）；
  * 级别推断/截断等纯函数语义由 lib 层用例锁定，此处只验证 store 接线
  */
@@ -11,8 +11,8 @@ beforeEach(() => {
   useTerminalStore.setState({ buffer: [], instanceId: null, suppressBackfill: false })
 })
 
-describe('terminal store 实例切换', () => {
-  it('setInstance：切换实例清空缓冲并重置回填标记', () => {
+describe('terminal store 服务器切换', () => {
+  it('setInstance：切换服务器清空缓冲并重置回填标记', () => {
     useTerminalStore.getState().setInstance('inst-1')
     useTerminalStore.getState().pushEntry('inst-1', 'boot', 'stdout')
     useTerminalStore.getState().clear()
@@ -27,7 +27,7 @@ describe('terminal store 实例切换', () => {
     expect(s.suppressBackfill).toBe(false)
   })
 
-  it('setInstance：同实例幂等（不清空既有缓冲）', () => {
+  it('setInstance：同服务器幂等（不清空既有缓冲）', () => {
     useTerminalStore.getState().setInstance('inst-1')
     useTerminalStore.getState().pushEntry('inst-1', 'line-1', 'stdout')
 
@@ -38,7 +38,7 @@ describe('terminal store 实例切换', () => {
 })
 
 describe('terminal store 日志推入', () => {
-  it('pushEntry：实例不匹配的 WS 事件忽略（隔离旧实例日志流）', () => {
+  it('pushEntry：服务器不匹配的 WS 事件忽略（隔离旧服务器日志流）', () => {
     useTerminalStore.getState().setInstance('inst-1')
     useTerminalStore.getState().pushEntry('other', 'stray', 'stdout')
 
@@ -106,7 +106,7 @@ describe('terminal store 历史回填', () => {
     { text: 'watchdog', type: 'stderr' as const },
   ]
 
-  it('fillHistory：空缓冲 + 实例匹配 → 填充历史条目', () => {
+  it('fillHistory：空缓冲 + 服务器匹配 → 填充历史条目', () => {
     useTerminalStore.getState().setInstance('inst-1')
     useTerminalStore.getState().fillHistory('inst-1', history)
 
@@ -127,7 +127,7 @@ describe('terminal store 历史回填', () => {
     expect(buffer[0]?.text).toBe('live-log')
   })
 
-  it('fillHistory：实例不匹配忽略', () => {
+  it('fillHistory：服务器不匹配忽略', () => {
     useTerminalStore.getState().setInstance('inst-1')
     useTerminalStore.getState().fillHistory('other', history)
 

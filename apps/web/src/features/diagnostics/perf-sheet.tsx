@@ -1,13 +1,13 @@
 /**
- * PerfSheet —— 性能诊断的全站唯一实例（store 驱动，挂 AppShell 末尾）。
+ * PerfSheet —— 性能诊断的全站唯一服务器（store 驱动，挂 AppShell 末尾）。
  *
  * 为什么是 Sheet 而不是独立页：诊断只有一个动作（取一次快照）和一段结果，用户在
  * 告警条上看到「TPS 低」时想就地知道「为什么低」，把他导航到另一个页面等于让他丢掉
  * 当前正在看的上下文。Sheet 保住了下面那屏。
  *
- * 为什么是**唯一实例 + 存实例 id**：三个入口（告警条 / 崩溃卡 / 实例卡）可能从**别的实例**
+ * 为什么是**唯一服务器 + 存服务器 id**：三个入口（告警条 / 崩溃卡 / 服务器卡）可能从**别的服务器**
  * 的上下文点进来。存 id 而不是读 `useServerStore().instanceId`，才能保证「从 A 的告警条
- * 点开、查的是 A」——否则在多实例下会静默查错服务器。
+ * 点开、查的是 A」——否则在多服务器下会静默查错服务器。
  *
  * 为什么采集 mutation 挂在这一层而**不在 SheetContent 里**：Sheet 关闭时内容会被卸载，
  * 挂在里面会让进行中的采集随关闭一起消失，重开只能从头再来（用户白等一轮 10 秒）。
@@ -60,7 +60,7 @@ export function PerfSheet() {
 
   const mutation = useMutation({
     mutationFn: async (kind: PerfSnapshotKind) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiTakePerfSnapshot(config, instanceId, kind)
     },
   })
@@ -70,10 +70,10 @@ export function PerfSheet() {
   const snapshot: PerfSnapshotResponse | undefined = mutation.data
 
   /**
-   * 关掉再重开**同一台**实例时保留上一轮结果：Sheet 的语义是「看一眼、关掉、回来还在」，
+   * 关掉再重开**同一台**服务器时保留上一轮结果：Sheet 的语义是「看一眼、关掉、回来还在」，
    * 关一次就清空会让用户误以为快照没取成功。
    *
-   * 换实例必须重置：这个组件在 AppShell 里只挂一次，mutation 的 data 不会随 instanceId
+   * 换服务器必须重置：这个组件在 AppShell 里只挂一次，mutation 的 data 不会随 instanceId
    * 变化而清空 ⇒ 不清就会把 A 的结论显示在 B 的标题下，而「下载产物」用的是**当前**
    * instanceId 拼路径，会把 B 的请求发到 A 的路径上。
    */
@@ -86,8 +86,8 @@ export function PerfSheet() {
 
   const close = () => setInstanceId(null)
 
-  /* 采集会往 debug/ 写文件：文件页与实例详情的磁盘占用读的是同一份数据，
-     不失效就会显示采集前的旧值。目标取发起采集的那台实例（不是当前选中实例） */
+  /* 采集会往 debug/ 写文件：文件页与服务器详情的磁盘占用读的是同一份数据，
+     不失效就会显示采集前的旧值。目标取发起采集的那台服务器（不是当前选中服务器） */
   const queryClient = useQueryClient()
   const take = (kind: PerfSnapshotKind) => {
     const target = instanceId
@@ -147,7 +147,7 @@ export function PerfSheet() {
           {/* 未在运行：采集要发 RCON 命令，按钮点了也不会有结果，先说清原因 */}
           {running === false && (
             <NoticeBanner variant="neutral" icon={Activity}>
-              服务器未在运行，快照需要向服务端发送命令。启动实例后即可取快照。
+              服务器未在运行，快照需要向服务端发送命令。启动服务器后即可取快照。
             </NoticeBanner>
           )}
 
@@ -157,7 +157,7 @@ export function PerfSheet() {
             <NoticeBanner variant="warning">
               <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span className="min-w-0">
-                  读不到实例运行状态（服务端暂时不可用），按钮不会被拦——若确实没在运行，取快照会直接报错。
+                  读不到服务器运行状态（服务端暂时不可用），按钮不会被拦——若确实没在运行，取快照会直接报错。
                 </span>
                 <NoticeBannerAction onClick={() => void statusQuery.refetch()}>
                   重试

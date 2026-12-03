@@ -1,13 +1,12 @@
 /**
  * 设置页备份域 TanStack Query hooks
  * - useBackups：备份列表 30s 轮询
- * - 事件驱动刷新：备份/恢复 WS 通知到达时立即失效列表，无需等 30s
- *   （经 notifications store 的 items 变化触发）
+ * - 事件驱动刷新：WS 的备份/恢复事件在 use-server-socket 内直接失效列表，无需等 30s
  * - useCreateBackup / useRestoreBackup / useDeleteBackup：mutation，成功后失效列表
  */
-import { useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queries'
+import { apiGetWorldRollback, apiRollbackWorld } from '@/api/world'
 import {
   apiCancelBackupOperation,
   apiCreateBackup,
@@ -18,9 +17,8 @@ import {
   apiRestoreBackup,
 } from '@/api/backups'
 import { useConnectionStore } from '@/stores/connection'
-import { useNotificationStore } from '@/stores/notifications'
 
-/** 备份列表（30s 轮询；实例切换自动切换 query key） */
+/** 备份列表（30s 轮询；服务器切换自动切换 query key） */
 export function useBackups(instanceId: string | null) {
   const config = useConnectionStore()
   return useQuery({
@@ -38,7 +36,7 @@ export function useCreateBackup(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async () => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiCreateBackup(config, instanceId)
     },
     onSuccess: () => {
@@ -53,7 +51,7 @@ export function useRestoreBackup(instanceId: string | null) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    // confirmName 由调用点按契约层的 restoreConfirmTarget 派生（实例名 → 备份名 → 备份 id）
+    // confirmName 由调用点按契约层的 restoreConfirmTarget 派生（服务器名 → 备份名 → 备份 id）
     mutationFn: async (args: { backupId: number; confirmName: string }) => {
       return apiRestoreBackup(config, args.backupId, args.confirmName)
     },
@@ -79,7 +77,7 @@ export function useDeleteBackup(instanceId: string | null) {
 }
 
 /**
- * 取消该实例进行中的备份/恢复。取消是尽力而为：命中后实际终态经
+ * 取消该服务器进行中的备份/恢复。取消是尽力而为：命中后实际终态经
  * backup/restoreCancelled 事件推送（事件刷新会失效列表）；无进行中操作
  * （40904）多为「刚完成」的竞态，同样失效列表让 UI 看到终态即可
  */
@@ -89,7 +87,7 @@ export function useCancelBackupOperation(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async () => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiCancelBackupOperation(config, instanceId)
     },
     onSettled: () => {
@@ -99,9 +97,9 @@ export function useCancelBackupOperation(instanceId: string | null) {
 }
 
 /**
- * 归档快照清点：磁盘上有、备份表里没有索引的实例级快照目录。
- * 全局面（与所选实例无关），故 query key 不带实例 id；60s 轮询足够——
- * 归档只在「卸载实例 / 手工挪回目录」时出现，且挂载动作后本 hook 会被失效。
+ * 归档快照清点：磁盘上有、备份表里没有索引的服务器级快照目录。
+ * 全局面（与所选服务器无关），故 query key 不带服务器 id；60s 轮询足够——
+ * 归档只在「卸载服务器 / 手工挪回目录」时出现，且挂载动作后本 hook 会被失效。
  */
 export function useArchivedSnapshots(enabled: boolean) {
   const config = useConnectionStore()
@@ -113,14 +111,14 @@ export function useArchivedSnapshots(enabled: boolean) {
   })
 }
 
-/** 挂载归档快照到当前实例；成功后失效该实例的备份列表与归档清点（挂过的不再出现） */
+/** 挂载归档快照到当前服务器；成功后失效该服务器的备份列表与归档清点（挂过的不再出现） */
 export function useAttachArchive(instanceId: string | null) {
   const config = useConnectionStore()
   const queryClient = useQueryClient()
 
   return useMutation({
     mutationFn: async (archiveId: string) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiAttachArchive(config, instanceId, archiveId)
     },
     onSuccess: () => {
@@ -130,36 +128,29 @@ export function useAttachArchive(instanceId: string | null) {
   })
 }
 
-/**
- * 备份/恢复相关通知类型
- */
-const REFRESH_TRIGGER_TYPES: ReadonlySet<string> = new Set([
-  'backupStart',
-  'backupComplete',
-  'backupFailed',
-  'backupSkipped',
-  'backupCancelled',
-  'restoreStart',
-  'restoreComplete',
-  'restoreFailed',
-  'restoreCancelled',
-])
+/** 上一代存档回退可用性（不轮询：文件 stat 只在进页面/回退后需要） */
+export function useWorldRollback(instanceId: string | null) {
+  const config = useConnectionStore()
+  return useQuery({
+    queryKey: queryKeys.worldRollback(instanceId ?? ''),
+    queryFn: () => apiGetWorldRollback(config, instanceId ?? ''),
+    enabled: config.status === 'ready' && Boolean(instanceId),
+    staleTime: 10_000,
+  })
+}
 
-/**
- * 事件驱动刷新：备份/恢复 WS 通知到达 → 失效当前实例备份列表，无需等 30s 轮询。
- * 按最新通知 id 去重（聚合 count++ 不产生新 id，天然不会重复触发）
- */
-export function useBackupEventRefresh(instanceId: string | null) {
+/** 用 level.dat_old 覆盖 level.dat；成功后刷新回退状态与世界信息（种子/难度等已变） */
+export function useRollbackWorld(instanceId: string | null) {
+  const config = useConnectionStore()
   const queryClient = useQueryClient()
-  const latest = useNotificationStore((s) => s.items[0])
-  const handledRef = useRef<string | undefined>(undefined)
-
-  useEffect(() => {
-    if (latest == null || !instanceId) return
-    if (latest.id === handledRef.current) return
-    handledRef.current = latest.id
-    if (REFRESH_TRIGGER_TYPES.has(latest.type)) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.backups(instanceId) })
-    }
-  }, [latest, instanceId, queryClient])
+  return useMutation({
+    mutationFn: async () => {
+      if (!instanceId) throw new Error('未选择服务器')
+      return apiRollbackWorld(config, instanceId)
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.worldRollback(instanceId ?? '') })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.world(instanceId ?? '') })
+    },
+  })
 }

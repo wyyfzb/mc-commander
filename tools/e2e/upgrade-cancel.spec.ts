@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 
 /**
  * 升级取消 E2E（数据源：同目录 mock-server.mjs 结构占位虚构数据）
- * 路径：实例为停止态才给升级入口（运行中菜单里没有该项）→ 操作菜单「升级版本」
+ * 路径：服务器为停止态才给升级入口（运行中菜单里没有该项）→ 操作菜单「升级版本」
  *      → 选目标版本 → 开始升级 → WS 进度事件进入「升级中」视图 → 取消升级（二次确认）
  *      → 服务端补发 cancelled 终态 → 展示取消块（不是失败块）
  * mock 状态是进程级共享的：运行态由控制端点翻转，用例结束必须复位
@@ -26,7 +26,7 @@ async function setupConnection(page: Page) {
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': WS_GROUP })
 }
 
-/** 场景态（实例已停止）：按请求头逐请求覆写，不动 mock 的全局状态。
+/** 场景态（服务器已停止）：按请求头逐请求覆写，不动 mock 的全局状态。
  * 全局状态是进程级共享的，翻转它会把并行 spec 正在断言的运行态改脏
  * （dashboard 的命令输入框可用性依赖 isRunning，实测因此被拖到超时）。
  * WS 握手同样带上该头，status 快照与 REST 同一口径。
@@ -63,9 +63,9 @@ test.describe('升级取消', () => {
     await useStoppedInstance(page)
     try {
       await page.reload()
-      await page.getByRole('button', { name: 'E2E 演示实例 操作菜单' }).click()
+      await page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' }).click()
       await page.getByRole('menuitem', { name: '升级版本' }).click()
-      await expect(page.getByRole('heading', { name: /升级 E2E 演示实例/ })).toBeVisible()
+      await expect(page.getByRole('heading', { name: /升级 E2E 演示服务器/ })).toBeVisible()
 
       // 选目标版本（当前 1.21.4 在选项里禁选，选 26.2）
       await page.getByRole('combobox').click()
@@ -82,7 +82,7 @@ test.describe('升级取消', () => {
       await page.getByRole('button', { name: '中断升级' }).click()
 
       // 服务端补发 cancelled 终态 → 取消块展示服务端 detail（含是否已回滚）
-      await expect(dialog.getByText('已取消，实例保持 1.21.4')).toBeVisible()
+      await expect(dialog.getByText('已取消，服务器保持 1.21.4')).toBeVisible()
       // 取消不是故障：不得出现失败块的错误色，也不再有进度条
       expect(await dialog.locator('.text-mcs-error-fg').count()).toBe(0)
       await expect(dialog.getByRole('progressbar')).toHaveCount(0)

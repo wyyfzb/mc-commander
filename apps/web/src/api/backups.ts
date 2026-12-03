@@ -21,7 +21,7 @@ export function apiGetBackup(config: ConnectionConfig, backupId: number) {
   return apiGet<BackupItem>(`/api/v1/backups/${backupId}`, config)
 }
 
-/** 创建备份（POST /instances/:id/backups；201 备份对象 status=creating；40901 同实例进行中互斥） */
+/** 创建备份（POST /instances/:id/backups；201 备份对象 status=creating；40901 同服务器进行中互斥） */
 export function apiCreateBackup(
   config: ConnectionConfig,
   instanceId: string,
@@ -31,7 +31,7 @@ export function apiCreateBackup(
 }
 
 /** 恢复备份（POST /backups/:id/restore；202 异步后台执行 + WS 事件；仅 completed 可恢复）。
- *  confirmName 为该备份所属实例的名称：服务端强制比对（弹窗输入只是 UX） */
+ *  confirmName 为该备份所属服务器的名称：服务端强制比对（弹窗输入只是 UX） */
 export function apiRestoreBackup(config: ConnectionConfig, backupId: number, confirmName: string) {
   return apiPost<null>(`/api/v1/backups/${backupId}/restore`, config, { confirmName })
 }
@@ -42,7 +42,7 @@ export function apiDeleteBackup(config: ConnectionConfig, backupId: number) {
 }
 
 /**
- * 取消该实例进行中的备份/恢复（POST /instances/:id/backups/cancel）。
+ * 取消该服务器进行中的备份/恢复（POST /instances/:id/backups/cancel）。
  * 取消是尽力而为：命中后服务端 abort 子进程，实际终态经 backup/restoreCancelled
  * 事件推送；无进行中操作时 40904（刚完成的竞态，失效列表即可看到终态）。
  */
@@ -67,7 +67,7 @@ export async function apiDownloadBackup(config: ConnectionConfig, backupId: numb
 
 /**
  * 归档快照清点（GET /backups/archived）。
- * 卸载实例会删掉备份表记录、但快照目录按设计保留在磁盘上——此后它们不出现在任何实例的
+ * 卸载服务器会删掉备份表记录、但快照目录按设计保留在磁盘上——此后它们不出现在任何服务器的
  * 备份列表里，且会随保留期被自动清理。本端点把「磁盘上有、索引里没有」的那部分清点出来。
  */
 export function apiGetArchivedSnapshots(config: ConnectionConfig) {
@@ -75,8 +75,8 @@ export function apiGetArchivedSnapshots(config: ConnectionConfig) {
 }
 
 /**
- * 挂载归档快照到实例（POST /instances/:id/backups/attach）。
- * **只建索引，不复制、不移动磁盘内容**：挂载后这些快照出现在该实例的备份列表里，
+ * 挂载归档快照到服务器（POST /instances/:id/backups/attach）。
+ * **只建索引，不复制、不移动磁盘内容**：挂载后这些快照出现在该服务器的备份列表里，
  * 可正常恢复/下载/删除。幂等：已挂载过的份数计 skipped。
  */
 export function apiAttachArchive(config: ConnectionConfig, instanceId: string, archiveId: string) {

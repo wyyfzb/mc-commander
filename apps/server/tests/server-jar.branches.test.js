@@ -1,13 +1,5 @@
 /**
- * server-jar 部署链分支面收口补测
- * 在 server-jar.deploy.chain.test.js（30 例主链）基础上扩展未覆盖分支：
- * - versions 分发缺口：type 缺省 vanilla / fabric·未知 type 的对象形态 / forge promos 缺失
- * - Paper 构建发现链形态：裸数组响应 / 无 builds 键 / STABLE 空回退全量 / build 字段排序 / server:default 无摘要
- * - deploy 深分支：core build url/downloadUrl 形态、downloadServer 本地形态（rename/logs 预置跳过首启）、
- *   进度节流（percent=0 折算 / <1% 节流）、stream error 文件已落盘、file error、
- *   forge 成功链（installer 产出清理）/ exit1 / spawn error / 900s 超时、
- *   win32 平台（无 detached + taskkill 进程树终止）、清理失败兜底、首启输出累积
- * - 数据全部为虚构占位（1.2.3.4/Steve）
+ * 部署分支：上游版本与构建响应、下载节流与清理、Forge 安装器退出及 900s 超时收尾。
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import crypto from 'crypto';
@@ -69,7 +61,8 @@ vi.mock('child_process', async (importOriginal) => {
   return {
     ...actual,
     spawnSync: vi.fn(),
-    spawn: vi.fn((cmd, args, opts) => {
+    spawn: vi.fn((_command, args, opts) => {
+      if (!args.includes('--installServer')) throw new Error('仅预期创建 Forge 安装器进程');
       const proc = new events.EventEmitter();
       proc.stdout = new events.EventEmitter();
       proc.stderr = new events.EventEmitter();
@@ -86,12 +79,6 @@ vi.mock('child_process', async (importOriginal) => {
       } else if (testState.spawnBehavior === 'error') {
         proc.pid = undefined;
         queueMicrotask(() => proc.emit('error', new Error('spawn java ENOENT')));
-      } else if (testState.spawnBehavior === 'emit-data') {
-        queueMicrotask(() => {
-          proc.stdout.emit('data', Buffer.from('starting server...'));
-          proc.stderr.emit('data', Buffer.from('warning: demo'));
-          proc.emit('exit', 1);
-        });
       }
       // 'hang'：不发射事件，等待测试手动推进超时分支
       return proc;
@@ -640,63 +627,6 @@ describe('forge 安装段分支', () => {
     } else {
       expect(spawnSync).not.toHaveBeenCalledWith('taskkill', expect.anything(), expect.anything());
     }
-  });
-});
-
-describe('win32 平台分支与首启输出', () => {
-  it('win32：spawn 不带 detached + 60s 超时走 taskkill /T 进程树终止', async () => {
-    defineManifest();
-    testState.latestBuild = {
-      downloads: { application: { url: 'https://piston-data.mojang.com/vanilla.jar' } },
-    };
-    testState.spawnBehavior = 'hang';
-    const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    try {
-      const { app } = buildApp();
-      const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
-      const pending = request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Win Server', eula: true });
-      const inflight = Promise.resolve(pending);
-
-      let timeoutCall = null;
-      for (let i = 0; i < 200 && !timeoutCall; i++) {
-        await new Promise((r) => setTimeout(r, 5));
-        timeoutCall = setTimeoutSpy.mock.calls.find(([, ms]) => ms === 60000) || null;
-      }
-      expect(timeoutCall).not.toBeNull();
-      const callIdx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 60000);
-      clearTimeout(setTimeoutSpy.mock.results[callIdx].value);
-      timeoutCall[0]();
-
-      const { spawn, spawnSync } = await import('child_process');
-      spawn.mock.results[0].value.emit('exit', null, 'SIGKILL');
-      const res = await inflight;
-      expect(res.status).toBe(200);
-      // win32 不设 detached
-      const spawnOpts = spawn.mock.calls[0][2];
-      expect(spawnOpts.detached).toBeUndefined();
-      // 进程树终止：taskkill /F /T /PID
-      expect(spawnSync).toHaveBeenCalledWith('taskkill', ['/F', '/T', '/PID', '42424'], {
-        stdio: 'ignore',
-      });
-    } finally {
-      Object.defineProperty(process, 'platform', origPlatform);
-    }
-  });
-
-  it('首启 stdout/stderr 输出累积 + 退出码非 0 且无 logs → 告警不阻断', async () => {
-    defineManifest();
-    testState.latestBuild = {
-      downloads: { application: { url: 'https://piston-data.mojang.com/vanilla.jar' } },
-    };
-    testState.spawnBehavior = 'emit-data';
-    const { app } = buildApp();
-    const res = await request(app)
-      .post('/api/instances/deploy')
-      .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Branch Fixture' });
-    expect(res.status).toBe(200);
   });
 });
 

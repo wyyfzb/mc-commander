@@ -39,7 +39,7 @@ const mockWebhooks = [
   },
 ]
 
-const eventTypes = ['player.join', 'player.leave', 'instance.start', 'ping']
+const eventTypes = ['player.join', 'player.leave', 'instance.start']
 
 let capturedUrl = ''
 const server = setupServer(
@@ -100,13 +100,14 @@ describe('Webhook API', () => {
     const types = await apiGetWebhookEventTypes(config)
     expect(Array.isArray(types)).toBe(true)
     expect(types).toContain('player.join')
-    expect(types).toContain('ping')
+    expect(types).not.toContain('ping')
   })
 
   it('apiCreateWebhook 发送 POST', async () => {
     const result = await apiCreateWebhook(config, {
       name: 'New Hook',
       url: 'https://example.com/hook',
+      events: ['player.join'],
     })
     expect(result.id).toBe(3)
     expect(result.name).toBe('New Hook')

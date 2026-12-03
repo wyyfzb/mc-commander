@@ -1,10 +1,10 @@
 /**
  * LastOutputDialog 测试（崩溃排障深入链接）：
- * - 打开时拉取实例状态并展示 lastOutput
+ * - 打开时拉取服务器状态并展示 lastOutput
  * - lastOutput 为空：诚实空态
  * - 拉取失败：错误提示 + 重试
  * - 关闭（按钮/Esc）：ui store 复位
- * mock 数据为结构占位（演示实例 + 虚构日志内容），严禁真实服务器信息
+ * mock 数据为结构占位（演示服务器 + 虚构日志内容），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, beforeAll } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
@@ -43,7 +43,7 @@ describe('LastOutputDialog', () => {
 
   it('关闭态不渲染弹窗', () => {
     renderDialog()
-    expect(screen.queryByText('实例末尾日志')).not.toBeInTheDocument()
+    expect(screen.queryByText('服务器末尾日志')).not.toBeInTheDocument()
   })
 
   it('打开时拉取并展示 lastOutput', async () => {
@@ -72,7 +72,7 @@ describe('LastOutputDialog', () => {
   it('lastOutput 为空时显示诚实空态', async () => {
     useUiStore.getState().setLastOutputInstanceId('demo')
     renderDialog()
-    await screen.findByText('实例末尾日志')
+    await screen.findByText('服务器末尾日志')
     await waitFor(() =>
       expect(screen.getByText('暂无日志输出（服务端未上报 lastOutput）')).toBeInTheDocument(),
     )
@@ -121,7 +121,7 @@ describe('LastOutputDialog', () => {
     await screen.findByTestId('last-output-content')
     await user.click(screen.getByRole('button', { name: '关闭' }))
     expect(useUiStore.getState().lastOutputInstanceId).toBeNull()
-    expect(screen.queryByText('实例末尾日志')).not.toBeInTheDocument()
+    expect(screen.queryByText('服务器末尾日志')).not.toBeInTheDocument()
   })
 
   it('长行折行显示：whitespace-pre-wrap + break-all，不横向溢出', async () => {

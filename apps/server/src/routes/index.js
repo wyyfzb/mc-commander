@@ -15,13 +15,13 @@ import { createMetricsRoutes } from './metrics.js';
 import { createAuditRoutes } from './audit.js';
 import { createWebhookRoutes } from './webhooks.js';
 import { createUpgradeRoutes } from './upgrade.js';
-import { createMsmpRoutes } from './msmp.js';
 import { createPluginRoutes } from './plugins.js';
 import { createPerfRoutes } from './perf.js';
 import { createAuthRoutes } from './auth.js';
 import { createHttpsRoutes } from './https.js';
 import { createPanelRoutes } from './panel.js';
 import { createPreferenceRoutes } from './preferences.js';
+import { createNotificationRoutes } from './notifications.js';
 import { success } from '../utils/response.js';
 import { validatedSuccess } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -74,13 +74,13 @@ export function createApiV1Router(serverManager, taskScheduler, tlsState) {
   v1Router.use('/', createAuditRoutes());
   v1Router.use('/', createWebhookRoutes());
   v1Router.use('/', createUpgradeRoutes(serverManager));
-  v1Router.use('/', createMsmpRoutes(serverManager));
   v1Router.use('/', createPluginRoutes(serverManager));
   v1Router.use('/', createPerfRoutes(serverManager));
   v1Router.use('/', createAuthRoutes());
   v1Router.use('/', createHttpsRoutes(tlsState));
   v1Router.use('/', createPanelRoutes());
   v1Router.use('/', createPreferenceRoutes());
+  v1Router.use('/', createNotificationRoutes());
 
   // GET /api/v1/check-update —— 面板更新检查（Node 内置 fetch，零新增依赖）
   // 取 releases/latest 的 302 Location 读 tag：不消耗 GitHub API 配额、不需要 token。

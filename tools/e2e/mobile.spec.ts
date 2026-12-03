@@ -49,14 +49,14 @@ test.describe('移动端侧栏抽屉', () => {
 })
 
 /**
- * 实例级事实（数据刷新时机）的载体＝**实例卡片**。
+ * 服务器级事实（数据刷新时机）的载体＝**服务器卡片**。
  *
- * 它曾挂在外壳上：md 以上由侧栏实例迷你卡承担、md 以下换成顶栏那颗只读药丸——于是顶栏同一个
+ * 它曾挂在外壳上：md 以上由侧栏服务器迷你卡承担、md 以下换成顶栏那颗只读药丸——于是顶栏同一个
  * 视口槽位在两个属性之间切换（面板连接档位 / 数据新鲜度），用户无从从位置推断语义。
- * 现在外壳只报连接档位，刷新时机逐台注明在实例卡片上：任何视口、任何侧栏状态都在屏上。
+ * 现在外壳只报连接档位，刷新时机逐台注明在服务器卡片上：任何视口、任何侧栏状态都在屏上。
  * jsdom 既无布局引擎也不评估媒体查询，这层可见性只能在真实浏览器里锁（单测锁文案与门控）。
  */
-test.describe('实例事实载体：刷新时机在实例卡片上', () => {
+test.describe('服务器事实载体：刷新时机在服务器卡片上', () => {
   for (const width of [375, 768, 1440]) {
     test(`${width}px：卡片说「轮询刷新」，外壳不承载刷新语义`, async ({ page }) => {
       await page.setViewportSize({ width, height: 812 })
@@ -88,7 +88,7 @@ test.describe('实例事实载体：刷新时机在实例卡片上', () => {
  * 侧栏「收起」态跨断点回归：桌面 sidebarCollapsed 只属于桌面侧栏（w-14 图标态），
  * 抽屉是 256px 浮层、不占布局宽 ⇒ 没有收起语义，恒按展开态渲染。
  * 曾把 nav 片段的 collapsed 直接复用到抽屉：桌面收起后拖窄窗口再开抽屉，
- * 只剩图标 + 实例迷你卡被条件卸载——窄屏下导航直接不可读。
+ * 只剩图标 + 服务器迷你卡被条件卸载——窄屏下导航直接不可读。
  */
 test.describe('侧栏收起态跨断点', () => {
   test('桌面收起侧栏后拖窄到移动端：抽屉仍按展开态渲染', async ({ page }) => {
@@ -113,8 +113,8 @@ test.describe('侧栏收起态跨断点', () => {
     await expect(label).toHaveCSS('opacity', '1')
     await expect(label).toHaveCSS('max-width', '112px')
 
-    // 实例迷你卡随展开态一并渲染（收起态会被条件卸载）
-    await expect(drawer.getByText('E2E 演示实例')).toBeVisible()
+    // 服务器迷你卡随展开态一并渲染（收起态会被条件卸载）
+    await expect(drawer.getByText('E2E 演示服务器')).toBeVisible()
   })
 })
 
@@ -600,10 +600,10 @@ test.describe('插件页窄屏：页头不挤压 + 选择框中线', () => {
     expect(countMetrics.height).toBeLessThanOrEqual(countMetrics.lineHeight * 1.5)
 
     // 说明句不常驻；点信息入口才读到全文
-    await expect(page.getByText('启停与增删在重启实例后生效')).toHaveCount(0)
+    await expect(page.getByText('启停与增删在重启服务器后生效')).toHaveCount(0)
     await page.getByRole('button', { name: '插件管理说明' }).click()
     await expect(page.getByRole('dialog', { name: '插件管理说明' })).toContainText(
-      '启停与增删在重启实例后生效',
+      '启停与增删在重启服务器后生效',
     )
     await page.keyboard.press('Escape')
 

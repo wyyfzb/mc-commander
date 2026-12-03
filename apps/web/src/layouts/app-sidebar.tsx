@@ -12,6 +12,7 @@ import {
   CalendarClock,
   History,
   Puzzle,
+  ScrollText,
   Server,
   Settings,
   type LucideIcon,
@@ -27,9 +28,11 @@ import { useServerStore } from '@/stores/server'
 
 /**
  * AppSidebar —— 主侧栏
- * 导航：仪表盘/玩家/世界/文件/任务/实例 + 底部设置
+ * 导航：当前服务器（仪表盘/玩家/世界/文件/插件/定时任务/备份）+
+ * 全局（服务器/服务器总览）+ 底部辅助（操作记录/帮助/设置）
+ * 分组按**对象范围**而不是到达频率：频率因人而异，范围是稳定事实。
  * 折叠由 zustand（useUiStore.sidebarCollapsed）驱动
- * 移动端（<768px）：fixed 抽屉 + 遮罩（useUiStore.mobileNavOpen 驱动）；底部实例迷你卡
+ * 移动端（<768px）：fixed 抽屉 + 遮罩（useUiStore.mobileNavOpen 驱动）；底部服务器迷你卡
  * 两种形态的共用主体见 SidebarBody——形态差异由判别联合在编译期切开
  */
 
@@ -39,20 +42,36 @@ interface NavItem {
   icon: LucideIcon
 }
 
-const PRIMARY_NAV: NavItem[] = [
-  { to: '/dashboard', label: '仪表盘', icon: LayoutDashboard },
-  { to: '/players', label: '玩家', icon: Users },
-  { to: '/world', label: '世界', icon: Globe },
-  { to: '/files', label: '文件', icon: FolderOpen },
-  { to: '/tasks', label: '任务', icon: CalendarClock },
-  { to: '/backups', label: '备份', icon: History },
-  { to: '/plugins', label: '插件', icon: Puzzle },
-  { to: '/instances', label: '实例', icon: Server },
-  { to: '/fleet', label: '全局总览', icon: LayoutGrid },
+interface NavSection {
+  label: string
+  items: NavItem[]
+}
+
+const NAV_SECTIONS: NavSection[] = [
+  {
+    label: '当前服务器',
+    items: [
+      { to: '/dashboard', label: '仪表盘', icon: LayoutDashboard },
+      { to: '/players', label: '玩家', icon: Users },
+      { to: '/world', label: '世界', icon: Globe },
+      { to: '/files', label: '文件', icon: FolderOpen },
+      { to: '/plugins', label: '插件', icon: Puzzle },
+      { to: '/tasks', label: '定时任务', icon: CalendarClock },
+      { to: '/backups', label: '备份', icon: History },
+    ],
+  },
+  {
+    label: '全局',
+    items: [
+      { to: '/instances', label: '服务器', icon: Server },
+      { to: '/fleet', label: '服务器总览', icon: LayoutGrid },
+    ],
+  },
 ]
 
-// 底部辅助区与「设置」并列：帮助是查阅型静态内容，不进日常操作主序列
+// 底部辅助区：低频但需要稳定可达，与日常主序列分开
 const BOTTOM_NAV: NavItem[] = [
+  { to: '/audit', label: '操作记录', icon: ScrollText },
   { to: '/help', label: '帮助', icon: CircleHelp },
   { to: '/settings', label: '设置', icon: Settings },
 ]
@@ -188,14 +207,14 @@ export function AppSidebar({ collapsed, mobileNavOpen, onMobileNavClose }: AppSi
 }
 
 /**
- * SidebarBody —— 侧栏主体（品牌行 + 导航 + 实例迷你卡），两种形态共用一份标记
+ * SidebarBody —— 侧栏主体（品牌行 + 导航 + 服务器迷你卡），两种形态共用一份标记
  *
  * 形态差异用判别联合表达，且 **drawer 形态拿不到 collapsed**：
  * - rail：桌面常驻导轨，占布局宽，可收起（w-52 ↔ w-14）⇒ 带 collapsed 与开合交互
  * - drawer：<768 的 256px 浮层，不占布局宽 ⇒ 没有「收起」概念，恒展开态
  *
  * drawer 恒展开态是硬约束：桌面 sidebarCollapsed 渗进来会让窄屏下开抽屉只剩图标、
- * 实例迷你卡也被条件卸载。判别联合把这条约束变成编译期事实，不依赖调用约定自觉。
+ * 服务器迷你卡也被条件卸载。判别联合把这条约束变成编译期事实，不依赖调用约定自觉。
  */
 type SidebarBodyProps = {
   onNavigate: () => void
@@ -208,38 +227,54 @@ function SidebarBody(props: SidebarBodyProps) {
   const instancesQuery = useInstances()
   const current = instancesQuery.data?.find((i) => i.id === instanceId)
   const isCollapsed = props.variant === 'rail' && props.collapsed
-  // 详情与实例名一样取自本组件自己的订阅（不复用顶栏那份）：两者渲染在同一屏，
+  // 详情与服务器名一样取自本组件自己的订阅（不复用顶栏那份）：两者渲染在同一屏，
   // query key 相同，TanStack Query 去重后仍是一次请求
   const { data: instanceDetail } = useInstanceStatus(instanceId)
   const startupState = instanceDetail?.startupState ?? current?.startupState ?? 'unknown'
   const playerCount = instanceDetail?.playerCount ?? current?.playerCount
 
-  /* 该标记的真值是实例详情里的 capabilities.msmpPush，而服务端在推送面断连时**不广播**
+  /* 该标记的真值是服务器详情里的 capabilities.msmpPush，而服务端在推送面断连时**不广播**
      capabilities（只改自身状态）⇒ 标记最多滞后一个详情轮询周期（30 秒）后才翻转；
      方向上是「已断但仍说实时」这个短暂窗口，自愈。要消掉需服务端在通道 connect/disconnect
      时广播一次状态。
-     「是否实时」这条结果说明挂在实例状态行尾部（不新增控件、不新增一行）：
+     「是否实时」这条结果说明挂在服务器状态行尾部（不新增控件、不新增一行）：
      推送连通 = 状态变化即时到达，否则回落到定时轮询。判据、文案与 tone 的唯一声明源是
-     lib/instance-refresh（实例卡片是同一事实的另一个载体，两处不能各写一份）。
+     lib/instance-refresh（服务器卡片是同一事实的另一个载体，两处不能各写一份）。
      两档都用两字标签（「实时」/「轮询」）而不是「每 30 秒」：后者只给数量、不说什么东西每
      30 秒一次，读起来像倒计时或限额；「轮询」直接描述数据是怎么来的，且与该行既有内容同为
      短语。展开态 rail 该行内容宽实测 149px（「运行中 · 3 人在线」占 90px），带空格的整句要
      172px 会被 truncate 成「每 30 …」——两字标签不会；完整句子仍进 title/sr-only */
   const refresh = instanceRefreshMark(socketConnected, instanceDetail?.capabilities?.msmpPush)
 
-  const links = (items: NavItem[], extraClass?: string) => (
-    <nav className={cn('flex flex-col gap-1 p-2', extraClass)}>
-      {items.map(({ to, label, icon: Icon }) => (
-        <SidebarLink
-          key={to}
-          to={to}
-          label={label}
-          icon={Icon}
-          collapsed={isCollapsed}
-          onClick={onNavigate}
-        />
-      ))}
-    </nav>
+  const renderLink = ({ to, label, icon }: NavItem) => (
+    <SidebarLink
+      key={to}
+      to={to}
+      label={label}
+      icon={icon}
+      collapsed={isCollapsed}
+      onClick={onNavigate}
+    />
+  )
+
+  // 收起态没有文字宽度：用分隔线表达分段，避免两组混成一条；
+  // 组名仍通过 role=group 的 aria-label 保留，折叠态不丢分组语义
+  const renderSection = (section: NavSection, index: number) => (
+    <div
+      key={section.label}
+      role="group"
+      aria-label={section.label}
+      className="flex flex-col gap-1"
+    >
+      {isCollapsed ? (
+        index > 0 && <div className="mx-1 my-2 border-t border-mcs-border-container" aria-hidden />
+      ) : (
+        <p className="px-2 pb-0.5 pt-1.5 text-mcs-2xs font-semibold text-mcs-text-muted">
+          {section.label}
+        </p>
+      )}
+      {section.items.map(renderLink)}
+    </div>
   )
 
   return (
@@ -248,10 +283,17 @@ function SidebarBody(props: SidebarBodyProps) {
         collapsed={isCollapsed}
         onToggle={props.variant === 'rail' ? props.onToggle : undefined}
       />
-      {links(PRIMARY_NAV, 'flex-1 overflow-y-auto')}
-      {links(BOTTOM_NAV, 'border-t border-mcs-border-muted')}
+      <nav aria-label="页面导航" className="flex flex-1 flex-col gap-2 overflow-y-auto p-2">
+        {NAV_SECTIONS.map(renderSection)}
+      </nav>
+      <nav
+        aria-label="辅助导航"
+        className="flex flex-col gap-1 border-t border-mcs-border-muted p-2"
+      >
+        {BOTTOM_NAV.map(renderLink)}
+      </nav>
 
-      {/* 实例迷你卡（原型 side-foot：当前实例 + TPS + 人数；仅展开态展示） */}
+      {/* 服务器迷你卡（原型 side-foot：当前服务器 + TPS + 人数；仅展开态展示） */}
       {!isCollapsed && current && (
         <div className="border-t border-mcs-border-muted p-2.5">
           <div className="flex items-center gap-2 rounded-mcs-md border border-mcs-border-container bg-mcs-bg-muted px-2.5 py-2 shadow-mcs-card">

@@ -79,7 +79,7 @@ export function usePlayerAction(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async (req: PlayerActionRequest) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       switch (req.kind) {
         case 'op':
           return apiOpPlayer(config, instanceId, req.playerName!)

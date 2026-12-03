@@ -7,7 +7,7 @@
  * - 从未连上（冷启动即断线 / 反代未放行 Upgrade）且连接超宽限期：顶栏只会停在
  *   「连接中」，这里补齐同一降级事实；判定带宽限期，正常握手期内不闪
  * - WS 断开且服务端有部署在途：写明进度由服务端继续、脚本刷新补位，并明确
- *   「不要重新发起部署」（重复发起会产出重复实例）——本版不支持取消部署，
+ *   「不要重新发起部署」（重复发起会产出重复服务器）——本版不支持取消部署，
  *   故不给「取消」类出口，也不承诺做不到的动作
  * - RCON 未连接：实时数据（睡眠状态等）不可用 + 需在服务器上开启的说明
  *   （enable-rcon 属安全敏感项，properties-panel 对其恒渲染只读占位符——
@@ -90,7 +90,7 @@ export function DegradationBanners() {
               <b>
                 {progress?.instanceName != null
                   ? `正在部署「${progress.instanceName}」`
-                  : '正在部署实例'}
+                  : '正在部署服务器'}
               </b>
               {' · '}
               {progress
@@ -118,7 +118,7 @@ export function DegradationBanners() {
                   真后端实测（2026-09-17）：服务端整体不可达时本横幅与内容区「加载失败」同屏，
                   那句承诺会被现场当场推翻——按「不承诺做不到的事」的口径只陈述已知事实。 */}
               {duplicateDeployBlocked &&
-                `；服务端仍有部署在进行，进度经服务端刷新，请勿重新发起部署（会重复创建实例）`}
+                `；服务端仍有部署在进行，进度经服务端刷新，请勿重新发起部署（会重复创建服务器）`}
             </span>
             <NoticeBannerAction onClick={() => void getSocketSingleton()?.connect()}>
               <RefreshCw className="size-3" aria-hidden />
@@ -131,7 +131,7 @@ export function DegradationBanners() {
         <NoticeBanner variant="warning" icon={ShieldAlert}>
           <span className="min-w-0">
             <b>RCON 未连接</b> · 玩家血量、坐标、睡眠等实时数据不可用；需在服务器上把
-            server.properties 的 enable-rcon 设为 true（并配置 rcon.password）后重启实例，
+            server.properties 的 enable-rcon 设为 true（并配置 rcon.password）后重启服务器，
             该键属安全敏感项、面板不代为修改
           </span>
         </NoticeBanner>

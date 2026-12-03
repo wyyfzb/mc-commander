@@ -1,10 +1,10 @@
 /**
- * InstancesPage 加载态形态：实例列表在途时用骨架基座（流光占位），不是静态灰块
+ * InstancesPage 加载态形态：服务器列表在途时用骨架基座（流光占位），不是静态灰块
  * 断言结构而非像素（jsdom 无布局引擎）：占位必须是 mcs 骨架基座（`data-slot="skeleton"`）
  * 且保持列表的 h-28 卡高。既有一处静态 `bg-mcs-bg-muted` 占位读起来像「坏了」而非「加载中」。
- * 列数恒定（`INSTANCE_GRID_CLASS`）：真实网格与骨架共用同一条声明，装几个实例都不跳变；
- * 两格＝一张实例卡 + 单实例形态下的部署引导块（三列档跨两列，骨架同样跨列，几何逐格对齐）。
- * 骨架容器是 `role="status"`（读屏能进可访问树并播报「加载实例中」），格本身 aria-hidden
+ * 列数恒定（`INSTANCE_GRID_CLASS`）：真实网格与骨架共用同一条声明，装几个服务器都不跳变；
+ * 两格＝一张服务器卡 + 单服务器形态下的部署引导块（三列档跨两列，骨架同样跨列，几何逐格对齐）。
+ * 骨架容器是 `role="status"`（读屏能进可访问树并播报「加载服务器中」），格本身 aria-hidden
  * MSW 拦截：列表请求挂起（永不 resolve）以停在加载态；结构占位虚构数据
  */
 import { describe, it, expect, beforeEach, afterAll, beforeAll } from 'vitest'
@@ -56,7 +56,7 @@ beforeEach(() => {
     socketConnected: true,
     lastStatusEvent: null,
   })
-  // 列表请求永不落定 ⇒ 页面停在加载态（其余实例查询因无实例而不启用）
+  // 列表请求永不落定 ⇒ 页面停在加载态（其余服务器查询因无服务器而不启用）
   server.use(http.get('*/api/v1/instances', () => new Promise<never>(() => {})))
 })
 
@@ -64,11 +64,11 @@ describe('InstancesPage · 加载态', () => {
   it('列表在途时渲染骨架基座占位（两格、保持卡高），而非静态灰块', async () => {
     renderPage()
 
-    const grid = await screen.findByRole('status', { name: '加载实例中' })
+    const grid = await screen.findByRole('status', { name: '加载服务器中' })
     const bars = grid.querySelectorAll('[data-slot="skeleton"]')
-    // 两格：第一格＝实例卡，第二格＝单实例形态的部署引导块（三列档跨两列）
+    // 两格：第一格＝服务器卡，第二格＝单服务器形态的部署引导块（三列档跨两列）
     expect(bars).toHaveLength(2)
-    // 列数规则与真实网格同源（改真实网格这里同步变，不再有「按实例数分叉」的可能）
+    // 列数规则与真实网格同源（改真实网格这里同步变，不再有「按服务器数分叉」的可能）
     expect(grid.className).toBe(INSTANCE_GRID_CLASS)
     // 容器档而非视口档：侧栏折叠会使同视口下内容宽差 152px，视口断点判不准列数。
     // 用词边界判定「前面没有 @」才算视口档（@5xl 里也含 xl 子串）

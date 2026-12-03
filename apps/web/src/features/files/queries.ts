@@ -47,7 +47,7 @@ export function useSaveFile(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async ({ path, content }: { path: string; content: string }) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiSaveFileContent(config, instanceId, path, content)
     },
     onSuccess: (_data, { path }) => {
@@ -68,7 +68,7 @@ export function useDeleteFile(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async ({ path }: { path: string }) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiDeleteFile(config, instanceId, path)
     },
     onSuccess: (_data, { path }) => {
@@ -89,7 +89,7 @@ export function useCreateDirectory(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async ({ dirPath }: { dirPath: string }) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiCreateDirectory(config, instanceId, dirPath)
     },
     onSuccess: (_data, { dirPath }) => {
@@ -111,7 +111,7 @@ export function useRenameFile(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async ({ oldPath, newPath }: { oldPath: string; newPath: string }) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiRenameFile(config, instanceId, oldPath, newPath)
     },
     onSuccess: (_data, { oldPath, newPath }) => {
@@ -148,7 +148,7 @@ export function useUploadFile(instanceId: string | null) {
       /** 用户取消信号，透传给 apiUploadFile（abort 后 XHR 触发 abort 事件 → reject NetworkError） */
       signal?: AbortSignal
     }) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiUploadFile(config, instanceId, file, { targetDir, onProgress, signal })
     },
     onSuccess: (_data, variables) => {

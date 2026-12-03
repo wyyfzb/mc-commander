@@ -4,9 +4,9 @@
  * - fabric 加载器下拉（自动回填首个 loader）
  * - 部署中：进度条（useDeployStore.setState 注入 progress）+ stage 中文标签 + 传输字节 MB + 可关闭（进度转常驻条）
  * - 部署失败：error 块 + 重试回到步骤①
- * - 取消部署：确认后按实例 id 调服务端取消端点；cancelled 终态走「已取消」视图（非失败）
+ * - 取消部署：确认后按服务器 id 调服务端取消端点；cancelled 终态走「已取消」视图（非失败）
  * - dirty 关闭拦截（继续编辑 / 放弃配置）；未修改直接关闭
- * mock 数据为结构占位（虚构版本/实例），严禁真实服务器信息
+ * mock 数据为结构占位（虚构版本/服务器），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, beforeAll, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
@@ -72,7 +72,7 @@ async function waitVersion() {
 async function gotoStep3AndAgreeEula(user: ReturnType<typeof userEvent.setup>) {
   await waitVersion()
   await user.click(screen.getByRole('button', { name: '下一步' }))
-  await user.type(screen.getByLabelText('实例名称'), '我的生存服')
+  await user.type(screen.getByLabelText('服务器名称'), '我的生存服')
   await user.click(screen.getByRole('button', { name: '下一步' }))
   await user.click(screen.getByRole('checkbox', { name: /Minecraft EULA/ }))
 }
@@ -132,8 +132,8 @@ describe('DeployDialog', () => {
 
     // 名称校验：空名点下一步 → 错误文案且不前进
     await user.click(screen.getByRole('button', { name: '下一步' }))
-    expect(screen.getByText('请填写实例名称')).toBeInTheDocument()
-    const nameInput = screen.getByLabelText('实例名称')
+    expect(screen.getByText('请填写服务器名称')).toBeInTheDocument()
+    const nameInput = screen.getByLabelText('服务器名称')
     // 焦点必须落到该填的框里：只显示一行小字时用户看不出哪里没填
     expect(nameInput).toHaveFocus()
     // 错误与输入框的关联不能只靠视觉相邻，读屏要能读出「这个框为什么错」
@@ -141,8 +141,8 @@ describe('DeployDialog', () => {
     expect(nameInput).toHaveAttribute('aria-describedby', 'deploy-instance-name-error')
 
     // 填写名称后错误消失，可前进
-    await user.type(screen.getByLabelText('实例名称'), '我的生存服')
-    expect(screen.queryByText('请填写实例名称')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('服务器名称'), '我的生存服')
+    expect(screen.queryByText('请填写服务器名称')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '下一步' }))
 
     // 步骤③：确认摘要（类型/版本/名称/内存/Java 推荐）+ EULA 同意勾选
@@ -161,7 +161,7 @@ describe('DeployDialog', () => {
     // 未同意时**先说后果**（服务器无法启动）再给出路，不把「仍可部署」放在前面
     expect(
       screen.getByText(
-        '未同意：服务器无法启动（Mojang 要求）。仍可先部署，稍后在实例页点「启动」按提示同意即可运行。',
+        '未同意：服务器无法启动（Mojang 要求）。仍可先部署，稍后在服务器页点「启动」按提示同意即可运行。',
       ),
     ).toBeInTheDocument()
     await user.click(screen.getByRole('checkbox', { name: /Minecraft EULA/ }))
@@ -170,17 +170,17 @@ describe('DeployDialog', () => {
     // 部署并启动 → 成功结果块（含服务端/推荐 Java 信息行 + 自动启动状态）
     await user.click(screen.getByRole('button', { name: '部署并启动' }))
     expect(await screen.findByText('部署成功')).toBeInTheDocument()
-    expect(screen.getByText('实例 ID：inst-deploy-001')).toBeInTheDocument()
+    expect(screen.getByText('服务器 ID：inst-deploy-001')).toBeInTheDocument()
     expect(screen.getByText('名称：我的生存服')).toBeInTheDocument()
     expect(screen.getByText('服务端：Fabric 1.21.4')).toBeInTheDocument()
     expect(screen.getByText('推荐 Java 版本：21')).toBeInTheDocument()
     // 首启闭环：EULA 同意随部署请求下发（服务端据此写 eula.txt），随后只发启动指令
     expect(
-      await screen.findByText('服务器进程已启动，是否就绪请在实例卡片上查看。'),
+      await screen.findByText('服务器进程已启动，是否就绪请在服务器卡片上查看。'),
     ).toBeInTheDocument()
     // 进程已拉起不能当作 Minecraft 就绪的成功信号。
     const autoStartBanner = screen
-      .getByText('服务器进程已启动，是否就绪请在实例卡片上查看。')
+      .getByText('服务器进程已启动，是否就绪请在服务器卡片上查看。')
       .closest('[role="status"]') as HTMLElement
     expect(autoStartBanner.className).toContain('bg-mcs-bg-muted')
     expect(autoStartBanner.className).not.toContain('border-l-mcs-success-fg')
@@ -334,7 +334,7 @@ describe('DeployDialog', () => {
             status: 'error',
             code: 50000,
             message: 'Deployment failed',
-            details: { cleanup: '实例目录未能删除' },
+            details: { cleanup: '服务器目录未能删除' },
             timestamp: new Date().toISOString(),
           },
           { status: 502 },
@@ -346,7 +346,7 @@ describe('DeployDialog', () => {
       const user = userEvent.setup()
       await gotoStep3AndAgreeEula(user)
       await user.click(screen.getByRole('button', { name: '部署并启动' }))
-      expect(await screen.findByRole('alert')).toHaveTextContent('实例目录未能删除')
+      expect(await screen.findByRole('alert')).toHaveTextContent('服务器目录未能删除')
     } finally {
       server.resetHandlers()
     }
@@ -358,7 +358,7 @@ describe('DeployDialog', () => {
 
     await waitVersion()
     await user.click(screen.getByRole('button', { name: '下一步' }))
-    await user.type(screen.getByLabelText('实例名称'), 'x')
+    await user.type(screen.getByLabelText('服务器名称'), 'x')
 
     // 点关闭 → 确认框
     await user.click(screen.getByRole('button', { name: '关闭弹窗' }))
@@ -393,14 +393,14 @@ describe('DeployDialog', () => {
 
     // 步骤②填写名称 → 上一步回步骤① → 再前进
     await user.click(screen.getByRole('button', { name: '下一步' }))
-    await user.type(screen.getByLabelText('实例名称'), '我的生存服')
+    await user.type(screen.getByLabelText('服务器名称'), '我的生存服')
     await user.click(screen.getByRole('button', { name: '上一步' }))
     expect(screen.getAllByRole('radio')).toHaveLength(5)
 
     await user.click(screen.getByRole('button', { name: '下一步' }))
-    expect(screen.getByLabelText('实例名称')).toHaveValue('我的生存服')
+    expect(screen.getByLabelText('服务器名称')).toHaveValue('我的生存服')
     // 步骤②无名称错误残留（前进时校验已清空）
-    expect(screen.queryByText('请填写实例名称')).not.toBeInTheDocument()
+    expect(screen.queryByText('请填写服务器名称')).not.toBeInTheDocument()
   })
 
   it('EULA 同意随请求下发；服务端回报未启动时展示降级提示', async () => {
@@ -412,14 +412,14 @@ describe('DeployDialog', () => {
     await user.click(screen.getByRole('button', { name: '部署并启动' }))
     expect(await screen.findByText('部署成功')).toBeInTheDocument()
     // 自动启动失败：结果块降级提示（部署本身仍成功）
-    expect(await screen.findByText('自动启动失败，可稍后在实例页手动启动')).toBeInTheDocument()
+    expect(await screen.findByText('自动启动失败，可稍后在服务器页手动启动')).toBeInTheDocument()
     expect(deployMock.lastBody?.eula).toBe(true)
     expect(eulaMock.calls).toBe(0)
     expect(startMock.calls).toBe(0)
   })
 
   it('服务端回报的收尾未完成项逐条呈现，不被「部署成功」盖过去', async () => {
-    deployMock.warnings = ['实例未能写入数据库（disk I/O error）：重启面板后该实例会从列表消失']
+    deployMock.warnings = ['服务器未能写入数据库（disk I/O error）：重启面板后该服务器会从列表消失']
     renderDialog()
     const user = userEvent.setup()
 
@@ -438,7 +438,7 @@ describe('DeployDialog', () => {
 
     await waitVersion()
     await user.click(screen.getByRole('button', { name: '下一步' }))
-    await user.type(screen.getByLabelText('实例名称'), '我的生存服')
+    await user.type(screen.getByLabelText('服务器名称'), '我的生存服')
     await user.click(screen.getByRole('button', { name: '下一步' }))
     // 不勾选 EULA：主操作退化为「部署（暂不启动）」，不再被禁用（不同意的用户也能完成部署）
     await user.click(screen.getByRole('button', { name: '部署（暂不启动）' }))
@@ -467,7 +467,7 @@ describe('DeployDialog 取消部署', () => {
     transferred: 0,
     total: 0,
     instanceId: 'paper-a1b2c3d4',
-    instanceName: '演示实例',
+    instanceName: '演示服务器',
   }
 
   it('部署中：进度视图提供「取消部署」入口（点开前不显示确认框）', () => {
@@ -479,7 +479,37 @@ describe('DeployDialog 取消部署', () => {
     expect(screen.queryByText('取消部署？')).not.toBeInTheDocument()
   })
 
-  it('确认取消：按实例 id 调服务端取消端点，按钮转「正在取消…」并禁用', async () => {
+  it('部署进入启动阶段后隐藏取消入口，仍显示部署进度', async () => {
+    deployStatusMock.active = true
+    renderDialog()
+    expect(await screen.findByRole('button', { name: '取消部署' })).toBeEnabled()
+
+    act(() => {
+      useDeployStore.getState().applyDeployProgress({ ...IN_FLIGHT, stage: 'starting' })
+    })
+
+    expect(screen.getByText('正在启动服务器…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '取消部署' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { boundary: '同一服务器进入启动阶段', progress: { ...IN_FLIGHT, stage: 'starting' } },
+    { boundary: '另一台服务器开始部署', progress: { ...IN_FLIGHT, instanceId: 'paper-b2c3d4e5' } },
+  ])('关闭已打开的取消确认：$boundary', async ({ progress }) => {
+    deployStatusMock.active = true
+    renderDialog()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '取消部署' }))
+    expect(screen.getByRole('dialog', { name: '取消部署？' })).toBeVisible()
+
+    act(() => {
+      useDeployStore.getState().applyDeployProgress(progress)
+    })
+
+    expect(screen.queryByRole('dialog', { name: '取消部署？' })).not.toBeInTheDocument()
+  })
+
+  it('确认取消：按服务器 id 调服务端取消端点，按钮转「正在取消…」并禁用', async () => {
     deployStatusMock.active = true
     const user = userEvent.setup()
     renderDialog()
@@ -529,9 +559,9 @@ describe('DeployDialog 取消部署', () => {
       })
     })
 
-    expect(screen.getByText('部署已取消，未完成的实例目录已清理。')).toBeInTheDocument()
+    expect(screen.getByText('部署已取消，未完成的服务器目录已清理。')).toBeInTheDocument()
     expect(screen.queryByText(/部署失败/)).not.toBeInTheDocument()
-    // 取消后实例未创建：主操作是重新部署，而不是「完成」
+    // 取消后服务器未创建：主操作是重新部署，而不是「完成」
     expect(screen.queryByRole('button', { name: '完成' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '重新部署' }))
@@ -546,7 +576,7 @@ describe('DeployDialog 取消部署', () => {
     await gotoStep3AndAgreeEula(user)
     await user.click(screen.getByRole('button', { name: '部署并启动' }))
 
-    expect(await screen.findByText('部署已取消，未完成的实例目录已清理。')).toBeInTheDocument()
+    expect(await screen.findByText('部署已取消，未完成的服务器目录已清理。')).toBeInTheDocument()
     expect(screen.queryByText(/部署失败/)).not.toBeInTheDocument()
     // 自动启动只跟成功路径走：取消后不得再发启动指令
     expect(startMock.calls).toBe(0)
@@ -554,23 +584,23 @@ describe('DeployDialog 取消部署', () => {
 
   it('仅靠 POST 回声（WS 未送达）时据实显示收尾明细：不回落到「已清理」', async () => {
     deployMock.cancelEcho = true
-    deployMock.cancelEchoDetails = { cleanup: '实例目录未能删除（EBUSY: resource busy）' }
+    deployMock.cancelEchoDetails = { cleanup: '服务器目录未能删除（EBUSY: resource busy）' }
     renderDialog()
     const user = userEvent.setup()
 
     await gotoStep3AndAgreeEula(user)
     await user.click(screen.getByRole('button', { name: '部署并启动' }))
 
-    expect(await screen.findByText(/收尾未完成：实例目录未能删除（EBUSY/)).toBeInTheDocument()
-    expect(screen.queryByText(/实例目录已清理/)).not.toBeInTheDocument()
+    expect(await screen.findByText(/收尾未完成：服务器目录未能删除（EBUSY/)).toBeInTheDocument()
+    expect(screen.queryByText(/服务器目录已清理/)).not.toBeInTheDocument()
   })
 
   it('内存吃紧：滑块上限就是「还能分配」的量，分母不是整机内存', async () => {
-    // 16 GB 机器上已有一个 8G 实例 ⇒ 可分配 14 − 8 = 6 GB
+    // 16 GB 机器上已有一个 8G 服务器 ⇒ 可分配 14 − 8 = 6 GB
     overviewMock.instances = [
       {
         id: 'demo',
-        name: '演示实例',
+        name: '演示服务器',
         isRunning: true,
         startupState: 'ready',
         playerCount: 0,
@@ -591,7 +621,7 @@ describe('DeployDialog 取消部署', () => {
 
     expect(screen.getByText('/ 还能分配 6.0 GB')).toBeInTheDocument()
     // 只报「谁占的」：整机与系统保留不再复述，上面的「/ 还能分配 6.0 GB」已经是结论
-    expect(screen.getByText('已有 1 个实例分配了 8 GB')).toBeInTheDocument()
+    expect(screen.getByText('已有 1 个服务器分配了 8 GB')).toBeInTheDocument()
     expect(screen.queryByText(/系统保留 2 GB/)).not.toBeInTheDocument()
     /* 推荐语只给「该不该改小」的判据。不写算法解释：推荐值已预填在下方下拉框里，
        用户看得见那个数，缺的是「什么时候该动它」 */
@@ -610,7 +640,7 @@ describe('DeployDialog 取消部署', () => {
     // 推荐 8G 上移半档：显示与提交都必须带单位（-Xmx8.5 不是合法堆参数）
     expect(screen.getByText('8.5 GB')).toBeInTheDocument()
 
-    await user.type(screen.getByLabelText('实例名称'), '我的生存服')
+    await user.type(screen.getByLabelText('服务器名称'), '我的生存服')
     await user.click(screen.getByRole('button', { name: '下一步' }))
     await user.click(screen.getByRole('checkbox', { name: /Minecraft EULA/ }))
     await user.click(screen.getByRole('button', { name: '部署并启动' }))
@@ -643,17 +673,17 @@ describe('DeployDialog 取消部署', () => {
 
     await waitVersion()
     await user.click(screen.getByRole('button', { name: '下一步' }))
-    await user.type(screen.getByLabelText('实例名称'), '我的生存服')
+    await user.type(screen.getByLabelText('服务器名称'), '我的生存服')
 
     expect(
       screen.getByText(
-        '内存已分完：整机 16.0 GB，2 个实例已分配 16 GB，还要留 2 GB 给面板与系统。再开一台会和已有实例抢内存，轻则卡顿、重则被系统杀掉——建议先卸载不用的实例，或把某个实例的内存调小。',
+        '内存已分完：整机 16.0 GB，2 个服务器已分配 16 GB，还要留 2 GB 给面板与系统。再开一台会和已有服务器抢内存，轻则卡顿、重则被系统杀掉——建议先卸载不用的服务器，或把某个服务器的内存调小。',
       ),
     ).toBeInTheDocument()
 
-    // 阻断：放过去就是一个必然抢内存的实例，症状要到运行期才出现
+    // 阻断：放过去就是一个必然抢内存的服务器，症状要到运行期才出现
     await user.click(screen.getByRole('button', { name: '下一步' }))
-    expect(screen.getByText('这台机器已没有可分配的内存，请先卸载不用的实例')).toBeInTheDocument()
+    expect(screen.getByText('这台机器已没有可分配的内存，请先卸载不用的服务器')).toBeInTheDocument()
     // 仍停在步骤②：EULA 勾选只在步骤③出现
     expect(screen.queryByRole('checkbox', { name: /Minecraft EULA/ })).not.toBeInTheDocument()
   })
@@ -668,14 +698,14 @@ describe('DeployDialog 取消部署', () => {
         transferred: 0,
         total: 0,
         instanceId: 'paper-a1b2c3d4',
-        error: '实例目录未能删除（EBUSY: resource busy）',
+        error: '服务器目录未能删除（EBUSY: resource busy）',
       })
     })
 
     expect(screen.getByText('部署已取消。')).toBeInTheDocument()
-    expect(screen.getByText(/收尾未完成：实例目录未能删除（EBUSY/)).toBeInTheDocument()
+    expect(screen.getByText(/收尾未完成：服务器目录未能删除（EBUSY/)).toBeInTheDocument()
     // 反向断言：不得同时出现「已清理」的说法（两种口径同屏即自相矛盾）
-    expect(screen.queryByText(/实例目录已清理/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/服务器目录已清理/)).not.toBeInTheDocument()
   })
   /* 服务端类型 5 卡是 sr-only 单选钮 + 兄弟文本的形态：不给 aria-label 时
      可访问名只能从 label 的文本节点取，而本结构把文本放在兄弟 span 里，

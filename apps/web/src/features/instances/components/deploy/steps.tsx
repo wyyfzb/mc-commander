@@ -1,7 +1,7 @@
 /**
  * DeployDialog 三步表单面板
  * - 步骤① 服务端类型 5 卡单选 + 版本 Select + fabric/forge loader Select
- * - 步骤② 实例名称 Input + 内存 Slider（上限为可用量）
+ * - 步骤② 服务器名称 Input + 内存 Slider（上限为可用量）
  * - 步骤③ 确认摘要 + EULA 同意勾选
  * 纯展示组件：表单状态与派生逻辑留在编排层（deploy-dialog.tsx），经 props 回调上行
  */
@@ -182,7 +182,7 @@ interface DeployStepConfigProps {
   onMemoryChange: (memory: string) => void
 }
 
-/** 步骤② 实例名称 + 内存分配 */
+/** 步骤② 服务器名称 + 内存分配 */
 export function DeployStepConfig({
   form,
   budget,
@@ -192,10 +192,10 @@ export function DeployStepConfig({
   onMemoryChange,
 }: DeployStepConfigProps) {
   const fits = hasRoomForInstance(budget.availableGB)
-  /* 只在有别的实例时渲染，交代余量被谁占走。
+  /* 只在有别的服务器时渲染，交代余量被谁占走。
      说「分配了」不说「占了」：这是 -Xmx 之和，实测 -Xmx4G 空转服务器 RSS 只有几十 MB */
   const allocatedText =
-    budget.otherCount > 0 ? `已有 ${budget.otherCount} 个实例分配了 ${budget.othersGB} GB` : null
+    budget.otherCount > 0 ? `已有 ${budget.otherCount} 个服务器分配了 ${budget.othersGB} GB` : null
   /* 表单里 memory 是 '2G'/'2560M' 这种 JVM 串；滑块要 GB 数值，解析失败时回落到推荐值。
      上限与推荐都由预算派生，两者同源 */
   const memoryGB = parseMemoryGB(form.memory) ?? recommendGB
@@ -204,9 +204,9 @@ export function DeployStepConfig({
   const sliderMax = Math.max(1, Math.floor(budget.availableGB * 2) / 2)
   return (
     <div className="flex flex-col gap-3">
-      {/* 实例名称 */}
+      {/* 服务器名称 */}
       <div className="flex flex-col gap-2">
-        <Label htmlFor="deploy-instance-name">实例名称</Label>
+        <Label htmlFor="deploy-instance-name">服务器名称</Label>
         <Input
           id="deploy-instance-name"
           value={form.name}
@@ -223,7 +223,7 @@ export function DeployStepConfig({
         )}
       </div>
 
-      {/* 分母取本机「还能分配的量」而非整机内存：整机数字对多实例场景是假的可行空间，
+      {/* 分母取本机「还能分配的量」而非整机内存：整机数字对多服务器场景是假的可行空间，
           用户会据此配出一个装不下的量 */}
       <div className="flex flex-col gap-2">
         <Label>内存分配</Label>
@@ -256,7 +256,7 @@ export function DeployStepConfig({
           </p>
         ) : (
           <NoticeBanner variant="warning" icon={AlertTriangle}>
-            {`内存已分完：整机 ${budget.totalGB.toFixed(1)} GB，${budget.otherCount} 个实例已分配 ${budget.othersGB} GB，还要留 ${budget.reserveGB} GB 给面板与系统。再开一台会和已有实例抢内存，轻则卡顿、重则被系统杀掉——建议先卸载不用的实例，或把某个实例的内存调小。`}
+            {`内存已分完：整机 ${budget.totalGB.toFixed(1)} GB，${budget.otherCount} 个服务器已分配 ${budget.othersGB} GB，还要留 ${budget.reserveGB} GB 给面板与系统。再开一台会和已有服务器抢内存，轻则卡顿、重则被系统杀掉——建议先卸载不用的服务器，或把某个服务器的内存调小。`}
           </NoticeBanner>
         )}
       </div>
@@ -290,7 +290,7 @@ export function DeployStepConfirm({
             form.loader !== ''
               ? [['加载器', form.loader] as const]
               : []),
-            ['实例名称', form.name.trim()],
+            ['服务器名称', form.name.trim()],
             ['内存', form.memory],
             ['推荐 Java', recommendedJavaVersion(form.version)],
           ] as const
@@ -324,7 +324,7 @@ export function DeployStepConfirm({
         <p className="pl-6 text-mcs-xs text-mcs-text-muted">
           {eulaAgreed
             ? '同意后写入 eula.txt（eula=true），部署完成后自动启动服务器。'
-            : '未同意：服务器无法启动（Mojang 要求）。仍可先部署，稍后在实例页点「启动」按提示同意即可运行。'}
+            : '未同意：服务器无法启动（Mojang 要求）。仍可先部署，稍后在服务器页点「启动」按提示同意即可运行。'}
         </p>
       </div>
     </div>

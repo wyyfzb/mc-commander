@@ -76,7 +76,7 @@ export function BigStatCards({
   const tps = status?.tps ?? null
   const healthy = tps != null && tps >= TPS_HEALTHY_MIN
 
-  // 本卡是**整机**资源口径：实例状态里的 memoryUsage 是进程 RSS、cpuUsage 是进程 CPU%，
+  // 本卡是**整机**资源口径：服务器状态里的 memoryUsage 是进程 RSS、cpuUsage 是进程 CPU%，
   // 与整机口径不同源，不能互为后备（混用会得出「进程内存 / 整机总量」这类失真比例）。
   // 整机数据未到时如实留空，由渲染层给「暂无数据」——与磁盘行既有做法一致。
   const cpu = systemStats?.cpuUsage ?? null
@@ -337,10 +337,10 @@ export function PlayersCard({ isLoading = false }: { isLoading?: boolean }) {
 
   const body = isLoading ? (
     // 首帧未落定不得抢答：status 未到即按 isRunning=false 渲染
-    // 「实例已停止，暂无玩家数据」，会把「还不知道」说成一条确定结论
+    // 「服务器已停止，暂无玩家数据」，会把「还不知道」说成一条确定结论
     <ListSkeleton rows={3} />
   ) : status?.startupState === 'stopped' ? (
-    <p className="py-1 text-mcs-xs text-mcs-text-muted">实例已停止，暂无玩家数据</p>
+    <p className="py-1 text-mcs-xs text-mcs-text-muted">服务器已停止，暂无玩家数据</p>
   ) : !ready ? (
     <p className="py-1 text-mcs-xs text-mcs-text-muted">尚未确认在线玩家</p>
   ) : names.length === 0 ? (
@@ -412,7 +412,7 @@ export function PlayersCard({ isLoading = false }: { isLoading?: boolean }) {
   )
 }
 
-// ── 顶部卡：实例信息 ────────────────────────────────────────
+// ── 顶部卡：服务器信息 ────────────────────────────────────────
 export function RuntimeInfoCard({ isLoading = false }: { isLoading?: boolean }) {
   const status = useServerStore((s) => (s.status?.id === s.instanceId ? s.status : null))
   const isRunning = status?.isRunning ?? false
@@ -453,7 +453,7 @@ export function RuntimeInfoCard({ isLoading = false }: { isLoading?: boolean }) 
 
   return (
     <StatCard
-      title="实例信息"
+      title="服务器信息"
       className="animate-mcs-fade-up mcs-delay-3"
       eyebrow={
         versionText ? (

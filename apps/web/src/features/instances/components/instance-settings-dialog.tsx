@@ -1,20 +1,16 @@
 /**
- * InstanceSettingsDialog —— 实例设置弹窗
+ * InstanceSettingsDialog —— 服务器设置弹窗
  * - 字段：内存滑块 maxMemory/minMemory（0.5 GB 步进）+ Aikar Flags 开关
  *   （生成 G1GC 优化参数同步进 jvmArgs 多行输入）+ javaPath 可选输入 + jvmArgs 多行
- * - 预填（新旧兼容）：优先解析实例旧 startCommand；无则回退结构化字段
+ * - 预填（新旧兼容）：优先解析服务器旧 startCommand；无则回退结构化字段
  *   （detail.maxMemory / detail.jvmArgs / detail.javaPath，服务端持久化主路径）
  * - 保存调 PUT /instances/:id（白名单 maxMemory/minMemory/jvmArgs/javaPath/autoRestart），成功后 toast +
- *   失效实例详情查询 + 关闭；遗留 startCommand 实例保存时一并传 startCommand:null 清除
+ *   失效服务器详情查询 + 关闭；遗留 startCommand 服务器保存时一并传 startCommand:null 清除
  *   （否则 jvmArgs 空数组时 start() 回退旧命令，新配置被静默覆盖）
- * - 意外停止自动重启（autoRestart）：本实例的配置，不是面板偏好；草稿随「保存配置」一起
+ * - 意外停止自动重启（autoRestart）：本服务器的配置，不是面板偏好；草稿随「保存配置」一起
  *   提交，取消退得回来。服务端 `PUT` 立即改内存态，故它不像内存/JVM 那样要重启才生效
  *   - 说明里必须写出「默认开启」：开关躺着就是开的，用户不知道自己从没设置过它，
  *   也就不会想到这件事是可以关掉的
- * - 实时推送（MSMP）：走自己的 GET/POST /push-channel，但与启动配置同属一次事务——拨动只改
- *   草稿、落库在点保存时；推送失败另行交代且不关弹窗（结局不同，不能混成一句）
- *   读状态三态分明：读失败给重试与可自查位置、在途给占位、只有真读到才渲染开关
- *   （`?? false` 会把「不知道」显示成「已关闭」，那是肯定式假信息）
  * - 弹窗面走基座 bg-popover（全站统一）+ 表单输入实底；token 纪律，禁硬编码
  */
 import type { ReactNode } from 'react'
@@ -27,8 +23,6 @@ import {
   Gauge,
   Info,
   Loader2,
-  Radio,
-  RefreshCw,
   RotateCcw,
   Save,
   Settings,
@@ -36,7 +30,6 @@ import {
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import {
   Dialog,
@@ -48,7 +41,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Slider } from '@/components/ui/slider'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
-import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
+import { NoticeBanner } from '@/components/mcs/notice-banner'
 import { cn } from '@/lib/utils'
 import { instanceLabel } from '@/lib/instance-label'
 import {
@@ -58,9 +51,7 @@ import {
   parseMemoryGB,
 } from '@/lib/instance-memory'
 import { getFriendlyErrorText } from '@/api/errors'
-import { FALLBACK_POLL_INTERVAL_MS } from '@/api/queries'
 import { useRestartPendingStore } from '@/stores/restart-pending'
-import { usePushChannel, useSetPushChannel } from '@/features/world/queries'
 import { useUpdateInstance } from '../queries'
 import type { InstanceStatus, InstanceSummary, InstanceUpdatePayload } from '@/api/types'
 
@@ -170,9 +161,9 @@ export function parseStartCommand(cmd: string | null | undefined): ParsedStartCo
 
 export interface InstanceSettingsDialogProps {
   instance: InstanceSummary
-  /** 实例详情（GET /instances/:id 结果；含 startCommand/jvmArgs/javaPath/内存，缺失时用默认值） */
+  /** 服务器详情（GET /instances/:id 结果；含 startCommand/jvmArgs/javaPath/内存，缺失时用默认值） */
   detail: InstanceStatus | undefined
-  /** 其他实例已分配的 -Xmx（不含本实例） */
+  /** 其他服务器已分配的 -Xmx（不含本服务器） */
   othersMemory?: readonly (string | number | null | undefined)[]
   /** 关闭回调（保存成功后同样触发） */
   onOpenChange: (open: boolean) => void
@@ -195,13 +186,11 @@ function syncAikar(lines: string[], useAikar: boolean, allocMem: number): string
 /**
  * 保存结果文案：按**实际改了哪一类**分说。
  *
- * 启动配置与实时推送需要重启实例。自动重启偏好保存后立即应用，但服务器反复退出时会暂停。
+ * 启动配置需要重启服务器。自动重启偏好保存后立即应用，但服务器反复退出时会暂停。
  * 逐字未变时不宣称「已修改」——那会诱导一次无必要重启（保存按钮不判 dirty，原样保存也会走到这里）。
  */
 function savedToastText(
   configDirty: boolean,
-  pushDirty: boolean,
-  pushNext: boolean,
   autoRestartDirty: boolean,
   autoRestartNext: boolean,
   circuitBreakerTripped: boolean,
@@ -211,19 +200,12 @@ function savedToastText(
       ? '已保存设置，自动重启仍暂停'
       : `自动重启已${autoRestartNext ? '开启' : '关闭'}，立即生效`
     : null
-  /* 两句都不点名主语，只能挂在「自动重启」后面：单独出现时各自补上主语 */
-  const configRestartText = configDirty ? '启动配置重启实例后生效' : null
-  const pushRestartText = pushDirty
-    ? `实时推送已${pushNext ? '开启' : '关闭'}，重启实例后生效`
-    : null
+  const configRestartText = configDirty ? '启动配置重启服务器后生效' : null
 
   if (autoRestartText) {
-    const rests = [configRestartText, pushRestartText].filter((t) => t !== null)
-    return rests.length > 0 ? `${autoRestartText}；${rests.join('；')}` : autoRestartText
+    return configRestartText ? `${autoRestartText}；${configRestartText}` : autoRestartText
   }
-  if (configDirty && pushDirty) return '设置已保存，重启实例后生效'
-  if (pushRestartText) return pushRestartText
-  if (configRestartText) return '启动配置已保存，重启实例后生效'
+  if (configRestartText) return '启动配置已保存，重启服务器后生效'
   return '设置已保存（与之前一致，无需重启）'
 }
 
@@ -267,29 +249,18 @@ export function InstanceSettingsDialog({
   const updateMutation = useUpdateInstance()
   const markPending = useRestartPendingStore((s) => s.markPending)
 
-  // ── 意外停止自动重启：本实例的配置，草稿随「保存配置」落库（与推送开关同一套提交语义，
-  //    拨了就落库会让「取消」退不回来）。detail 缺失时不当成默认 true——读不到 ≠ 已开启 ──
+  // ── 意外停止自动重启：本服务器的配置，草稿随「保存配置」落库（拨了就落库会让「取消」退不回来）。
+  //    detail 缺失时不当成默认 true——读不到 ≠ 已开启 ──
   const [autoRestartDraft, setAutoRestartDraft] = useState<boolean | null>(null)
   const autoRestartKnown = detail !== undefined
   const autoRestart = autoRestartDraft ?? detail?.autoRestart
   /** 脏 = 草稿与服务端现值不等；detail 缺失时无现值可比，恒 false（不提交） */
   const autoRestartDirty = autoRestartDraft !== null && autoRestartDraft !== detail?.autoRestart
 
-  // ── 实时推送（MSMP）：与上面那份启动配置**同一次事务**——拨动只改本地草稿，
-  //    落库发生在点「保存配置」时，故「取消」退得回来（它走自己的 /push-channel 接口，
-  //    但提交时机必须与弹窗其余内容一致，否则弹窗里并存两套提交语义，用户只能靠猜） ──
-  const pushStateQuery = usePushChannel(instance.id)
-  const setPushChannel = useSetPushChannel(instance.id)
-  /** 本地草稿（null = 跟随服务端值；读不到状态时不会产生草稿——那时开关不渲染） */
-  const [pushDraft, setPushDraft] = useState<boolean | null>(null)
-  const pushEnabled = pushDraft ?? pushStateQuery.data?.enabled ?? false
-  /** 推送开关这一项是否偏离服务端现值（读不到现值时无从比较 ⇒ 不算脏，也不会提交） */
-  const pushDirty = pushDraft !== null && pushDraft !== (pushStateQuery.data?.enabled ?? false)
-
-  // ── 初始预填（挂载即打开：父组件条件渲染保证实例切换时重置）──
+  // ── 初始预填（挂载即打开：父组件条件渲染保证服务器切换时重置）──
   const [initial] = useState(() => {
     const parsed = parseStartCommand(detail?.startCommand)
-    // 旧 startCommand 优先（旧实例兼容）；无则回退结构化持久化字段
+    // 旧 startCommand 优先（旧服务器兼容）；无则回退结构化持久化字段
     const memory =
       detail?.startCommand != null && detail.startCommand.trim() !== ''
         ? parsed.memory
@@ -321,19 +292,19 @@ export function InstanceSettingsDialog({
   const [isSaving, setIsSaving] = useState(false)
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
 
-  /** 启动配置四条是否偏离初始值（不含推送与自动重启——三者的生效时机不同，见 savedToastText） */
+  /** 启动配置四条是否偏离初始值（不含自动重启——它立即生效，见 savedToastText） */
   const configDirty =
     allocatedMemory !== initial.memory ||
     useAikarFlags !== initial.useAikar ||
     jvmArgsText !== initial.jvmArgsText ||
     javaPath !== initial.javaPath
 
-  // 脏状态：弹窗里**任何**一项偏离服务端现值（启动配置 + 实时推送 + 自动重启）。
+  // 脏状态：弹窗里**任何**一项偏离服务端现值（启动配置 + 自动重启）。
   // 任何一项若不算进来，「拨了开关直接关闭」既不提示、也没人提醒它还没落库
-  const dirty = configDirty || pushDirty || autoRestartDirty
+  const dirty = configDirty || autoRestartDirty
 
   /* totalMemory 缺失（<=1）按 16 兜底，与部署向导同一默认值。
-     用整机内存当滑块上限会显示出一个给不出来的数：两个 4G 实例并存时仍能拖到 16 */
+     用整机内存当滑块上限会显示出一个给不出来的数：两个 4G 服务器并存时仍能拖到 16 */
   const machineTotalGB = detail && detail.totalMemory > 1 ? detail.totalMemory : 16
   const budget = memoryBudget(machineTotalGB, othersMemory ?? [])
   const totalMax = Math.max(budget.availableGB, initial.memory, 1)
@@ -370,7 +341,7 @@ export function InstanceSettingsDialog({
       minMemory: formatMemoryForJvm(startMem),
       jvmArgs: jvmArgsLines,
     }
-    // 遗留 startCommand 实例：保存结构化配置时显式清除旧命令（startCommand:null）——否则
+    // 遗留 startCommand 服务器：保存结构化配置时显式清除旧命令（startCommand:null）——否则
     // jvmArgs 为空数组时 start() 回退旧 startCommand，新内存配置被静默覆盖
     if (detail?.startCommand != null && detail.startCommand.trim() !== '') {
       payload.startCommand = null
@@ -388,27 +359,11 @@ export function InstanceSettingsDialog({
     setIsSaving(true)
     try {
       const updated = await updateMutation.mutateAsync({ instanceId: instance.id, payload })
-      /* 置位与推送成败无关：配置已落库，这份「待重启」必须留下载体 */
+      /* 只有启动配置要重启才生效；自动重启改的是服务端内存态，不置「待重启」 */
       if (configDirty) markPending(instance.id)
-      if (pushDirty) {
-        try {
-          await setPushChannel.mutateAsync(pushDraft === true)
-          markPending(instance.id)
-        } catch (e) {
-          /* 推送这一项没落：两件事必须分开说，且**不能关弹窗**——关了用户就以为整笔都成了。
-             弹窗留着，他再点一次「保存配置」即可重试（启动配置的 PATCH 与推送 POST 都幂等）。 */
-          toast.error(
-            `启动配置已保存，但实时推送设置失败：${getFriendlyErrorText(e)}（重启实例后生效）`,
-          )
-          setIsSaving(false)
-          return
-        }
-      }
       toast.success(
         savedToastText(
           configDirty,
-          pushDirty,
-          pushDraft === true,
           autoRestartDirty,
           autoRestart === true,
           updated.circuitBreakerTripped,
@@ -444,7 +399,7 @@ export function InstanceSettingsDialog({
           </span>
           <div className="min-w-0">
             <DialogTitle className="text-mcs-xl font-semibold text-mcs-text-default">
-              实例设置
+              服务器设置
             </DialogTitle>
             <DialogDescription className="truncate text-mcs-xs text-mcs-text-muted">
               {instanceLabel(instance)}
@@ -475,16 +430,16 @@ export function InstanceSettingsDialog({
               onValueChange={([v]) => handleMemoryChange(v!)}
             />
             {/* 只在「滑块拖不到底」时解释为什么：此时用户会本能地怀疑上限算错了。
-                没有别的实例占内存时上限 = 整机减保留，报整机与保留等于让他自己相减，
+                没有别的服务器占内存时上限 = 整机减保留，报整机与保留等于让他自己相减，
                 而他要的信息（最多能拖到几）上面那行已经给了 */}
             {budget.otherCount > 0 && (
               <p className="text-mcs-xs text-mcs-text-muted">
-                {`这台最多只能分到 ${budget.availableGB.toFixed(1)} GB：其他 ${budget.otherCount} 个实例已分配 ${budget.othersGB} GB`}
+                {`这台最多只能分到 ${budget.availableGB.toFixed(1)} GB：其他 ${budget.otherCount} 个服务器已分配 ${budget.othersGB} GB`}
               </p>
             )}
             {overCommitted && (
               <NoticeBanner variant="warning" icon={AlertTriangle}>
-                这台机器已经没有余量可分了。再把内存调大会和已有实例抢内存，轻则卡顿、重则被系统杀掉——建议先把不用的实例卸载，或把它的内存调小。
+                这台机器已经没有余量可分了。再把内存调大会和已有服务器抢内存，轻则卡顿、重则被系统杀掉——建议先把不用的服务器卸载，或把它的内存调小。
               </NoticeBanner>
             )}
           </div>
@@ -516,7 +471,7 @@ export function InstanceSettingsDialog({
             description={
               detail?.circuitBreakerTripped
                 ? '服务器反复退出，自动重启已暂停。'
-                : '服务器意外退出后自动重启，新建实例默认开启。手动停止不会触发。'
+                : '服务器意外退出后自动重启，新建服务器默认开启。手动停止不会触发。'
             }
             control={
               /* 读不到详情时给「状态未知」而不是开关：`?? true` 会把「读不到」显示成
@@ -599,7 +554,7 @@ export function InstanceSettingsDialog({
                   className={cn(accentFocus, 'min-h-24 resize-y font-mono')}
                 />
                 <p className="text-mcs-xs text-mcs-text-muted">
-                  仅支持 -X/-D 前缀参数、-jar 与 nogui；-jar 路径需位于实例目录内
+                  仅支持 -X/-D 前缀参数、-jar 与 nogui；-jar 路径需位于服务器目录内
                 </p>
               </div>
 
@@ -641,66 +596,6 @@ export function InstanceSettingsDialog({
           )}
         </div>
 
-        {/* ── 实时推送（MSMP）：一条分隔线只分**主题**（启动配置 / 实时推送设置），不分事务——
-             它与上面那份启动配置同属这一次「保存配置 / 取消」。做成即时落库的独立设置会让
-             同一弹窗里在两套提交语义之间切换：用户拨完开关以为「都保存好了」，或者反过来
-             以为「没点保存所以什么都没发生」，而实际已经落库、取消退不回 ── */}
-        <div className="flex flex-col gap-2 border-t border-mcs-border-muted pt-4">
-          <SettingsRow
-            icon={Radio}
-            iconClassName={pushEnabled ? 'text-mcs-accent-fg' : 'text-mcs-text-muted'}
-            title="实时推送"
-            /* 只讲结果（用户拿到什么刷新时机），不出现 host/port/凭据这类运维视角字段。
-               明写「重启后生效」：MSMP 只在服务端启动时读这份配置，运行中开启也拿不到实时 */
-            description={`开启后面板能实时收到状态变化；关闭则每 ${FALLBACK_POLL_INTERVAL_MS / 1000} 秒刷新一次。重启实例后生效`}
-            control={
-              /* 三态分明：读失败说「不知道」（`?? false` 会把「不知道」显示成「已关闭」，
-                 那是肯定式假信息）；在途给占位而不是留空；只有真读到状态才落成开关。
-                 占位判据取 `isLoading`（真的在取）而非 `isPending`——后者还含「查询被禁用」，
-                 连接未就绪时会留下一个永不消失的骨架；占位尺寸对齐 ui/switch 基座，加载完不跳位 */
-              pushStateQuery.isError ? (
-                <span className="shrink-0 text-mcs-xs text-mcs-text-muted">状态未知</span>
-              ) : pushStateQuery.isLoading ? (
-                /* 加载占位与 ui/switch 同形：同宽高 + 胶囊圆角；cn 已登记圆角词汇表，
-                   调用点的 rounded-full 会覆盖基座 12px 档 */
-                <Skeleton
-                  role="status"
-                  aria-label="正在读取实时推送状态"
-                  className="h-5 w-9 shrink-0 rounded-full"
-                />
-              ) : (
-                pushStateQuery.data && (
-                  <Switch
-                    checked={pushEnabled}
-                    /* 只改本地草稿：落库在「保存配置」，故「取消」退得回来、关闭前也会提示未保存 */
-                    onCheckedChange={setPushDraft}
-                    aria-label="实时推送"
-                  />
-                )
-              )
-            }
-          />
-          {pushStateQuery.isError && (
-            <NoticeBanner variant="warning">
-              {/* 文案成块、动作靠右：整句折行不产生孤字，重试按钮也不被挤进文本流 */}
-              <span className="flex items-center justify-between gap-3">
-                <span className="min-w-0">
-                  读不到实时推送状态：{getFriendlyErrorText(pushStateQuery.error)}
-                  。可在世界页的「服务器属性」里核对这一项的实际值
-                </span>
-                {/* 读失败不是终态：重试复用同一个查询的重取，不另开第二条读路径 */}
-                <NoticeBannerAction
-                  onClick={() => void pushStateQuery.refetch()}
-                  disabled={pushStateQuery.isFetching}
-                >
-                  <RefreshCw className="size-3" aria-hidden />
-                  重试
-                </NoticeBannerAction>
-              </span>
-            </NoticeBanner>
-          )}
-        </div>
-
         {/* ── 底部操作：取消 / 保存配置 ── */}
         <div className="flex gap-3">
           <Button
@@ -722,7 +617,7 @@ export function InstanceSettingsDialog({
             className="flex-1"
             disabled={isSaving || detail === undefined}
             onClick={() => void handleSave()}
-            title={detail === undefined ? '实例详情加载中，暂不可保存' : undefined}
+            title={detail === undefined ? '服务器详情加载中，暂不可保存' : undefined}
           >
             {isSaving ? <Loader2 className="animate-spin" aria-hidden /> : <Save aria-hidden />}
             {isSaving ? '保存中...' : '保存配置'}
@@ -731,8 +626,8 @@ export function InstanceSettingsDialog({
       </DialogContent>
 
       {/* ── 脏状态关闭确认 ──
-          推送开关也在这条判据里，不得为它写豁免说明——需要一句话解释的交互，
-          用户就无法从界面本身推断行为 */}
+          弹窗里每一个可编辑项都参与这条判据，不为任何一项写豁免说明——
+          需要一句话解释的交互，用户就无法从界面本身推断行为 */}
       <ConfirmDialog
         open={closeConfirmOpen}
         onOpenChange={(open) => !open && setCloseConfirmOpen(false)}

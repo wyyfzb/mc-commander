@@ -1,7 +1,7 @@
 /**
  * RecentBackupsCard —— 仪表盘右栏「最近备份」卡片
  * - 最近 3 条备份：状态图标（tone 浅底）+ 名称 + 时间·大小 + 状态徽章
- * - 数据复用备份域 hooks：useBackups（30s 轮询）＋ useBackupEventRefresh（备份/恢复 WS 通知即时失效）
+ * - 数据复用备份域 hooks：useBackups（30s 轮询）＋ 服务端事件驱动失效（WS 终态即时刷新）
  * - 「立即备份」在有在途备份（creating/restoring）时禁用，与备份页互斥状态机同口径
  * - 入口统一指向备份页（/backups，侧栏一级项）
  */
@@ -25,7 +25,7 @@ import {
   formatBackupDate,
   formatBackupSize,
 } from '@/lib/mc-backup'
-import { useBackups, useCreateBackup, useBackupEventRefresh } from '@/features/backup/queries'
+import { useBackups, useCreateBackup } from '@/features/backup/queries'
 
 /**
  * 卡片展示条数上限（服务端列表已按时间倒序）。
@@ -43,7 +43,6 @@ export function RecentBackupsCard({ embedded = false }: { embedded?: boolean }) 
   /** 卡片相位：有旧值可留时不把一次轮询抖动呈现成整块故障（卡内空间小，取紧凑下间距） */
   const backupsPhase = queryPhase(backupsQuery)
   const createMutation = useCreateBackup(instanceId)
-  useBackupEventRefresh(instanceId)
 
   const backups = backupsQuery.data ?? []
   const items = backups.slice(0, MAX_ITEMS)

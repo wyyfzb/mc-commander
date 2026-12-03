@@ -149,7 +149,7 @@ export function GiveItemPanel({
   }
 
   const applyKit = (kit: KitPreset) => {
-    // 礼包是跨实例的偏好快照：不在目录的 id、以及当前版本没有的物品都不能静默入单——
+    // 礼包是跨服务器的偏好快照：不在目录的 id、以及当前版本没有的物品都不能静默入单——
     // 用户点了礼包却少了东西，界面还报「已添加」是最差的一种反馈
     const missing: string[] = []
     const wrongVersion: string[] = []

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateServerProperties } from '../src/routes/server-jar.js';
+import { generateServerProperties } from '../src/services/instance-properties.service.js';
 
 /** 从生成的 properties 文本里取某个键的值 */
 function readKey(text, key) {

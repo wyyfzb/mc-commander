@@ -11,7 +11,7 @@ import { handlers, mockInstanceStatus, mockSystemStats } from '@tests/support/ha
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
 import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
-import { useNotificationStore } from '@/stores/notifications'
+import { useHealthAlertStore } from '@/stores/health-alerts'
 
 /**
  * 仪表盘页横幅：两条查询各自失败都要有出口——
@@ -219,14 +219,14 @@ describe('DashboardPage 超标告警条接线', () => {
 
     // 置位（真实路径由 performanceUpdate 驱动，此处直接落到 store 的状态机产物）
     await act(async () => {
-      useNotificationStore.setState({ activeAlerts: new Set(['lowTps']) })
+      useHealthAlertStore.setState({ activeAlerts: new Set(['lowTps']) })
     })
     expect(screen.getByText(/服务器状态异常/)).toBeInTheDocument()
     expect(screen.getByText(/TPS 过低/)).toBeInTheDocument()
 
     // 恢复 → 常驻载体必须自己撤下
     await act(async () => {
-      useNotificationStore.setState({ activeAlerts: new Set() })
+      useHealthAlertStore.setState({ activeAlerts: new Set() })
     })
     expect(screen.queryByText(/服务器状态异常/)).not.toBeInTheDocument()
   })
@@ -237,7 +237,7 @@ describe('DashboardPage 超标告警条接线', () => {
     expect(await screen.findByText('系统资源获取失败')).toBeInTheDocument()
 
     await act(async () => {
-      useNotificationStore.setState({ activeAlerts: new Set(['lowTps']) })
+      useHealthAlertStore.setState({ activeAlerts: new Set(['lowTps']) })
     })
     // 失败横幅占槽时告警条让位（PageHeader 的 banner 是单槽），且不得两条同屏
     const failure = screen.getByText('系统资源获取失败').closest('[role="status"]')

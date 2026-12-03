@@ -247,14 +247,14 @@ export function AuditPage() {
   /* ── 命令重发（行内动作） ──
      历史里含 `stop`/`ban` 这类不可逆命令，故一律先二次确认（不按命令名白名单放行：
      命令空间是开放的，判「哪些危险」必然漏）。
-     目标实例取**该行自己的 instanceId**，不是全局选中实例——审计页不随实例切换，
-     而命令历史是跨实例的汇总（服务端按 instance_id 落库），取全局实例会发错机器。
+     目标服务器取**该行自己的 instanceId**，不是全局选中服务器——审计页不随服务器切换，
+     而命令历史是跨服务器的汇总（服务端按 instance_id 落库），取全局服务器会发错机器。
      来源标 `replay`：命令史是审计资产，「谁重发了什么」与「谁首次下发」必须可分辨。 */
   const [replayTarget, setReplayTarget] = useState<CommandHistoryItem | null>(null)
   const [replayingId, setReplayingId] = useState<number | null>(null)
   const replaying = replayingId !== null
 
-  // 目标实例名：对话框显示 id 用户认不出是哪个实例（命令史表里也没有实例列）
+  // 目标服务器名：对话框显示 id 用户认不出是哪个服务器（命令史表里也没有服务器列）
   const instancesQuery = useInstances()
   const targetLabel = useMemo(() => {
     const id = replayTarget?.instanceId
@@ -265,7 +265,7 @@ export function AuditPage() {
 
   const confirmReplay = async () => {
     const target = replayTarget
-    // 无实例归属的行不提供重发（按钮已禁用，此为防御兜底）
+    // 无服务器归属的行不提供重发（按钮已禁用，此为防御兜底）
     if (!target?.instanceId) {
       setReplayTarget(null)
       return
@@ -327,8 +327,8 @@ export function AuditPage() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 p-4">
       <PageHeader
-        title="审计"
-        description="操作日志与命令执行记录"
+        title="操作记录"
+        description="操作日志与命令执行记录（涵盖面板与所有服务器）"
         actions={
           <Button
             variant="outline"
@@ -470,14 +470,16 @@ export function AuditPage() {
           if (!open && !replaying) setReplayTarget(null)
         }}
         title="重发这条命令？"
-        description={replayTarget ? `将向实例「${targetLabel}」重发：${replayTarget.command}` : ''}
+        description={
+          replayTarget ? `将向服务器「${targetLabel}」重发：${replayTarget.command}` : ''
+        }
         warning={
           /* 命令史落库前会遮蔽敏感值（services/mc_server.js 的 maskSensitiveCommand），
              含密钥的命令存成 `login ***` ⇒ 重发会原样发出遮蔽后的文本并失败。这是入库
              遮蔽的既有取舍，此处如实告知，不假装重发一定等价于当初那次。 */
           replayTarget && MASKED_COMMAND_RE.test(replayTarget.command)
             ? '这条命令含被遮蔽的敏感值（如 ***），重发会把遮蔽后的文本原样发出，多半会失败'
-            : '历史里可能含 stop / ban 等不可逆命令，重发会向实例再次发送命令'
+            : '历史里可能含 stop / ban 等不可逆命令，重发会向服务器再次发送命令'
         }
         confirmText="重发"
         loading={replaying}

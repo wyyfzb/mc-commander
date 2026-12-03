@@ -150,7 +150,7 @@ const webhooks = [
     name: '运维群通知',
     url: 'https://example.com/webhook/ops',
     secret: null,
-    events: ['instance.started', 'instance.stopped', 'backup.completed'],
+    events: ['instance.start', 'instance.stop', 'instance.crash'],
     instanceId: 'e2e-demo',
     isEnabled: true,
     createdAt: '2026-08-01T10:00:00.000Z',
@@ -161,13 +161,134 @@ const webhooks = [
     name: '玩家事件流水',
     url: 'https://example.com/webhook/players',
     secret: null,
-    events: ['player.joined', 'player.left'],
+    events: ['player.join', 'player.leave'],
     instanceId: null,
     isEnabled: false,
     createdAt: '2026-08-15T10:00:00.000Z',
     updatedAt: '2026-09-02T10:00:00.000Z',
   },
 ]
+/** 与生产 WEBHOOK_EVENT_TYPES 同集：mock 只接受桥接真正会派发的事件名 */
+const MOCK_WEBHOOK_EVENTS = [
+  'player.join',
+  'player.leave',
+  'player.death',
+  'player.respawn',
+  'player.chat',
+  'player.sleep',
+  'player.achievement',
+  'instance.start',
+  'instance.stop',
+  'instance.crash',
+  'instance.ready',
+  'instance.save',
+]
+
+/** 空订阅不再表示「全部」：创建/更新都必须显式给出至少一个可用事件 */
+function invalidWebhookEvents(events) {
+  return (
+    !Array.isArray(events) ||
+    events.length === 0 ||
+    events.some((event) => !MOCK_WEBHOOK_EVENTS.includes(event))
+  )
+}
+
+/**
+ * 收件箱演示事实（虚构；模块级以支持标读后持久，对齐 @mc-commander/schemas notification 契约）
+ * @type {Array<{
+ *   id: number,
+ *   instanceId: string | null,
+ *   category: string,
+ *   type: string,
+ *   severity: string,
+ *   title: string,
+ *   body: string | null,
+ *   groupKey: string,
+ *   remind: boolean,
+ *   anomaly: boolean,
+ *   correlationId: string | null,
+ *   actor: string,
+ *   occurredAt: string,
+ *   createdAt: string,
+ *   readAt: string | null,
+ *   readBatch?: string | null,
+ *   mockGroup?: string,
+ * }>}
+ */
+const notifications = [
+  {
+    id: 4,
+    instanceId: null,
+    category: 'ops',
+    type: 'backupFailed',
+    severity: 'critical',
+    title: '备份失败',
+    body: '磁盘空间不足，已跳过本次备份（虚构演示数据）',
+    groupKey: 'e2e-demo:ops',
+    remind: true,
+    anomaly: true,
+    correlationId: null,
+    actor: 'system',
+    occurredAt: '2026-11-30T12:24:00.000Z',
+    createdAt: '2026-11-30T12:24:00.000Z',
+    readAt: null,
+  },
+  {
+    id: 3,
+    instanceId: 'e2e-demo',
+    category: 'health',
+    type: 'lowTps',
+    severity: 'warning',
+    title: 'TPS 过低: 12.4',
+    body: null,
+    groupKey: 'e2e-demo:health',
+    remind: true,
+    anomaly: true,
+    correlationId: null,
+    actor: 'system',
+    occurredAt: '2026-11-30T12:20:00.000Z',
+    createdAt: '2026-11-30T12:20:00.000Z',
+    readAt: null,
+  },
+  {
+    id: 2,
+    instanceId: 'e2e-demo',
+    category: 'player',
+    type: 'join',
+    severity: 'info',
+    title: 'Steve 加入了游戏',
+    body: null,
+    groupKey: 'e2e-demo:player',
+    remind: false,
+    anomaly: false,
+    correlationId: null,
+    actor: 'system',
+    occurredAt: '2026-11-30T12:18:00.000Z',
+    createdAt: '2026-11-30T12:18:00.000Z',
+    readAt: null,
+  },
+  {
+    id: 1,
+    instanceId: 'e2e-demo',
+    category: 'ops',
+    type: 'backupComplete',
+    severity: 'info',
+    title: '备份完成',
+    body: null,
+    groupKey: 'e2e-demo:ops',
+    remind: false,
+    anomaly: false,
+    correlationId: null,
+    actor: 'system',
+    occurredAt: '2026-11-30T12:00:00.000Z',
+    createdAt: '2026-11-30T12:00:00.000Z',
+    readAt: null,
+  },
+]
+
+/** 面板级偏好（设置页 e2e 写入后回读；进程级共享，用例按需自行覆盖） */
+let panelPreferences = {}
+
 const ok = (data, message = 'Success') =>
   JSON.stringify({ status: 'ok', code: 0, message, data, timestamp: now() })
 /** @param {{ path: string, code: string, message: string }[] | null} details */
@@ -239,7 +360,7 @@ const parseQuery = (url) => {
 const instance = {
   startupState: 'ready',
   id: 'e2e-demo',
-  name: 'E2E 演示实例',
+  name: 'E2E 演示服务器',
   isRunning: true,
   // 与契约同形（instanceCapabilitiesSchema）：前端按 capabilities.rcon 判断命令面可用性，
   // 缺了它 e2e 里所有用到它的页面都抛异常被错误边界接住
@@ -292,7 +413,7 @@ const instance = {
 }
 
 /**
- * 实例运行态的**逐请求**视图（`x-mock-instance-running: true|false`）。
+ * 服务器运行态的**逐请求**视图（`x-mock-instance-running: true|false`）。
  * mock 是多 spec 并行共享的进程：把「已停止」这类场景态写进全局，会把别的 spec
  * 正在断言的运行态改脏（dashboard 的命令输入框可用性就依赖它，实测与升级类
  * spec 并行时被拖到超时）。故场景态按请求头覆写，全局状态恒为默认。
@@ -323,7 +444,7 @@ const overview = {
   instances: [
     {
       id: 'e2e-demo',
-      name: 'E2E 演示实例',
+      name: 'E2E 演示服务器',
       isRunning: true,
       startupState: 'ready',
       playerCount: 3,
@@ -831,6 +952,124 @@ const server = createServer((req, res) => {
       )
     if (path === '/api/v1/overview') return res.end(ok(overview))
     if (path === '/api/v1/system-stats') return res.end(ok(systemStats))
+    // ── 面板级偏好（设置页显式保存用）：整份读、按键整份替换 ──
+    if (path === '/api/v1/preferences' && req.method === 'GET') {
+      return res.end(ok(panelPreferences))
+    }
+    if (path === '/api/v1/preferences' && req.method === 'PUT') {
+      let payload = {}
+      try {
+        payload = JSON.parse(body || '{}')
+      } catch {
+        res.statusCode = 400
+        return res.end(err(40000, 'Invalid JSON'))
+      }
+      panelPreferences = { ...panelPreferences, ...payload }
+      return res.end(ok(panelPreferences))
+    }
+    // ── 收件箱（admin）：一行一条事实，id 游标分页，标读只改 read_at ──
+    if (path === '/api/v1/notifications' && req.method === 'GET') {
+      const u = new URL(url, 'http://localhost')
+      const limit = Math.min(Number.parseInt(u.searchParams.get('limit') ?? '50', 10) || 50, 200)
+      const beforeId = Number.parseInt(u.searchParams.get('beforeId') ?? '', 10)
+      const instanceId = u.searchParams.get('instanceId')
+      const view = u.searchParams.get('view')
+      // 构造端点写入的事实带分组标记：只对该分组的读者可见，避免并行 spec 互相串数据
+      const group = wsGroupOf(req)
+      const visible = notifications.filter((n) => !group || !n.mockGroup || n.mockGroup === group)
+      const rows = visible
+        .filter((n) => !Number.isFinite(beforeId) || n.id < beforeId)
+        .filter((n) => !instanceId || n.instanceId === instanceId)
+        .filter((n) => view !== 'anomaly' || n.anomaly)
+        .sort((a, b) => b.id - a.id)
+      // 计数与列表同一筛选口径：unreadCount 只计提醒（铃铛），unreadRecords 计全部未读
+      const inView = visible
+        .filter((n) => !instanceId || n.instanceId === instanceId)
+        .filter((n) => view !== 'anomaly' || n.anomaly)
+      return res.end(
+        ok({
+          items: rows
+            .slice(0, limit)
+            .map(({ mockGroup: _mockGroup, readBatch: _readBatch, ...fact }) => fact),
+          unreadCount: inView.filter((n) => n.remind && !n.readAt).length,
+          unreadRecords: inView.filter((n) => !n.readAt).length,
+          hasMore: rows.length > limit,
+        }),
+      )
+    }
+    if (path === '/api/v1/notifications/read' && req.method === 'POST') {
+      let payload = {}
+      try {
+        payload = JSON.parse(body || '{}')
+      } catch {
+        res.statusCode = 400
+        return res.end(err(40000, 'Invalid JSON'))
+      }
+      const ids = Array.isArray(payload.ids) ? payload.ids : []
+      let updated = 0
+      for (const n of notifications) {
+        if (ids.includes(n.id) && !n.readAt) {
+          n.readAt = now()
+          updated += 1
+        }
+      }
+      if (updated > 0) {
+        broadcastWs('notificationsChanged', { reason: 'read' }, undefined, wsGroupOf(req))
+      }
+      return res.end(ok({ updated }))
+    }
+    if (path === '/api/v1/notifications/read-all' && req.method === 'POST') {
+      let payload = {}
+      try {
+        payload = JSON.parse(body || '{}')
+      } catch {
+        res.statusCode = 400
+        return res.end(err(40000, 'Invalid JSON'))
+      }
+      const beforeId = Number(payload.beforeId)
+      // 批次令牌与真库同语义：撤销按令牌精确回滚，不靠时间戳比较
+      const batch = crypto.randomUUID()
+      const at = now()
+      let updated = 0
+      for (const n of notifications) {
+        if (
+          (!Number.isFinite(beforeId) || n.id <= beforeId) &&
+          (!payload.instanceId || n.instanceId === payload.instanceId) &&
+          (payload.view !== 'anomaly' || n.anomaly) &&
+          !n.readAt
+        ) {
+          n.readAt = at
+          n.readBatch = batch
+          updated += 1
+        }
+      }
+      if (updated > 0) {
+        broadcastWs('notificationsChanged', { reason: 'read' }, undefined, wsGroupOf(req))
+      }
+      return res.end(ok({ updated, batch }))
+    }
+    if (path === '/api/v1/notifications/read-all/undo' && req.method === 'POST') {
+      let payload = {}
+      try {
+        payload = JSON.parse(body || '{}')
+      } catch {
+        res.statusCode = 400
+        return res.end(err(40000, 'Invalid JSON'))
+      }
+      const batch = String(payload.batch ?? '')
+      let updated = 0
+      for (const n of notifications) {
+        if (batch && n.readBatch === batch && n.readAt) {
+          n.readAt = null
+          n.readBatch = null
+          updated += 1
+        }
+      }
+      if (updated > 0) {
+        broadcastWs('notificationsChanged', { reason: 'read' }, undefined, wsGroupOf(req))
+      }
+      return res.end(ok({ updated }))
+    }
     // ── 安全主线：auth 端点（登录 e2e 用；mock 固定凭据，严禁真实密码） ──
     if (path === '/api/v1/auth/status') {
       // 默认已设密（登录模式）；首访（设密向导模式）有两条构造路径：
@@ -1022,36 +1261,54 @@ const server = createServer((req, res) => {
       )
     }
     if (path === '/api/v1/webhooks/event-types') {
-      return res.end(
-        ok([
-          'instance.started',
-          'instance.stopped',
-          'backup.completed',
-          'player.joined',
-          'player.left',
-        ]),
-      )
+      return res.end(ok(MOCK_WEBHOOK_EVENTS))
     }
     if (path === '/api/v1/webhooks' && req.method === 'POST') {
-      let created
+      let payload
       try {
-        const payload = JSON.parse(body || '{}')
-        created = {
-          id: webhooks.length + 1,
-          name: payload.name ?? '新建 Webhook',
-          url: payload.url ?? 'https://example.com/webhook/new',
-          secret: payload.secret ?? null,
-          events: payload.events ?? [],
-          instanceId: payload.instanceId ?? null,
-          isEnabled: payload.isEnabled ?? true,
-          createdAt: now(),
-          updatedAt: now(),
-        }
+        payload = JSON.parse(body || '{}')
       } catch {
-        created = webhooks[0]
+        res.statusCode = 400
+        return res.end(err(40000, 'Invalid JSON'))
+      }
+      if (invalidWebhookEvents(payload.events)) {
+        res.statusCode = 400
+        return res.end(err(40000, 'events 至少包含一个可用事件'))
+      }
+      const created = {
+        id: Math.max(0, ...webhooks.map((w) => w.id)) + 1,
+        name: payload.name ?? '新建 Webhook',
+        url: payload.url ?? 'https://example.com/webhook/new',
+        secret: payload.secret ?? null,
+        events: payload.events,
+        instanceId: payload.instanceId ?? null,
+        isEnabled: payload.isEnabled ?? true,
+        createdAt: now(),
+        updatedAt: now(),
       }
       webhooks.push(created)
       return res.end(ok(created))
+    }
+    if (/^\/api\/v1\/webhooks\/\d+$/.test(path) && req.method === 'PUT') {
+      const id = Number(path.split('/').pop())
+      const target = webhooks.find((w) => w.id === id)
+      if (!target) {
+        res.statusCode = 404
+        return res.end(err(40400, 'Webhook 不存在'))
+      }
+      let payload
+      try {
+        payload = JSON.parse(body || '{}')
+      } catch {
+        res.statusCode = 400
+        return res.end(err(40000, 'Invalid JSON'))
+      }
+      if (payload.events !== undefined && invalidWebhookEvents(payload.events)) {
+        res.statusCode = 400
+        return res.end(err(40000, 'events 至少包含一个可用事件'))
+      }
+      Object.assign(target, payload, { updatedAt: now() })
+      return res.end(ok(target))
     }
     if (/^\/api\/v1\/webhooks\/\d+\/test$/.test(path) && req.method === 'POST') {
       return res.end(ok({ success: true, statusCode: 200, durationMs: 120, error: null }))
@@ -1065,11 +1322,11 @@ const server = createServer((req, res) => {
         {
           id: 1,
           webhookId: 1,
-          eventType: 'instance.started',
+          eventType: 'instance.start',
           instanceId: 'e2e-demo',
           payload: {
-            event: 'instance.started',
-            instance: 'E2E 演示实例',
+            event: 'instance.start',
+            instance: 'E2E 演示服务器',
             timestamp: Date.now() - 3600_000,
           },
           status: 'success',
@@ -1082,9 +1339,9 @@ const server = createServer((req, res) => {
         {
           id: 2,
           webhookId: 1,
-          eventType: 'backup.completed',
+          eventType: 'instance.save',
           instanceId: 'e2e-demo',
-          payload: { event: 'backup.completed', file: 'world-backup-test.zip', size: 1024 },
+          payload: { event: 'instance.save', file: 'world-backup-test.zip', size: 1024 },
           status: 'failed',
           responseStatus: 502,
           durationMs: 3000,
@@ -1160,15 +1417,15 @@ const server = createServer((req, res) => {
     }
     if (path === '/api/v1/instances') return res.end(ok([instanceView(req)]))
     if (path === '/api/v1/instances/e2e-demo') {
-      // PUT：实例配置更新（实例设置弹窗的 autoRestart 用；合并白名单字段）
+      // PUT：服务器配置更新（服务器设置弹窗的 autoRestart 用；合并白名单字段）
       if (req.method === 'PUT') {
         try {
           Object.assign(instance, JSON.parse(body || '{}'))
         } catch {}
         return res.end(ok(instance, 'Instance updated successfully'))
       }
-      // DELETE：卸载（数据安全契约，与 routes/status.js 同语义）——实例名确认由
-      // 服务端强制（前端输入框只是 UX）；实例无备份快照时还需 acknowledgeIrreversible。
+      // DELETE：卸载（数据安全契约，与 routes/status.js 同语义）——服务器名确认由
+      // 服务端强制（前端输入框只是 UX）；服务器无备份快照时还需 acknowledgeIrreversible。
       // 快照目录名用备份记录的 name 占位（mock 不建真实目录）
       if (req.method === 'DELETE') {
         let uninstallBody = {}
@@ -1177,10 +1434,12 @@ const server = createServer((req, res) => {
         } catch {}
         const confirmName =
           typeof uninstallBody.confirmName === 'string' ? uninstallBody.confirmName.trim() : null
-        // 与服务端同口径：两侧 trim 后比对（兼容库里带首尾空白的旧实例名）
+        // 与服务端同口径：两侧 trim 后比对（兼容库里带首尾空白的旧服务器名）
         if (confirmName !== instance.name.trim()) {
           res.statusCode = 400
-          return res.end(err(40016, '需在请求体提供 confirmName 且与实例名完全一致才能卸载实例'))
+          return res.end(
+            err(40016, '需在请求体提供 confirmName 且与服务器名完全一致才能卸载服务器'),
+          )
         }
         const snapshots = mockBackups.filter((b) => b.instanceId === instance.id).map((b) => b.name)
         if (snapshots.length === 0 && uninstallBody.acknowledgeIrreversible !== true) {
@@ -1188,7 +1447,7 @@ const server = createServer((req, res) => {
           return res.end(
             err(
               40914,
-              '该实例没有任何备份，删除后世界数据与配置不可恢复；确认后请携带 acknowledgeIrreversible=true 重试',
+              '该服务器没有任何备份，删除后世界数据与配置不可恢复；确认后请携带 acknowledgeIrreversible=true 重试',
             ),
           )
         }
@@ -1229,7 +1488,7 @@ const server = createServer((req, res) => {
     if (path === '/api/v1/instances/e2e-demo/stop') return res.end(ok({ stopped: true }))
     if (path === '/api/v1/instances/e2e-demo/restart') return res.end(ok(null))
     if (path === '/api/v1/instances/e2e-demo/save') return res.end(ok(null))
-    // EULA 首启闭环：部署产物实例的同意写入 + 自动启动端点
+    // EULA 首启闭环：部署产物服务器的同意写入 + 自动启动端点
     if (path === '/api/v1/instances/paper-a1b2c3d4/eula') return res.end(ok({ accepted: true }))
     if (path === '/api/v1/instances/paper-a1b2c3d4/start') return res.end(ok({ started: true }))
 
@@ -1340,7 +1599,7 @@ const server = createServer((req, res) => {
       return res.end(ok({ kind: 'create', backupId: 23 }, '取消请求已发送'))
     }
     if (path.match(/^\/api\/v1\/backups\/\d+\/restore$/)) {
-      // 与真实服务端同语义：恢复必须带实例名确认（mock 的实例名为「E2E 演示实例」）
+      // 与真实服务端同语义：恢复必须带服务器名确认（mock 的服务器名为「E2E 演示服务器」）
       let confirmName = ''
       try {
         confirmName = String(JSON.parse(body || '{}').confirmName ?? '')
@@ -1350,7 +1609,7 @@ const server = createServer((req, res) => {
       if (confirmName.trim() !== instance.name.trim()) {
         res.statusCode = 400
         return res.end(
-          err(40017, '需在请求体提供 confirmName 且与该备份所属实例名完全一致才能恢复'),
+          err(40017, '需在请求体提供 confirmName 且与该备份所属服务器名完全一致才能恢复'),
         )
       }
       return res.end(ok(null, 'Restore started'))
@@ -1377,7 +1636,7 @@ const server = createServer((req, res) => {
         ok(
           {
             id: 'paper-a1b2c3d4',
-            name: '新部署实例',
+            name: '新部署服务器',
             type: 'paper',
             mcVersion: '1.21.4',
             javaVersion: '21',
@@ -1401,7 +1660,7 @@ const server = createServer((req, res) => {
           ok({
             deploying: true,
             instanceId: 'paper-a1b2c3d4',
-            instanceName: '新部署实例',
+            instanceName: '新部署服务器',
             type: 'paper',
             mcVersion: '1.21.4',
             stage: 'download',
@@ -1427,11 +1686,17 @@ const server = createServer((req, res) => {
         // 会看到「复位没生效」，而不是悄悄把并行 spec 的场景态全清掉
         if (Object.prototype.hasOwnProperty.call(parsed, 'only')) only = String(parsed.only)
       } catch {}
-      const knownOnly = only === null || ['upgrade', 'readonly', 'archive'].includes(only)
+      const knownOnly =
+        only === null ||
+        ['upgrade', 'readonly', 'archive', 'notifications', 'preferences'].includes(only)
       if (!knownOnly) return res.end(ok({ only, reset: 'none' }))
       if (only === null || only === 'upgrade') upgradeInFlight = null
       if (only === null || only === 'readonly') mockReadonlyConfigured = false
       if (only === null || only === 'archive') mockArchivedAttached = false
+      if (only === null || only === 'notifications') {
+        for (const n of notifications) n.readAt = null
+      }
+      if (only === null || only === 'preferences') panelPreferences = {}
       return res.end(ok({ only, reset: only ?? 'all' }))
     }
     // 强制断开全部 WS 连接（mock 专用控制端点：e2e 复现「实时通道断开」边沿，HTTP 不动）
@@ -1460,12 +1725,48 @@ const server = createServer((req, res) => {
       } catch {
         payload = {}
       }
-      broadcastWs(
-        'worldUpgrade',
-        { state: payload.state ?? 'progress', progress: payload.progress ?? null },
-        String(payload.instanceId ?? 'e2e-demo'),
-        wsGroupOf(req),
-      )
+      const state = payload.state ?? 'progress'
+      const instanceId = String(payload.instanceId ?? 'e2e-demo')
+      const group = wsGroupOf(req)
+      broadcastWs('worldUpgrade', { state, progress: payload.progress ?? null }, instanceId, group)
+      // 跃迁同步落一条收件箱事实（真实服务端由 catalog 产出），再发全局失效信号
+      const upgradeFact = {
+        started: {
+          type: 'worldUpgradeStart',
+          severity: 'warning',
+          title: '服务器正在升级世界存档格式，期间可能无法连接',
+        },
+        finished: {
+          type: 'worldUpgradeComplete',
+          severity: 'info',
+          title: '世界存档格式升级完成',
+        },
+        failed: {
+          type: 'worldUpgradeFailed',
+          severity: 'critical',
+          title: '世界存档格式升级失败',
+        },
+      }[state]
+      if (upgradeFact) {
+        const ts = now()
+        notifications.push({
+          id: Math.max(0, ...notifications.map((n) => n.id)) + 1,
+          instanceId,
+          category: 'ops',
+          body: null,
+          groupKey: `${instanceId}:ops`,
+          remind: true,
+          anomaly: true,
+          correlationId: null,
+          actor: 'system',
+          occurredAt: ts,
+          createdAt: ts,
+          readAt: null,
+          mockGroup: group,
+          ...upgradeFact,
+        })
+        broadcastWs('notificationsChanged', { reason: 'new' }, undefined, group)
+      }
       return res.end(ok({ emitted: true }))
     }
     if (path === '/api/v1/instances/deploy/cancel' && req.method === 'POST') {
@@ -1485,14 +1786,14 @@ const server = createServer((req, res) => {
           transferred: 0,
           total: 0,
           instanceId,
-          instanceName: '新部署实例',
+          instanceName: '新部署服务器',
         },
         undefined,
         group,
       )
       broadcastWs(
         'deployCancelled',
-        { stage: 'cancelled', instanceId, instanceName: '新部署实例' },
+        { stage: 'cancelled', instanceId, instanceName: '新部署服务器' },
         undefined,
         group,
       )
@@ -1561,7 +1862,7 @@ const server = createServer((req, res) => {
         res.statusCode = 409
         return res.end(err(40908, 'No upgrade in progress for this instance'))
       }
-      const detail = '已取消，实例保持 1.21.4'
+      const detail = '已取消，服务器保持 1.21.4'
       upgradeInFlight = null
       const group = wsGroupOf(req)
       broadcastWs(
@@ -1574,7 +1875,7 @@ const server = createServer((req, res) => {
         'upgradeCancelled',
         {
           instanceId: 'e2e-demo',
-          instanceName: 'E2E 演示实例',
+          instanceName: 'E2E 演示服务器',
           stage: 'cancelled',
           detail,
           timestamp: Date.now(),
@@ -1592,11 +1893,11 @@ const server = createServer((req, res) => {
     // 不是服务端的采集时序（时序由服务端单测用假定时器覆盖）。
     const perfMatch = /^\/api\/v1\/instances\/([^/]+)\/perf\/snapshot$/.exec(path)
     if (perfMatch && req.method === 'POST') {
-      // 实例不存在必须与真服务端同答（404）：mock 对任意 id 都回一份合法快照时，
-      // 前端「把请求打到错的实例上」这类缺陷在 e2e 里永远绿
+      // 服务器不存在必须与真服务端同答（404）：mock 对任意 id 都回一份合法快照时，
+      // 前端「把请求打到错的服务器上」这类缺陷在 e2e 里永远绿
       if (perfMatch[1] !== instance.id) {
         res.statusCode = 404
-        return res.end(err(40401, '实例不存在'))
+        return res.end(err(40401, '服务器不存在'))
       }
       // 复用顶层已聚合好的 body：再注册一次 req.on('data')/'end' 会永远等不到第二次 end，
       // 请求挂住直到超时（真实症状是「请求的资源不存在」，因为挂起的请求被 404 兜底接走）
@@ -1638,6 +1939,104 @@ const server = createServer((req, res) => {
 
     // ── 世界/属性域 ──
     if (path === '/api/v1/instances/e2e-demo/world') return res.end(ok(worldInfo))
+    // 上一代存档回退：GET 报可用性，POST 走确认 + 返回安全副本名
+    if (/^\/api\/v1\/instances\/[^/]+\/world-rollback$/.test(path)) {
+      if (req.method === 'GET') {
+        return res.end(
+          ok({
+            levelDat: {
+              exists: true,
+              sizeBytes: 4096,
+              modifiedAt: '2026-12-02T08:00:00.000Z',
+            },
+            levelDatOld: {
+              exists: true,
+              sizeBytes: 4000,
+              modifiedAt: '2026-12-02T07:00:00.000Z',
+            },
+            levelDatNew: { exists: false, sizeBytes: null, modifiedAt: null },
+            restorable: true,
+            reason: null,
+          }),
+        )
+      }
+      if (req.method === 'POST') {
+        let confirm = false
+        try {
+          confirm = JSON.parse(body || '{}').confirm === true
+        } catch {
+          // 非法请求体按未确认处理
+        }
+        if (confirm) {
+          return res.end(
+            ok({
+              restored: true,
+              worldName: 'world',
+              safetyFile: 'level.dat.before-rollback-2026-12-02T08-00-00-000Z',
+              restoredAt: '2026-12-02T08:00:00.000Z',
+            }),
+          )
+        }
+      }
+      res.statusCode = 400
+      return res.end(
+        JSON.stringify({ status: 'error', code: 40000, message: '需确认 confirm=true' }),
+      )
+    }
+    // 线程转储：给一段固定的线程栈样本（不真的给 JVM 发信号）
+    if (/^\/api\/v1\/instances\/[^/]+\/thread-dump$/.test(path)) {
+      return res.end(
+        ok({
+          state: 'collected',
+          pid: 4242,
+          lines: [
+            'Full thread dump OpenJDK 64-Bit Server VM (25.0.1+8-LTS mixed mode, sharing):',
+            '',
+            '"Server thread" #1 RUNNABLE',
+            '  at net.minecraft.server.MinecraftServer.tickServer(MinecraftServer.java:1234)',
+            'JNI global refs: 42, weak refs: 0',
+          ],
+          checkedAt: '2026-12-02T09:00:00.000Z',
+        }),
+      )
+    }
+    // Server List Ping：帮助页「免配置状态探测」按一次给固定样本（不真的连端口）
+    if (/^\/api\/v1\/instances\/[^/]+\/log-search$/.test(path)) {
+      const q = new URL(url, 'http://x').searchParams.get('q') ?? ''
+      return res.end(
+        ok({
+          query: q,
+          scannedFiles: 3,
+          matches: [
+            {
+              file: '2026-12-01-1.log.gz',
+              line: 42,
+              text: `[Server thread/ERROR]: ${q} 示例错误`,
+            },
+          ],
+          truncated: false,
+        }),
+      )
+    }
+    if (/^\/api\/v1\/instances\/[^/]+\/server-ping$/.test(path)) {
+      return res.end(
+        ok({
+          state: 'ok',
+          latencyMs: 12,
+          version: { name: 'Paper 1.21.4', protocol: 769 },
+          players: {
+            online: 3,
+            max: 20,
+            sample: [
+              { id: '11111111-1111-1111-1111-111111111111', name: 'Steve' },
+              { id: '22222222-2222-2222-2222-222222222222', name: 'Alex' },
+            ],
+          },
+          motd: 'E2E 演示服务器',
+          checkedAt: '2026-12-02T09:00:00.000Z',
+        }),
+      )
+    }
     // 单份产物（崩溃历史第一条的完整解析）：帮助页「完整诊断」与仪表盘崩溃指引条都读它。
     // 指定了别的文件名 ⇒ null，模拟「旧产物已被轮转清理」
     if (/^\/api\/v1\/instances\/[^/]+\/crash-report$/.test(path)) {
@@ -1661,7 +2060,8 @@ const server = createServer((req, res) => {
         {
           time: '2026-10-05T07:20:11.000Z',
           level: 'ERROR',
-          message: '升级实例失败：jar 校验不通过\n  at verifyJar (services/upgrade.service.js:120)',
+          message:
+            '升级服务器失败：jar 校验不通过\n  at verifyJar (services/upgrade.service.js:120)',
         },
         // 两条都用 ERROR：写入侧只在 level==='error' 时落盘，这个文件里不会出现 WARN 行
         {
@@ -1681,24 +2081,6 @@ const server = createServer((req, res) => {
       )
     }
 
-    // 推送通道（MSMP）：mock 里通道是关的，与 status.capabilities 的 msmp/msmpPush=false 同一套说法
-    if (path === '/api/v1/instances/e2e-demo/push-channel') {
-      if (req.method === 'POST') {
-        return res.end(ok({ enabled: true, restartRequired: true, secretGenerated: true }))
-      }
-      // 未开启且**还没被面板接管**的状态（键缺失 ⇒ TLS 按 MC 默认 true 读）。
-      // 注意不要写成 tlsEnabled:false + secretConfigured:false：那个组合现实中不可达——
-      // 面板只在开启时写 tls=false，而那次也必然同时生成 secret
-      return res.end(
-        ok({
-          enabled: false,
-          tlsEnabled: true,
-          host: 'localhost',
-          port: 0,
-          secretConfigured: false,
-        }),
-      )
-    }
     if (path === '/api/v1/instances/e2e-demo/properties') {
       if (req.method === 'PUT') {
         return res.end(ok({ restartRequired: [] }, 'Properties updated'))
@@ -1706,10 +2088,22 @@ const server = createServer((req, res) => {
       return res.end(ok(properties))
     }
 
+    // 游戏规则写入（PUT /instances/:id/gamerules/:name）：与真实服务端同语义，
+    // 写回夹具的当前值，保存后的重取才会看到刚提交的值
+    const gameruleSetMatch = path.match(/^\/api\/v1\/instances\/([^/]+)\/gamerules\/([^/]+)$/)
+    if (gameruleSetMatch && req.method === 'PUT') {
+      const name = decodeURIComponent(gameruleSetMatch[2])
+      const value = String(JSON.parse(body || '{}').value ?? '')
+      const entry = gamerulesLegacy.find((r) => r.name === name && r.status === 'current')
+      if (!entry) return res.end(ok({ name, value, channel: 'msmp' }))
+      entry.value = value
+      return res.end(ok({ name, value, channel: 'msmp' }))
+    }
+
     // 游戏规则快照（名单与当前值都由服务器自述，前端不解析命令回包）。
     // 默认回 RCON 逐条读值那一档，三态样本见 gamerulesLegacy。
     // 两条场景态都按请求头逐请求覆写、不落进程级开关——mock 被并行 spec 共享，
-    // 实例级开关会把别的 spec 正在断言的规则列表改脏（与 x-mock-instance-running 同一范式）
+    // 服务器级开关会把别的 spec 正在断言的规则列表改脏（与 x-mock-instance-running 同一范式）
     const gamerulesMatch = path.match(/^\/api\/v1\/instances\/([^/]+)\/gamerules$/)
     if (gamerulesMatch && req.method === 'GET') {
       const sourceScenario = req.headers['x-mock-gamerules-source']

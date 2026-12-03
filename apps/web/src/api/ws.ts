@@ -11,7 +11,7 @@
  *  - 消息：{type:'subscribe'|'unsubscribe'|'ping', instanceId?, lastEventId?}
  *  - 订阅即回 status 快照；通知事件带自增 id（断线补齐游标，上限 500 条）
  *  - 服务端 30s ping 心跳；客户端消息限速 60 条/分钟
- *  - 重连节流：同一实例 5s 内重放一次
+ *  - 重连节流：同一服务器 5s 内重放一次
  * WebSocket 实现可注入（测试友好，vitest 用 FakeWebSocket）
  */
 import type { WsMessage } from './types'
@@ -82,7 +82,7 @@ export class McSocket {
   private readonly WebSocketImpl: WebSocketCtor
   private handlers = new Set<MessageHandler>()
   private subscribed = new Set<string>()
-  /** 本连接已成功发送 subscribe 的实例（onopen 后重置：新连接需全部重发） */
+  /** 本连接已成功发送 subscribe 的服务器（onopen 后重置：新连接需全部重发） */
   private subscribedSent = new Set<string>()
   private reconnectAttempts = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -101,9 +101,18 @@ export class McSocket {
     this.onStateChange = options.onStateChange
   }
 
-  /** 比对连接凭据是否一致（单例复用方检测凭据变更：改密/踢单设备/换账号/登出） */
-  credentialsMatch(options: { apiKey: string; sessionToken?: string | null }): boolean {
-    return this.apiKey === options.apiKey && this.sessionToken === (options.sessionToken ?? null)
+  /** 比对连接身份（单例复用方检测变更：改密/踢单设备/换账号/换面板地址） */
+  credentialsMatch(options: {
+    apiKey: string
+    sessionToken?: string | null
+    baseUrl?: string
+  }): boolean {
+    const url = options.baseUrl === undefined ? this.url : deriveWsUrl(options.baseUrl)
+    return (
+      this.apiKey === options.apiKey &&
+      this.sessionToken === (options.sessionToken ?? null) &&
+      this.url === url
+    )
   }
 
   /** 建立连接并完成首帧鉴权（open 后发 auth 消息，auth-ok 到达才算连上）。
@@ -223,7 +232,7 @@ export class McSocket {
     if (this.authenticated || this.ws !== ws) return
     this.authenticated = true
     this.clearAuthTimeout()
-    // 新连接：清发送标记后重发全部订阅（携带各实例断线补齐游标）
+    // 新连接：清发送标记后重发全部订阅（携带各服务器断线补齐游标）
     this.subscribedSent.clear()
     for (const instanceId of this.subscribed) {
       this.sendSubscribe(instanceId)
@@ -237,7 +246,7 @@ export class McSocket {
     return code === 1008 && (/auth/i.test(reason) || reason === 'Session invalidated')
   }
 
-  /** 订阅实例（幂等；同一连接内不重复发送订阅消息，断线重连自动恢复） */
+  /** 订阅服务器（幂等；同一连接内不重复发送订阅消息，断线重连自动恢复） */
   subscribe(instanceId: string): void {
     this.subscribed.add(instanceId)
     if (this.isOpen && this.subscribedSent.has(instanceId)) return
@@ -277,7 +286,7 @@ export class McSocket {
     return this.authenticated && this.ws?.readyState === WS_OPEN
   }
 
-  /** 读取某实例的断线补齐游标（通知事件自增 id） */
+  /** 读取某服务器的断线补齐游标（通知事件自增 id） */
   getLastEventId(instanceId: string): number {
     try {
       const raw = localStorage.getItem(`${LAST_EVENT_KEY_PREFIX}-${instanceId}`)

@@ -8,8 +8,9 @@ import {
   DataSettingsPage,
   AccountSettingsPage,
   DeviceSettingsPage,
-  IntegrationSettingsPage,
+  NotificationSettingsLayout,
   NotificationsSettingsPage,
+  ExternalPushSettingsPage,
   SettingsPage,
 } from '@/features/settings/settings-page'
 
@@ -105,8 +106,14 @@ export const router = createBrowserRouter([
           { index: true, loader: () => redirect('/settings/device') },
           { path: 'device', Component: DeviceSettingsPage },
           { path: 'account', Component: AccountSettingsPage },
-          { path: 'notifications', Component: NotificationsSettingsPage },
-          { path: 'integration', Component: IntegrationSettingsPage },
+          {
+            path: 'notifications',
+            Component: NotificationSettingsLayout,
+            children: [
+              { index: true, Component: NotificationsSettingsPage },
+              { path: 'external', Component: ExternalPushSettingsPage },
+            ],
+          },
           { path: 'data', Component: DataSettingsPage },
           { path: 'about', Component: AboutSettingsPage },
         ],

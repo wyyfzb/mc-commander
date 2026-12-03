@@ -1,73 +1,67 @@
 /**
- * notification-preferences store 单测：
- * 默认全开 / 单类型开关 / 类级批量开关 / 写入面板偏好（跨设备一致）
+ * notification-preferences store 单测：默认后果档 / 服务端快照替换 / 不落本机存储
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useNotificationPreferenceStore } from '@/stores/notification-preferences'
-import { usePanelPreferencesStore } from '@/stores/panel-preferences'
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  readNotificationPreferences,
+  useNotificationPreferenceStore,
+} from '@/stores/notification-preferences'
 
 beforeEach(() => {
-  useNotificationPreferenceStore.setState({ prefs: {} })
-  usePanelPreferencesStore.setState({ remote: {}, saving: false })
-  vi.restoreAllMocks()
+  useNotificationPreferenceStore.setState({ prefs: DEFAULT_NOTIFICATION_PREFERENCES })
+  localStorage.clear()
 })
 
 describe('notification-preferences', () => {
-  it('默认全部类型开启（存储无配置兜底 true）', () => {
-    const store = useNotificationPreferenceStore.getState()
-    expect(store.isEnabled('join')).toBe(true)
-    expect(store.isEnabled('serverCrash')).toBe(true)
-    expect(store.isEnabled('backupComplete')).toBe(true)
+  it('默认是「故障和告警」，只记录玩家上下线', () => {
+    const prefs = readNotificationPreferences()
+    expect(prefs).toEqual({
+      level: 'faults-and-alerts',
+      scope: null,
+      playerPresence: 'record',
+    })
   })
 
-  it('单类型关闭后 isEnabled 为 false，其他类型不受影响', () => {
-    const store = useNotificationPreferenceStore.getState()
-    store.setEnabled('chat', false)
+  it('服务端快照整体替换（含服务器范围与上下线例外）', () => {
+    useNotificationPreferenceStore.getState().replaceAll({
+      level: 'faults-only',
+      scope: 'inst-1',
+      playerPresence: 'toast',
+    })
 
-    const next = useNotificationPreferenceStore.getState()
-    expect(next.isEnabled('chat')).toBe(false)
-    expect(next.isEnabled('join')).toBe(true)
+    expect(readNotificationPreferences()).toEqual({
+      level: 'faults-only',
+      scope: 'inst-1',
+      playerPresence: 'toast',
+    })
   })
 
-  it('类级批量开关：关闭 game 类只影响 game 类型', () => {
-    const store = useNotificationPreferenceStore.getState()
-    store.setCategoryEnabled('game', false)
+  it('快照缺失时回到默认值，不保留上一位使用者的偏好', () => {
+    useNotificationPreferenceStore.getState().replaceAll({
+      level: 'record-only',
+      scope: 'inst-1',
+      playerPresence: 'toast',
+    })
 
-    const next = useNotificationPreferenceStore.getState()
-    expect(next.isEnabled('join')).toBe(false)
-    expect(next.isEnabled('chat')).toBe(false)
-    // server 类不受影响
-    expect(next.isEnabled('serverStart')).toBe(true)
-    expect(next.isEnabled('backupFailed')).toBe(true)
+    useNotificationPreferenceStore.getState().replaceAll(undefined)
+
+    expect(readNotificationPreferences()).toEqual(DEFAULT_NOTIFICATION_PREFERENCES)
   })
 
-  it('类级重新开启恢复默认', () => {
-    const store = useNotificationPreferenceStore.getState()
-    store.setCategoryEnabled('server', false)
-    expect(useNotificationPreferenceStore.getState().isEnabled('save')).toBe(false)
+  it('形状不合契约的快照回落默认值（旧存储不映射，也不留空选）', () => {
+    useNotificationPreferenceStore.getState().replaceAll({ join: { toast: true } } as never)
 
-    store.setCategoryEnabled('server', true)
-    expect(useNotificationPreferenceStore.getState().isEnabled('save')).toBe(true)
-  })
-
-  it('关闭项写入面板偏好（换设备/换浏览器后仍是关闭）', () => {
-    const save = vi.spyOn(usePanelPreferencesStore.getState(), 'save').mockResolvedValue(undefined)
-
-    useNotificationPreferenceStore.getState().setEnabled('death', false)
-
-    expect(save).toHaveBeenCalledWith({ notificationPreferences: { death: { toast: false } } })
-  })
-
-  it('偏好拉回后整体替换：重载后关闭项保持关闭', () => {
-    useNotificationPreferenceStore.getState().replaceAll({ death: { toast: false } })
-
-    expect(useNotificationPreferenceStore.getState().isEnabled('death')).toBe(false)
-    expect(useNotificationPreferenceStore.getState().isEnabled('revive')).toBe(true)
+    expect(readNotificationPreferences()).toEqual(DEFAULT_NOTIFICATION_PREFERENCES)
   })
 
   it('不写本机 localStorage（落点是服务端偏好）', () => {
-    useNotificationPreferenceStore.getState().setEnabled('death', false)
+    useNotificationPreferenceStore.getState().replaceAll({
+      level: 'record-only',
+      scope: null,
+      playerPresence: 'record',
+    })
 
-    expect(localStorage.getItem('mcs-notification-preferences')).toBeNull()
+    expect(Object.keys(localStorage)).toHaveLength(0)
   })
 })

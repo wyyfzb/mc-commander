@@ -1,6 +1,6 @@
 /**
  * CommandBridge —— 全局命令执行器
- * 挂载于 AppShell：注册命令总线 baseRunner，将命令发送到当前实例（RCON/stdin 经服务端 command 端点）。
+ * 挂载于 AppShell：注册命令总线 baseRunner，将命令发送到当前服务器（RCON/stdin 经服务端 command 端点）。
  * 仪表盘挂载时 CommandInput 的 overlayRunner（终端回显）优先级更高，离开仪表盘自动回退本执行器。
  * confirmCommands 偏好开启时，危险命令（非安全白名单）执行前弹确认——终端专家通道不受影响。
  */

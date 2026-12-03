@@ -12,7 +12,7 @@ import { CrashPointerNotice } from './components/crash-report-card'
 import { Card } from '@/components/mcs/card'
 import { queryKeys, useInstanceStatus, useSystemErrors, useSystemStats } from '@/api/queries'
 import { useServerStore } from '@/stores/server'
-import { useNotificationStore } from '@/stores/notifications'
+import { useHealthAlertStore } from '@/stores/health-alerts'
 import { InstanceRequiredState } from '@/features/instances/components/instance-required-state'
 import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
 import { PageHeader } from '@/components/mcs/page-header'
@@ -20,8 +20,8 @@ import { queryFailed } from '@/lib/query-phase'
 
 /**
  * 仪表盘驾驶舱
- * 顶部三卡（在线玩家 / 资源使用 / 实例信息）→ 终端主体 + 右栏面板（MC 时钟 / 最近备份 / 公告发送三分区）
- * 数据流：Query 轮询（实例与系统资源同为保底 30s，见 queries.ts 常量）→ server store → WS 事件即时合并
+ * 顶部三卡（在线玩家 / 资源使用 / 服务器信息）→ 终端主体 + 右栏面板（MC 时钟 / 最近备份 / 公告发送三分区）
+ * 数据流：Query 轮询（服务器与系统资源同为保底 30s，见 queries.ts 常量）→ server store → WS 事件即时合并
  */
 export function DashboardPage() {
   const queryClient = useQueryClient()
@@ -31,7 +31,7 @@ export function DashboardPage() {
   const lastStatusEvent = useServerStore((s) => s.lastStatusEvent)
   const status = useServerStore((s) => s.status)
   /** 超标告警状态（规则在 lib/notifications.ts，由 performanceUpdate 驱动跃迁） */
-  const activeAlerts = useNotificationStore((s) => s.activeAlerts)
+  const activeAlerts = useHealthAlertStore((s) => s.activeAlerts)
 
   const statusQuery = useInstanceStatus(instanceId)
   const systemStatsQuery = useSystemStats()
@@ -82,7 +82,7 @@ export function DashboardPage() {
     if (panelErrorsFailed) void systemErrorsQuery.refetch()
   }
 
-  // 无实例门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
+  // 无服务器门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
   if (!instanceId) {
     return <InstanceRequiredState />
   }
@@ -95,7 +95,7 @@ export function DashboardPage() {
     <div className="@container flex h-full flex-col gap-4 overflow-y-auto p-4">
       <PageHeader
         title="仪表盘"
-        description="实例运行状态 · 终端 · 快捷操作"
+        description="服务器运行状态 · 终端 · 快捷操作"
         inlineDescription
         banner={
           failedSources.length > 0 && !statusLoading ? (
@@ -119,7 +119,7 @@ export function DashboardPage() {
         }
       />
 
-      {/* 顶部三卡：在线玩家 / 资源使用 / 实例运行信息
+      {/* 顶部三卡：在线玩家 / 资源使用 / 服务器运行信息
           阈值按容器**内容盒**计（不含页面 p-4 与滚动条）：
           @2xl=672px 两列（每张约 328px）、@5xl=1024px 三列（每张约 330px，与改前 1280 视口下的 336px 同档） */}
       <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">

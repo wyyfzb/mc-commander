@@ -1,21 +1,20 @@
 /**
  * SettingsPage —— 设置页布局
- * - 左子导航 200px（实底卡片）+ 右内容区 Outlet（子路由 device|account|notifications|integration|data|about）
+ * - 左子导航 200px（实底卡片）+ 右内容区 Outlet（子路由 device|account|notifications|data|about）
  * - 菜单激活态：accent-bg-subtle 底 + accent-border + accent 文字
  * - 「关于」是子页而不是弹窗：更新检查与运行环境都住在那里，弹窗承载不了「更新 →
  *   等面板重启 → 自动重载新界面」这段会持续的流程，关掉弹窗也等于把进度丢了
  * - 设计纪律：设置页内容区实底；子侧栏同实底卡
  */
 import { Suspense, lazy } from 'react'
-import { Link, Outlet, useLocation } from 'react-router'
-import { BellRing, HardDrive, Info, Laptop, ShieldCheck, Webhook } from 'lucide-react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import { BellRing, HardDrive, Info, Laptop, ShieldCheck } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { TONE_SELECTED_CLASSES } from '@/components/mcs/tone'
 import { PageHeader } from '@/components/mcs/page-header'
 import { ListSkeleton } from '@/components/mcs/data-states'
 import { DevicePanel } from './components/device-panel'
-import { IntegrationPanel } from './components/integration-panel'
 import { NotificationsPanel } from './components/notifications-panel'
 
 // 登录与密码、数据与卸载、关于各自带着低频重面板（会话轮询 / 导出 / 更新与环境查询），
@@ -29,6 +28,7 @@ const DataPanel = lazy(() =>
 const AboutSettings = lazy(() =>
   import('./components/about-settings').then((m) => ({ default: m.AboutSettings })),
 )
+const WebhookSettings = lazy(() => import('@/features/webhooks/webhook-page'))
 
 /** 子页 chunk 加载占位：内容区骨架，切页时不留整块空白 */
 function PanelFallback() {
@@ -40,16 +40,14 @@ function PanelFallback() {
 }
 
 /**
- * 子导航项（六项）。分组判据是**换设备跟不跟过来**：浏览器本地偏好（连接与外观）／
- * 服务端账号（登录与密码）／服务端偏好（通知）／独立页面入口（推送与记录）／
- * 面板自身去留（数据与卸载）／版本与运行环境（关于）。按到达频率分会把
- * 「换电脑后要重配的」拆散。
+ * 子导航项（五项）。分组判据是**换设备跟不跟过来**：浏览器本地偏好（连接与外观）／
+ * 服务端账号（登录与密码）／服务端偏好（通知）／面板自身去留（数据与卸载）／
+ * 版本与运行环境（关于）。操作记录是数据页，入口在侧栏底部辅助区。
  */
 const SUB_NAV: { to: string; label: string; icon: LucideIcon }[] = [
   { to: '/settings/device', label: '连接与外观', icon: Laptop },
   { to: '/settings/account', label: '登录与密码', icon: ShieldCheck },
   { to: '/settings/notifications', label: '通知', icon: BellRing },
-  { to: '/settings/integration', label: '推送与记录', icon: Webhook },
   { to: '/settings/data', label: '数据与卸载', icon: HardDrive },
   { to: '/settings/about', label: '关于', icon: Info },
 ]
@@ -114,11 +112,6 @@ export function DeviceSettingsPage() {
   return <DevicePanel />
 }
 
-/** 推送与记录子页（webhooks / audit 两个独立页面的入口卡） */
-export function IntegrationSettingsPage() {
-  return <IntegrationPanel />
-}
-
 /** 登录与密码子页（管理员密码 / 会话管理 / 登出 / 两步验证 / 传输加密） */
 export function AccountSettingsPage() {
   return (
@@ -128,9 +121,52 @@ export function AccountSettingsPage() {
   )
 }
 
-/** 通知子页（事件类型开关矩阵，偏好存服务端） */
+/**
+ * 通知设置的两个同级真子页：站内提醒 / 外部推送。
+ * 两个入口只在这里，外部推送不再出现在侧栏或命令面板。
+ */
+export function NotificationSettingsLayout() {
+  return (
+    <div className="flex flex-col gap-4">
+      <nav aria-label="通知设置子页" className="flex items-center gap-1">
+        {[
+          { to: '/settings/notifications', label: '站内提醒', end: true },
+          { to: '/settings/notifications/external', label: '外部推送', end: false },
+        ].map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.end}
+            className={({ isActive }) =>
+              cn(
+                'rounded-mcs-sm border px-2.5 py-1 text-mcs-xs transition-colors',
+                isActive
+                  ? `${TONE_SELECTED_CLASSES} font-semibold`
+                  : 'border-transparent font-medium text-mcs-text-muted hover:bg-mcs-state-hover hover:text-mcs-text-default',
+              )
+            }
+          >
+            {item.label}
+          </NavLink>
+        ))}
+      </nav>
+      <Outlet />
+    </div>
+  )
+}
+
+/** 站内提醒（按后果选，显式保存到服务端偏好） */
 export function NotificationsSettingsPage() {
   return <NotificationsPanel />
+}
+
+/** 外部推送（Webhook 通道管理，嵌在设置壳里复用唯一页头与滚动区） */
+export function ExternalPushSettingsPage() {
+  return (
+    <Suspense fallback={<PanelFallback />}>
+      <WebhookSettings embedded />
+    </Suspense>
+  )
 }
 
 /** 数据与卸载子页（面板自身去留） */

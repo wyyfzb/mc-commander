@@ -33,7 +33,7 @@ describe('HelpPage 页面壳', () => {
     expect(screen.getByTestId('diagnostics-panel')).toBeInTheDocument()
   })
 
-  it('来自实例卡的链接在排障标签传入解码后的目标实例', () => {
+  it('来自服务器卡的链接在排障标签传入解码后的目标服务器', () => {
     render(
       <MemoryRouter initialEntries={['/help?instance=beta%3Atest']}>
         <HelpPage />
@@ -60,7 +60,7 @@ describe('HelpPage 页面壳', () => {
 describe('使用向导（真实文档）', () => {
   it('渲染文档章节标题', () => {
     render(<GuideTab />)
-    for (const section of ['部署面板', '首次设密', '创建 MC 实例', '常见问题']) {
+    for (const section of ['部署面板', '首次设密', '创建 MC 服务器', '常见问题']) {
       expect(screen.getByRole('heading', { name: new RegExp(section) })).toBeInTheDocument()
     }
   })

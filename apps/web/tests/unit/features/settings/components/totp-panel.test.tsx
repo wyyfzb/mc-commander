@@ -65,7 +65,7 @@ function mockStatus(
   )
 }
 
-/** 面板渲染；传入 queryClient 即复用同一实例（模拟应用级 QueryClient 跨子页存活） */
+/** 面板渲染；传入 queryClient 即复用同一服务器（模拟应用级 QueryClient 跨子页存活） */
 function renderPanel(props?: { authed?: boolean; queryClient?: QueryClient }) {
   const qc =
     props?.queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } })

@@ -18,8 +18,7 @@ export const deployRequestSchema = z.object({
   instanceName: z.string().trim().min(1, 'instanceName 不能为空或纯空白'),
   maxMemory: z.string().optional(),
   loaderVersion: z.string().optional(),
-  // EULA 同意（用户动作，非部署配置）：true → 写 eula=true 并执行首启；
-  // 缺省/false → 写 eula=false 且跳过首启，待实例启动流程的 EULA 确认再写
+  // 只有显式同意 EULA 才在注册实例后自动启动；缺省或 false 时只部署。
   eula: z.boolean().optional(),
 })
 
@@ -31,13 +30,9 @@ export const deployResultSchema = z.object({
   javaVersion: z.string(),
   path: z.string(),
   maxMemory: z.string(),
-  /**
-   * 部署收尾的真实结果。终态 complete 的语义是「可以去连了」，而入库失败、
-   * 首启失败、自动启动失败都不会让部署本身失败——这些必须如实回报，
-   * 否则用户拿到「部署成功」却连不上，且不知道原因。
-   */
+  /** 注册结果及自动启动有未完成项时，随部署回执报告原因。 */
   warnings: z.array(z.string()),
-  /** 本次是否已自动启动（勾了 EULA 且启动成功才为 true） */
+  /** 是否成功创建了自动启动的进程；游戏是否就绪由实例的 startupState 报告。 */
   started: z.boolean(),
 })
 

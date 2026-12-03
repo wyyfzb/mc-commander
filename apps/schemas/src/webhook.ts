@@ -31,7 +31,8 @@ export const webhookCreatePayloadSchema = z.object({
   url: z.string(),
   secret: z.string().nullable().optional(),
   platform: webhookPlatformSchema.optional(),
-  events: z.array(z.string()).optional(),
+  /** 至少订阅一个事件：空数组不再表示「全部」 */
+  events: z.array(z.string()).min(1),
   instanceId: z.string().nullable().optional(),
   isEnabled: z.boolean().optional(),
 })

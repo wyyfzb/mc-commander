@@ -98,7 +98,7 @@ export function createWebhookRoutes() {
         url,
         secret: secret || null,
         platform,
-        events: events || [],
+        events,
         instanceId: instanceId || null,
         isEnabled,
       });
@@ -139,7 +139,12 @@ export function createWebhookRoutes() {
           return res.status(400).json(error(ErrorCodes.WEBHOOK_INVALID_URL, guard.reason));
         }
       }
-      if (events && Array.isArray(events)) {
+      if (events !== undefined) {
+        if (!Array.isArray(events) || events.length === 0) {
+          return res
+            .status(400)
+            .json(error(ErrorCodes.WEBHOOK_INVALID_EVENTS, '请至少选择一个事件'));
+        }
         const invalid = events.filter((e) => !WEBHOOK_EVENT_TYPES.includes(e));
         if (invalid.length > 0) {
           return res

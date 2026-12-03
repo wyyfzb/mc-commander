@@ -1,7 +1,7 @@
 /**
- * RestartPendingBanner —— 「面板已改、重启后才生效」常驻指示器（实例页一处汇总）
+ * RestartPendingBanner —— 「面板已改、重启后才生效」常驻指示器（服务器页一处汇总）
  *
- * 汇总视角的载体，逐台的载体是实例卡片上的「待重启」徽章——用户不必拿名字比对是哪一台。
+ * 汇总视角的载体，逐台的载体是服务器卡片上的「待重启」徽章——用户不必拿名字比对是哪一台。
  * 清除走 status 事件的 `started`（重启后自动消失），跨刷新由 store 的 persist 维持。
  * 名字取自页面已加载的列表，查不到（如已卸载）回退 id，不静默丢掉那条待办。
  */
@@ -16,7 +16,7 @@ export function RestartPendingBanner({ instances }: { instances: InstanceSummary
   const pending = useRestartPendingStore((s) => s.pending)
   const pruneTo = useRestartPendingStore((s) => s.pruneTo)
 
-  /* 实例列表已加载后，丢掉列表里不存在的条目：实例被卸载后其 started 永不再来，
+  /* 服务器列表已加载后，丢掉列表里不存在的条目：服务器被卸载后其 started 永不再来，
      留着就是一条永远撤不掉的横幅（且持久化，刷新后仍在）。只在列表非空时清——
      空列表也可能是「还没加载完」，据此清会把有效待办误删。 */
   useEffect(() => {
@@ -30,8 +30,8 @@ export function RestartPendingBanner({ instances }: { instances: InstanceSummary
   })
   if (entries.length === 0) return null
 
-  /* 两处措辞各有约束：「设置」涵盖推送开关（说「启动配置」对它是假陈述）；
-     已停止的实例没有「重启」这一步，合成一个分支会让用户去找不存在的按钮 */
+  /* 两处措辞各有约束：「设置」覆盖本集合里的全部服务器级配置，不窄化成某一项；
+     已停止的服务器没有「重启」这一步，合成一个分支会让用户去找不存在的按钮 */
   const running = entries.filter((e) => e.running).map((e) => e.label)
   const stopped = entries.filter((e) => !e.running).map((e) => e.label)
   const parts: string[] = []

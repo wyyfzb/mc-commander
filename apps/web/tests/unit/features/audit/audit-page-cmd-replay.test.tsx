@@ -2,7 +2,7 @@
  * 命令历史重发测试
  *
  * 承重口径：① 重发前必须二次确认（历史含 stop/ban 等不可逆命令，直接下发等于给误点
- * 开门）；② 目标实例取**该行自己的** instanceId（审计页是跨实例汇总，取全局选中实例
+ * 开门）；② 目标服务器取**该行自己的** instanceId（审计页是跨服务器汇总，取全局选中服务器
  * 会发错机器）；③ 下发时带 `replay` 来源标记（命令史是审计资产，重发与首次下发必须可
  * 分辨）；④ 成功/失败都有用户可见反馈，且成功才重取历史。
  * mock 数据为虚构占位，无真实服务器信息。
@@ -111,27 +111,27 @@ describe('AuditPage 命令重发', () => {
     expect(sendCommandMock).not.toHaveBeenCalled()
   })
 
-  it('确认后按该行自己的实例下发，并带 replay 来源标记 + 重取命令历史', async () => {
+  it('确认后按该行自己的服务器下发，并带 replay 来源标记 + 重取命令历史', async () => {
     const user = userEvent.setup()
     renderPage()
 
     await replayViaDialog(user)
 
     await waitFor(() => expect(sendCommandMock).toHaveBeenCalledTimes(1))
-    // 第三实参是该行 instanceId（不是全局选中实例），第四是来源标记
+    // 第三实参是该行 instanceId（不是全局选中服务器），第四是来源标记
     expect(sendCommandMock.mock.calls[0]?.[1]).toBe('survival')
     expect(sendCommandMock.mock.calls[0]?.[2]).toBe('stop')
     expect(sendCommandMock.mock.calls[0]?.[3]).toBe('replay')
     await waitFor(() => expect(cmdRefetch).toHaveBeenCalled())
   })
 
-  it('对话框显示实例名而非裸 id（命令史表无实例列，这是唯一的归属提示）', async () => {
+  it('对话框显示服务器名而非裸 id（命令史表无服务器列，这是唯一的归属提示）', async () => {
     const user = userEvent.setup()
     renderPage()
 
     await user.click(await screen.findByRole('button', { name: '重发命令 stop' }))
 
-    expect(await screen.findByText(/将向实例「生存服」重发/)).toBeInTheDocument()
+    expect(await screen.findByText(/将向服务器「生存服」重发/)).toBeInTheDocument()
   })
 
   it('确认框明示重发包含不可逆命令', async () => {
@@ -140,7 +140,7 @@ describe('AuditPage 命令重发', () => {
 
     await user.click(await screen.findByRole('button', { name: '重发命令 stop' }))
 
-    expect(await screen.findByText(/不可逆命令，重发会向实例再次发送命令/)).toBeInTheDocument()
+    expect(await screen.findByText(/不可逆命令，重发会向服务器再次发送命令/)).toBeInTheDocument()
   })
 
   it('含被遮蔽敏感值的行改口径提示（重发遮蔽文本多半失败，不假装等价）', async () => {
@@ -200,7 +200,7 @@ describe('AuditPage 命令重发', () => {
     expect(cmdRefetch).not.toHaveBeenCalled()
   })
 
-  it('无实例归属的行：按钮禁用（不提供一次注定失败的重发）', async () => {
+  it('无服务器归属的行：按钮禁用（不提供一次注定失败的重发）', async () => {
     historyState.rows = [cmdRow({ instanceId: null, command: 'list' })]
     renderPage()
 

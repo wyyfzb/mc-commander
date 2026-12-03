@@ -8,7 +8,7 @@
  * - 目录行单击 onOpenDir 进入；文件行单击 onSelectFile（选中态 bg-accent-bg-subtle）；
  *   行尾操作：可编辑文件有编辑按钮（二进制文件不提供——防误入文本编辑器，
  * 编辑保护），全部文件有下载按钮（目录无），全部有删除按钮（error 色）
- * - 空态：根目录「该实例根目录下没有文件」/ 子目录「此文件夹为空」；加载显示 Skeleton 行
+ * - 空态：根目录「该服务器根目录下没有文件」/ 子目录「此文件夹为空」；加载显示 Skeleton 行
  * - 虚拟滚动：长目录（世界 region/ 可达数千条）只渲染视口内的行；行高恒定见 ROW_HEIGHT
  * - 设计纪律：全部 --mcs-* 语义 token；表格/列表实底，禁硬编码色值/间距/圆角
  */
@@ -470,7 +470,7 @@ export function FileList({
         {!isLoading && !isError && isEmpty && (
           <div className="py-12">
             <EmptyStateVisual
-              text={normalizedDir === '/' ? '该实例根目录下没有文件' : '此文件夹为空'}
+              text={normalizedDir === '/' ? '该服务器根目录下没有文件' : '此文件夹为空'}
               actions={
                 onNewFile ? (
                   <>

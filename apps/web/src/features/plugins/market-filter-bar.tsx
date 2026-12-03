@@ -26,7 +26,7 @@ interface MarketFilterBarProps {
   onQueryChange: (v: string) => void
   onDebouncedChange: (v: string) => void
   loader: string
-  /** 加载器下拉选项；缺省为 Bukkit 系全量（模组实例只给自身 loader 一项） */
+  /** 加载器下拉选项；缺省为 Bukkit 系全量（模组服务器只给自身 loader 一项） */
   loaderOptions?: ReadonlyArray<{ value: string; label: string }>
   onLoaderChange: (v: string) => void
   gameVersion: string

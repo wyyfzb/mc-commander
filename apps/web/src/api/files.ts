@@ -1,7 +1,7 @@
 /**
  * 文件域 API 函数（对照服务端 routes/files.js 契约）
  * config 由调用方从 useConnectionStore 传入（与 src/api/players.ts 同模式）。
- * path 均为相对实例根目录的路径（"server.properties" 或 "/world/dat"）。
+ * path 均为相对服务器根目录的路径（"server.properties" 或 "/world/dat"）。
  */
 import {
   apiDelete,

@@ -10,10 +10,10 @@ import { EmptyState } from '@/components/mcs/empty-state'
 describe('EmptyState', () => {
   it('渲染图标 + 主标题 + 说明', () => {
     const { container } = render(
-      <EmptyState icon={ServerOff} title="暂无服务器实例" hint="请先在服务端创建 MC 服务器实例" />,
+      <EmptyState icon={ServerOff} title="暂无服务器" hint="请先在服务端创建 MC 服务器" />,
     )
-    expect(screen.getByText('暂无服务器实例')).toBeInTheDocument()
-    expect(screen.getByText('请先在服务端创建 MC 服务器实例')).toBeInTheDocument()
+    expect(screen.getByText('暂无服务器')).toBeInTheDocument()
+    expect(screen.getByText('请先在服务端创建 MC 服务器')).toBeInTheDocument()
     // 图标存在（lucide 图标为 aria-hidden svg，装饰性）
     expect(container.querySelector('svg')).toBeTruthy()
   })
@@ -33,8 +33,8 @@ describe('EmptyState', () => {
 
   it('CTA 渲染并触发 onClick', () => {
     const onClick = vi.fn()
-    render(<EmptyState title="暂无服务器实例" action={{ label: '前往实例管理', onClick }} />)
-    const btn = screen.getByRole('button', { name: '前往实例管理' })
+    render(<EmptyState title="暂无服务器" action={{ label: '前往服务器管理', onClick }} />)
+    const btn = screen.getByRole('button', { name: '前往服务器管理' })
     fireEvent.click(btn)
     expect(onClick).toHaveBeenCalledTimes(1)
   })

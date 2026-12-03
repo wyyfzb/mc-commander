@@ -7,22 +7,10 @@
  * 再决定补解析还是改写文档。
  */
 import { describe, it, expect } from 'vitest'
-import { headingId, parseGuide, parseInline, type GuideBlock } from '@/features/help/guide-markdown'
+import { headingId, parseGuide, parseInline } from '@/features/help/guide-markdown'
 import guideRaw from '@docs/user-guide.md?raw'
 
 const guide = parseGuide(guideRaw)
-
-/** 行内节点的纯文本（图片取 alt：断言的是「这段文字在不在」） */
-function inlineText(nodes: { kind: string; text?: string; alt?: string }[]): string {
-  return nodes.map((n) => n.text ?? n.alt ?? '').join('')
-}
-
-function inlineTexts(block: GuideBlock): string {
-  if (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'quote') {
-    return inlineText(block.inline)
-  }
-  return ''
-}
 
 describe('真实文档：构件覆盖', () => {
   it('不产出 unknown 块（文档出现新构件时此处先红）', () => {
@@ -86,49 +74,39 @@ describe('真实文档：构件覆盖', () => {
 })
 
 describe('软换行合并', () => {
-  it('中文折行处不补空格（补了会在汉字间留缝）', () => {
-    const para = guide.blocks.find(
-      (b) => b.kind === 'paragraph' && inlineTexts(b).includes('面板会终止下载或安装进程'),
+  it('段落折行只在两个 ASCII 词之间补空格', () => {
+    const { blocks } = parseGuide(
+      'Minecraft\nServer\n\n确认——\n面板\n继续\n（可重试）。\n请查看进度。',
     )
-    expect(para).toBeDefined()
-    // 三个折行接缝：`确认——` / `实例（` / `面板自动`。补空格会在汉字之间留下可见缝隙。
-    // 不整体断言「无空格」——该段本就含 ASCII 空格（`MC 版本`、`JAR 并初始化`），那不是折行接缝。
-    const text = inlineTexts(para!)
-    expect(text).toContain('确认——面板会终止')
-    expect(text).toContain('半个实例（若目录')
-    expect(text).toContain('并初始化。部署期间')
+    expect(blocks).toEqual([
+      { kind: 'paragraph', inline: [{ kind: 'text', text: 'Minecraft Server' }] },
+      {
+        kind: 'paragraph',
+        inline: [{ kind: 'text', text: '确认——面板继续（可重试）。请查看进度。' }],
+      },
+    ])
   })
 
-  it('折行里的行内标记仍然解析（防「先解析、续行再拼字面量」的实现）', () => {
-    // 实测踩过：「快照**挂载**到当前实例」的 `**挂载**` 正落在归档快照那条的续行上，
-    // 早先实现先 parseInline 再把续行当纯文本追加 ⇒ 页面上原样出现双星号。
-    expect(guideRaw).toContain('**挂载**')
-    const lists = guide.blocks.flatMap((b) => (b.kind === 'list' ? [b.list] : []))
-    const item = lists
-      .flatMap((l) => l.items)
-      .find((i) => inlineText(i.inline).includes('归档快照'))!
-    const strong = item.inline.filter((n) => n.kind === 'strong').map((n) => n.text)
-    expect(strong).toContain('挂载')
-    expect(strong).toContain('卸载前若还想保留这些备份，请先下载到本机或挂载给另一个实例。')
-  })
-
-  it('续行并入所属列表项（归档快照那条横跨 6 行）', () => {
-    const lists = guide.blocks.flatMap((b) => (b.kind === 'list' ? [b.list] : []))
-    const item = lists
-      .flatMap((l) => l.items)
-      .find((i) => inlineText(i.inline).includes('归档快照'))
-    expect(item).toBeDefined()
-    const text = inlineText(item!.inline)
-    expect(text).toContain('它是唯一副本')
-    expect(text).toContain('挂载给另一个实例')
-  })
-})
-
-describe('markdown 折行且两侧是英文词时补空格', () => {
-  it('ASCII 词中折行补空格，中文折行不补', () => {
-    const parsed = parseGuide(['a', 'b', '', '中', '文'].join('\n'))
-    expect(inlineTexts(parsed.blocks[0]!)).toBe('a b')
-    expect(inlineTexts(parsed.blocks[1]!)).toBe('中文')
+  it('缩进续行并入所属列表项，并解析行内标记', () => {
+    const { blocks } = parseGuide('- 归档快照可\n  **挂载**到其他服务器。\n- 定期清理')
+    expect(blocks).toEqual([
+      {
+        kind: 'list',
+        list: {
+          ordered: false,
+          items: [
+            {
+              inline: [
+                { kind: 'text', text: '归档快照可' },
+                { kind: 'strong', text: '挂载' },
+                { kind: 'text', text: '到其他服务器。' },
+              ],
+            },
+            { inline: [{ kind: 'text', text: '定期清理' }] },
+          ],
+        },
+      },
+    ])
   })
 })
 

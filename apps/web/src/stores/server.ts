@@ -14,7 +14,7 @@ const STORAGE_KEY = 'mcs-server'
  * 服务器实时状态 store（WS 事件 → 分派；Query 轮询 30s 保底互补）
  * - performanceUpdate → 局部字段更新（500ms 节流由消费端按需处理）
  * - status 事件 → 触发全量刷新（消费端监听 event 变化后 fetch）
- * - systemStats：云服务器系统资源（独立于实例状态）
+ * - systemStats：云服务器系统资源（独立于服务器状态）
  */
 
 export interface StatusEvent {
@@ -26,11 +26,11 @@ export interface StatusEvent {
 export type InstancePhase = 'starting' | 'stopping'
 
 interface ServerState {
-  /** 当前实例全量状态（GET /instances/:id） */
+  /** 当前服务器全量状态（GET /instances/:id） */
   status: InstanceStatus | null
   /** 云服务器系统资源 */
   systemStats: SystemStats | null
-  /** 当前订阅实例 id */
+  /** 当前订阅服务器 id */
   instanceId: string | null
   /** WS 连接态 */
   socketConnected: boolean
@@ -38,7 +38,7 @@ interface ServerState {
   hasConnectedOnce: boolean
   /** 最近一次 status 跃迁事件（started/stopped/... 供全量刷新触发） */
   lastStatusEvent: StatusEvent | null
-  /** 启停中间态表（按实例；空对象表示无在途启停） */
+  /** 启停中间态表（按服务器；空对象表示无在途启停） */
   phase: Record<string, InstancePhase>
 
   setStatus: (status: InstanceStatus | null) => void
@@ -46,7 +46,7 @@ interface ServerState {
   setInstanceId: (id: string | null) => void
   setSocketConnected: (connected: boolean) => void
   setHasConnectedOnce: (value: boolean) => void
-  /** 置/清实例启停中间态（phase=null 清除；清除不存在的 key 无害） */
+  /** 置/清服务器启停中间态（phase=null 清除；清除不存在的 key 无害） */
   setPhase: (instanceId: string, phase: InstancePhase | null) => void
   /** WS status 快照（订阅即回）：合并局部字段 */
   applyWsSnapshot: (instanceId: string, snapshot: WsStatusSnapshot) => void
@@ -129,7 +129,7 @@ export const useServerStore = create<ServerState>()(
       name: STORAGE_KEY,
       storage: createJSONStorage(() => localStorage),
       /**
-       * 只持久化「用户在看哪个实例」这一个选择，不持久化任何实时数据：
+       * 只持久化「用户在看哪个服务器」这一个选择，不持久化任何实时数据：
        * status/systemStats 是会话态，存下来会在刷新后先显示一份**过期快照**
        * （面板明明停了，界面还显示运行中），比短暂空白更有害。
        * phase 是启停中间态，跨刷新已无意义。

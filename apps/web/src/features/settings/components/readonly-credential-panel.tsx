@@ -44,9 +44,9 @@ interface ReadonlyCredentialPanelProps {
 
 /** 只读凭据的能力边界（界面只讲结论，不抄服务端白名单表） */
 const READONLY_SCOPE_HINT =
-  '只读凭据仅能访问 5 个读数端点（概览 / 系统指标 / 实例列表与状态 / 实例玩家列表），' +
+  '只读凭据仅能访问 5 个读数端点（概览 / 系统指标 / 服务器列表与状态 / 服务器玩家列表），' +
   '其余端点一律 403；WebSocket 可连接但只收读数类事件（状态 / 性能 / 天气 / 玩家在线情况），' +
-  '日志与命令原文、聊天、备份、任务、Webhook、部署与升级不下发；实例状态字段中 jvmArgs / ' +
+  '日志与命令原文、聊天、备份、任务、Webhook、部署与升级不下发；服务器状态字段中 jvmArgs / ' +
   'startCommand / javaPath / seed 会被裁掉。'
 
 export function ReadonlyCredentialPanel({ baseUrl, apiKey, authed }: ReadonlyCredentialPanelProps) {

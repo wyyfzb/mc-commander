@@ -1,7 +1,7 @@
 /**
  * server store WS 数据合并链路单测
  * - 基础 setter：setStatus / setSystemStats / setInstanceId（含 null 清除）与连接态 setter
- * - applyWsSnapshot：实例匹配合并 / instanceId 不匹配早退 / status 为 null 早退 / tps 缺省回落
+ * - applyWsSnapshot：服务器匹配合并 / instanceId 不匹配早退 / status 为 null 早退 / tps 缺省回落
  * - applyWsPerformance：status 为 null 早退 / 九字段全量合并（其余字段保留）
  * - applyWsStatusEvent：跃迁记录（lastStatusEvent 仅保留最近一次）
  * 夹具复用 mockInstanceStatus（经 instanceStatusSchema 校验的结构占位数据，虚构值）
@@ -67,7 +67,7 @@ beforeEach(() => {
 })
 
 describe('server store 基础 setter', () => {
-  it('setStatus：置入实例状态，null 清除', () => {
+  it('setStatus：置入服务器状态，null 清除', () => {
     const { setStatus } = useServerStore.getState()
     const status = makeStatus()
     setStatus(status)
@@ -86,7 +86,7 @@ describe('server store 基础 setter', () => {
     expect(useServerStore.getState().systemStats).toBeNull()
   })
 
-  it('setInstanceId：切换订阅实例，null 清除', () => {
+  it('setInstanceId：切换订阅服务器，null 清除', () => {
     const { setInstanceId } = useServerStore.getState()
     setInstanceId('demo')
     expect(useServerStore.getState().instanceId).toBe('demo')
@@ -110,7 +110,7 @@ describe('server store 基础 setter', () => {
 })
 
 describe('applyWsSnapshot（status 快照合并）', () => {
-  it('匹配实例：合并 isRunning 与 tps，其余字段保留', () => {
+  it('匹配服务器：合并 isRunning 与 tps，其余字段保留', () => {
     const { setInstanceId, setStatus, applyWsSnapshot } = useServerStore.getState()
     setInstanceId('demo')
     setStatus(makeStatus({ isRunning: false, tps: 20 }))

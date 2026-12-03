@@ -22,7 +22,7 @@ export interface UploadConflict {
 }
 
 interface UsePluginUploadOptions {
-  /** 当前实例 id（null 时上传早退，防御性 guard） */
+  /** 当前服务器 id（null 时上传早退，防御性 guard） */
   instanceId: string | null
   /** 装载目标：决定上传端点与提示里的落盘目录 */
   kind?: MarketKind
@@ -74,8 +74,8 @@ export function usePluginUpload({
         // 落地目录随 toast 外显（与 files 域 toast 带路径同口径；详情页 {dir}/{file} 仅次级可见）
         toast.success(
           result.overwritten
-            ? `已覆盖上传 ${file.name}，落入 ${text.emptyDir}/，重启实例后生效`
-            : `已上传 ${file.name}${result.meta?.name ? `（${result.meta.name}）` : ''}，落入 ${text.emptyDir}/，重启实例后生效`,
+            ? `已覆盖上传 ${file.name}，落入 ${text.emptyDir}/，重启服务器后生效`
+            : `已上传 ${file.name}${result.meta?.name ? `（${result.meta.name}）` : ''}，落入 ${text.emptyDir}/，重启服务器后生效`,
         )
       } finally {
         uploadAbortRef.current = null

@@ -62,11 +62,17 @@ export function isEulaAccepted(serverPath) {
   return /^eula\s*=\s*true\s*$/im.test(eulaContent);
 }
 
-export function _ensureEulaAccepted() {
-  // EULA 检查：首次启动前必须同意 EULA
+export function prepareLaunch() {
   if (!isEulaAccepted(this.serverPath)) {
     throw new Error('EULA_NOT_ACCEPTED');
   }
+  this._reconcileTempBansSafe();
+  this._cleanWorldLock();
+  // 先按已知的 level-name 清理锁；从模板重建配置时，level-name 会取默认值 world。
+  this._ensureServerPropertiesFile();
+  this._ensureStructuredLogConfig();
+  this._ensureMsmpConfiguredSafe();
+  this._repairStaleJavaPath();
 }
 
 export function _reconcileTempBansSafe() {
@@ -112,8 +118,7 @@ export function _cleanWorldLock() {
   // 使用 level-name 而非硬编码 'world'，兼容自定义世界目录名；
   // 服务层兜底校验：非法/越界 level-name 回退 'world'，
   // 保证 unlink 只作用于实例目录内的锁文件（越界拒绝并告警）
-  const lockLevelName = this._getSafeLevelName();
-  const lockPath = path.join(this.serverPath, lockLevelName, 'session.lock');
+  const lockPath = path.join(this.serverPath, this._getSafeLevelName(), 'session.lock');
   try {
     fs.unlinkSync(lockPath);
   } catch {}

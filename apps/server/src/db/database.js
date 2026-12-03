@@ -503,6 +503,53 @@ function createTables() {
     })();
   }
 
+  if (userVersion < 18) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        instance_id TEXT,
+        category TEXT NOT NULL,
+        type TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT,
+        group_key TEXT NOT NULL,
+        remind INTEGER NOT NULL,
+        correlation_id TEXT,
+        actor TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        read_at TEXT
+      )
+    `);
+    db.pragma('user_version = 18');
+    logger.info('Migration: added notifications table');
+  }
+
+  // 迁移 v19：收件箱事实区分「目录口径的事故/告警」与「用户偏好要点的提醒」。
+  // 分诊的「异常」视图必须独立于偏好：用户把提醒调成只记录后，历史事故仍应可筛出。
+  if (userVersion < 19) {
+    try {
+      db.exec('ALTER TABLE notifications ADD COLUMN anomaly INTEGER NOT NULL DEFAULT 0');
+    } catch (e) {
+      if (!e.message.includes('duplicate column')) throw e;
+    }
+    db.pragma('user_version = 19');
+    logger.info('Migration: added notifications.anomaly column');
+  }
+
+  // 迁移 v20：批量标读的撤销按批次令牌精确回滚。库里时间戳只有秒级精度，
+  // 同一秒内的单独标读与后续批次无法靠时间比较区分。
+  if (userVersion < 20) {
+    try {
+      db.exec('ALTER TABLE notifications ADD COLUMN read_batch TEXT');
+    } catch (e) {
+      if (!e.message.includes('duplicate column')) throw e;
+    }
+    db.pragma('user_version = 20');
+    logger.info('Migration: added notifications.read_batch column');
+  }
+
   // 创建索引
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
@@ -513,6 +560,11 @@ function createTables() {
     CREATE INDEX IF NOT EXISTS idx_temp_bans_active ON temp_bans(is_active);
     CREATE INDEX IF NOT EXISTS idx_temp_bans_instance ON temp_bans(instance_id);
     CREATE INDEX IF NOT EXISTS idx_notification_events_instance ON notification_events(instance_id);
+    CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
+    CREATE INDEX IF NOT EXISTS idx_notifications_instance_created ON notifications(instance_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(read_at);
+    CREATE INDEX IF NOT EXISTS idx_notifications_group ON notifications(group_key, occurred_at);
+    CREATE INDEX IF NOT EXISTS idx_notifications_anomaly ON notifications(anomaly, id DESC);
   `);
 }
 

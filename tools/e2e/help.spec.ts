@@ -82,7 +82,7 @@ test.describe('站内帮助·使用向导', () => {
     await setupConnection(page)
     await page.goto('/dashboard')
     // lazy chunk 首次编译期间键盘事件可能被吞：先等页面就绪再按键（同 smoke.spec.ts 的成因）
-    await expect(page.getByText('E2E 演示实例').first()).toBeVisible()
+    await expect(page.getByText('E2E 演示服务器').first()).toBeVisible()
     await page.keyboard.press('Control+k')
     await expect(page.getByPlaceholder('输入页面名称或命令…')).toBeVisible()
     await page.getByRole('option', { name: /帮助/ }).click()
@@ -112,6 +112,46 @@ test.describe('站内帮助·排障', () => {
 
     await check.getByRole('button', { name: /其余 \d+ 项正常/ }).click()
     await expect(check.getByText('已就绪')).toBeVisible()
+  })
+
+  test('免配置探测：SLP 点按后展示版本、在线数与 MOTD', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/help')
+
+    const card = page.getByTestId('server-ping')
+    await card.getByRole('button', { name: '探测服务器列表信息' }).click()
+
+    await expect(card.getByText('响应正常')).toBeVisible()
+    await expect(card.getByText('Paper 1.21.4（协议 769）')).toBeVisible()
+    await expect(card.getByText('3 / 20')).toBeVisible()
+    await expect(card.getByText('E2E 演示服务器')).toBeVisible()
+    await expect(card.getByText(/采样玩家：Steve、Alex/)).toBeVisible()
+  })
+
+  test('线程转储：点按后展示 JVM 线程栈，可复制', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/help')
+
+    const card = page.getByTestId('thread-dump')
+    await card.getByRole('button', { name: '生成线程转储' }).click()
+
+    await expect(card.getByText('已获取')).toBeVisible()
+    await expect(card.getByText(/Full thread dump/)).toBeVisible()
+    await expect(card.getByText(/"Server thread"/)).toBeVisible()
+    await expect(card.getByRole('button', { name: '复制' })).toBeVisible()
+  })
+
+  test('归档日志搜索：按关键字返回文件、行号与原行', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/help')
+
+    const card = page.getByTestId('log-search')
+    await card.getByLabel('搜索归档日志').fill('Unknown item')
+    await card.getByRole('button', { name: '搜索' }).click()
+
+    await expect(card.getByText(/扫描 3 个归档，命中 1 条/)).toBeVisible()
+    await expect(card.getByText('2026-12-01-1.log.gz:42')).toBeVisible()
+    await expect(card.getByText(/Unknown item 示例错误/)).toBeVisible()
   })
 
   test('自检的出路是可用的页内锚点：点了目标真的进视口', async ({ page }) => {
@@ -152,7 +192,7 @@ test.describe('站内帮助·排障', () => {
     await page.goto('/help')
 
     const errors = page.locator('#panel-errors')
-    await expect(errors.getByText(/升级实例失败/)).toBeVisible()
+    await expect(errors.getByText(/升级服务器失败/)).toBeVisible()
     await expect(errors.getByText('ERROR').first()).toBeVisible()
     await expect(errors.getByText(/日志文件：/)).toBeVisible()
     await expect(errors.getByRole('button', { name: '复制面板错误日志' })).toBeVisible()

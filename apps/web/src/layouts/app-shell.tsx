@@ -18,7 +18,7 @@ import { usePanelPreferencesHydrate } from '@/hooks/use-panel-preferences-hydrat
 /**
  * AppShell —— 主布局壳
  * ┌────────────────────────────────────────────────────┐
- * │ 顶栏：实例 ▸ 搜索(Cmd+K) ▸ 状态点 ▸ 铃铛 ▸ 主题切换 │
+ * │ 顶栏：服务器 ▸ 搜索(Cmd+K) ▸ 状态点 ▸ 铃铛 ▸ 主题切换 │
  * ├──────┬─────────────────────────────────────────────┤
  * │ 侧栏 │ Outlet（页面内容）                            │
  * └──────┴─────────────────────────────────────────────┘
@@ -31,12 +31,12 @@ export function AppShell() {
   const instanceId = useServerStore((s) => s.instanceId)
   const setInstanceId = useServerStore((s) => s.setInstanceId)
 
-  // 默认实例选择：列表就绪后
-  // - 未选择过 → 取第一个（单实例场景；列表按创建时间倒序，即最近创建的）
+  // 默认服务器选择：列表就绪后
+  // - 未选择过 → 取第一个（单服务器场景；列表按创建时间倒序，即最近创建的）
   // - 已选择（含从 localStorage 读回的）→ 只有当它**仍在列表里**才保留；
-  //   不在了（实例被删、或换了另一个面板）则回落到第一个。
+  //   不在了（服务器被删、或换了另一个面板）则回落到第一个。
   // 不能无条件保留：陈旧 id 会让所有 per-instance 查询 404，界面停在
-  // 「加载失败」，而用户看着顶栏一个根本不存在的实例名。
+  // 「加载失败」，而用户看着顶栏一个根本不存在的服务器名。
   const instancesQuery = useInstances()
   useEffect(() => {
     const list = instancesQuery.data
@@ -90,7 +90,7 @@ export function AppShell() {
       <CommandBridge />
       {/* 末尾日志弹窗（崩溃/熔断 toast 深入链接入口） */}
       <LastOutputDialog />
-      {/* 性能诊断 Sheet（告警条 / 崩溃卡 / 实例卡三处入口共用同一实例） */}
+      {/* 性能诊断 Sheet（告警条 / 崩溃卡 / 服务器卡三处入口共用同一服务器） */}
       <PerfSheet />
     </div>
   )

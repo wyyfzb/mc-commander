@@ -1,7 +1,7 @@
 /**
  * TasksPage —— 定时任务页
  * - 任务列表 30s 轮询 + 新建/编辑对话框 + 行内启停/立即执行/删除确认
- * - 实例切换：query key 含 instanceId 自动切换；无实例空态
+ * - 服务器切换：query key 含 instanceId 自动切换；无服务器空态
  * - 对话框保存后 toast（任务已创建/已更新/已删除/已触发执行）
  */
 import { useEffect, useRef, useState } from 'react'
@@ -56,7 +56,7 @@ export function TasksPage() {
     }
   }, [tasksQuery.isError, tasksQuery.isSuccess, tasksQuery.error])
 
-  // 无实例门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
+  // 无服务器门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
   if (!instanceId) {
     return <InstanceRequiredState />
   }

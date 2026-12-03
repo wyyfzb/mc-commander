@@ -1,18 +1,19 @@
 /**
  * 排障面板（帮助页「排障」标签页）
  *
- * 为什么在帮助页：面板自身的错、实例崩溃史都是**用户主动求助**时才要的东西。仪表盘那张崩溃卡
+ * 为什么在帮助页：面板自身的错、服务器崩溃史都是**用户主动求助**时才要的东西。仪表盘那张崩溃卡
  * 解决的是「刚崩了、现在就要看」；这里解决的是「我来查一下为什么」，它天然落在「帮助」这条
  * 心理路径上，故不进常态首屏。
  *
- * 数据全部来自既有只读契约，**不做额外探测**（页面自己说明这一点，不让用户误以为面板会主动去连
- * 他的服务器）：实例状态（运行态 / RCON / MSMP 推送面）、机器资源（磁盘 / 内存，阈值由服务端下发）、
- * 崩溃历史、面板自身错误日志。
+ * 常规数据来自既有只读契约，页面**不主动去连服务器**；唯一的主动探测是用户点按的
+ * Server List Ping（免配置、只读，见 ServerPingCard），用于 RCON/MSMP 都不可用时确认
+ * 端口与服务器自述。服务器状态（运行态 / RCON / MSMP 推送面）、机器资源（磁盘 / 内存，
+ * 阈值由服务端下发）、崩溃历史、面板自身错误日志仍全部来自只读端点。
  *
  * 自检的每一条都必须给得出**依据**，且判不出来就说「未知」——一条没有依据的「正常」比没有这一项更糟。
  */
 import { AUTO_START_PAUSED_TEXT } from '@/lib/notifications'
-import { useState, type ReactNode } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   CircleCheck,
@@ -21,13 +22,17 @@ import {
   ClipboardCopy,
   FileWarning,
   History,
+  Radar,
+  Search,
   Stethoscope,
   TriangleAlert,
 } from 'lucide-react'
+import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Link } from 'react-router'
 import { queryFailed } from '@/lib/query-phase'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { NoticeBanner } from '@/components/mcs/notice-banner'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/mcs/card'
 import { CountBadge } from '@/components/mcs/count-badge'
@@ -49,8 +54,18 @@ import {
   useSystemErrors,
   useSystemStats,
 } from '@/api/queries'
-import type { CrashArtifactHistory, InstanceStatus, PanelErrors, SystemStats } from '@/api/types'
+import { apiPingServer, apiSearchLogs, apiThreadDump } from '@/api/instances'
+import { getFriendlyErrorText } from '@/api/errors'
+import type {
+  CrashArtifactHistory,
+  InstanceStatus,
+  PanelErrors,
+  ServerPing,
+  SystemStats,
+  ThreadDump,
+} from '@/api/types'
 import { useServerStore } from '@/stores/server'
+import { useConnectionStore } from '@/stores/connection'
 import { useUiStore } from '@/stores/ui'
 import { instanceLabel } from '@/lib/instance-label'
 import { CrashReportView, RECENT_CRASH_MS } from '@/features/dashboard/components/crash-report-card'
@@ -68,6 +83,8 @@ export interface Check {
   /** 依据：实测值或判据来源，缺了它这条结论就不可信 */
   basis: string
   action?: { label: string; to: string }
+  /** 异常现场的第二个出口（主出口保留「去服务器页」，这里给「用上一代存档回退」） */
+  secondaryAction?: { label: string; to: string }
 }
 
 const TONE_ICON: Record<CheckTone, { icon: LucideIcon; className: string }> = {
@@ -80,26 +97,30 @@ const TONE_ICON: Record<CheckTone, { icon: LucideIcon; className: string }> = {
 
 const NO_INSTANCE: Pick<Check, 'tone' | 'verdict' | 'basis'> = {
   tone: 'unknown',
-  verdict: '未选择实例',
-  basis: '先在顶栏选择一个实例，这一项才有判据',
+  verdict: '未选择服务器',
+  basis: '先在顶栏选择一个服务器，这一项才有判据',
 }
 
 /**
- * 判不出时的结论。**「没选实例」与「状态没拿到」必须分开**：顶栏明明写着实例名，
- * 页面却说「未选择实例」，会把用户推去改一个不存在的问题。
+ * 判不出时的结论。**「没选服务器」与「状态没拿到」必须分开**：顶栏明明写着服务器名，
+ * 页面却说「未选择服务器」，会把用户推去改一个不存在的问题。
  */
 function statusMissing(instanceId: string | null): Pick<Check, 'tone' | 'verdict' | 'basis'> {
   return instanceId
-    ? { tone: 'unknown', verdict: '读不到实例状态', basis: '面板没取到状态（请求失败或还没返回）' }
+    ? {
+        tone: 'unknown',
+        verdict: '读不到服务器状态',
+        basis: '面板没取到状态（请求失败或还没返回）',
+      }
     : NO_INSTANCE
 }
 
-type CheckResult = Pick<Check, 'tone' | 'verdict' | 'basis' | 'action'>
+type CheckResult = Pick<Check, 'tone' | 'verdict' | 'basis' | 'action' | 'secondaryAction'>
 
 const CHANNEL_STOPPED: CheckResult = {
   tone: 'unknown',
-  verdict: '实例未运行，无需连通',
-  basis: '实时通道只在实例运行时使用。',
+  verdict: '服务器未运行，无需连通',
+  basis: '实时通道只在服务器运行时使用。',
 }
 
 const CHANNEL_STARTING: CheckResult = {
@@ -125,10 +146,10 @@ function checkRcon(instanceId: string | null, status?: InstanceStatus): CheckRes
     tone: ready ? 'warn' : 'unknown',
     verdict: ready ? 'RCON 配置不可用' : '未确认 RCON 可用',
     basis: ready
-      ? '切到此实例后，在服务器属性中检查 RCON 开关、端口与密码。'
+      ? '切到此服务器后，在服务器属性中检查 RCON 开关、端口与密码。'
       : '面板尚未确认服务器就绪，也未读到可用的 RCON 配置。',
     action: ready
-      ? { label: '去实例页', to: `/instances?focus=${encodeURIComponent(status.id)}` }
+      ? { label: '去服务器页', to: `/instances?focus=${encodeURIComponent(status.id)}` }
       : undefined,
   }
 }
@@ -165,7 +186,8 @@ function checkMsmp(instanceId: string | null, status?: InstanceStatus): CheckRes
   return {
     tone: 'unknown',
     verdict: '未确认推送可用',
-    basis: '此版本支持 MSMP，但面板未确认查询或推送通道可用。',
+    basis:
+      '此版本支持 MSMP，面板会在每次启动前自动配置；若仍未连通，确认服务器由面板启动（外部启动不会写这份配置）。',
   }
 }
 
@@ -190,16 +212,25 @@ export function buildChecks(input: {
   const { instanceId, status, stats, history, errors, nowMs = Date.now() } = input
   const checks: Check[] = []
   const instanceAction = status
-    ? { label: '去实例页', to: `/instances?focus=${encodeURIComponent(status.id)}` }
+    ? { label: '去服务器页', to: `/instances?focus=${encodeURIComponent(status.id)}` }
     : undefined
+  // 有崩溃史才给回退出口：没崩过的时间点回退 level.dat 只会丢进度，不是可用选项。
+  // 带上目标实例：排障页可针对非当前服务器，备份页据此切到同一台再滚到回退卡
+  const rollbackAction =
+    status && status.consecutiveCrashes > 0
+      ? {
+          label: '回退上一代存档',
+          to: `/backups?rollback=1&instance=${encodeURIComponent(status.id)}`,
+        }
+      : undefined
 
   if (!status) {
-    checks.push({ key: 'instance', name: '实例运行', ...statusMissing(instanceId) })
+    checks.push({ key: 'instance', name: '服务器运行', ...statusMissing(instanceId) })
   } else if (status.circuitBreakerTripped) {
     const stopped = status.startupState === 'stopped'
     const starting = status.startupState === 'starting'
     const next = stopped
-      ? '先到下方崩溃历史查看末尾日志，再去实例页手动启动。'
+      ? '先到下方崩溃历史查看末尾日志，再去服务器页手动启动。'
       : starting
         ? '若迟迟未就绪，可到下方崩溃历史查看末尾日志。'
         : status.checkingStartupStability
@@ -207,7 +238,7 @@ export function buildChecks(input: {
           : '可到下方查看末尾日志。'
     checks.push({
       key: 'instance',
-      name: '实例运行',
+      name: '服务器运行',
       tone: stopped ? 'bad' : 'warn',
       verdict: stopped
         ? AUTO_START_PAUSED_TEXT
@@ -220,23 +251,25 @@ export function buildChecks(input: {
               : '服务器已就绪，自动启动仍暂停',
       basis: `连续意外退出 ${status.consecutiveCrashes} 次。${next}确认稳定后，面板会解除对自动启动的暂时限制，不会更改启动设置。`,
       action: instanceAction,
+      secondaryAction: rollbackAction,
     })
   } else if (status.startupState === 'stopped') {
     checks.push({
       key: 'instance',
-      name: '实例运行',
+      name: '服务器运行',
       tone: 'warn',
       verdict: '未运行',
       basis: status.autoRestart
         ? '已开启崩溃后自动重启，手动停止不会触发。'
-        : '崩溃后自动重启已关闭，可手动启动实例。',
+        : '崩溃后自动重启已关闭，可手动启动服务器。',
       action: instanceAction,
+      secondaryAction: rollbackAction,
     })
   } else {
     const ready = status.startupState === 'ready'
     checks.push({
       key: 'instance',
-      name: '实例运行',
+      name: '服务器运行',
       tone: ready ? 'ok' : 'unknown',
       verdict: ready
         ? '已就绪'
@@ -320,7 +353,7 @@ export function buildChecks(input: {
       name: '崩溃记录',
       tone: 'ok',
       verdict: '没有读到崩溃记录',
-      // 枚举失败与「从未崩溃过」在接口上同形，所以不能断言「实例目录里没有产物」
+      // 枚举失败与「从未崩溃过」在接口上同形，所以不能断言「服务器目录里没有产物」
       basis: '可能从未崩溃过，也可能是产物目录读不到',
     })
   } else {
@@ -406,10 +439,26 @@ export function selfCheckCopyText(
   // 面板版本要带上：接收方据此定位「这行为属于哪一版」
   if (meta.panelVersion) head.push(`面板版本：${meta.panelVersion}`)
   if (meta.instanceName)
-    head.push(`实例：${meta.instanceName}${meta.mcVersion ? `（MC ${meta.mcVersion}）` : ''}`)
+    head.push(`服务器：${meta.instanceName}${meta.mcVersion ? `（MC ${meta.mcVersion}）` : ''}`)
   head.push(`时间：${new Date(meta.nowMs).toISOString()}`)
   const lines = checks.map((c) => `- ${c.name}：${c.verdict}｜${c.basis}`)
   return [...head, '', ...lines].join('\n')
+}
+
+function CheckLink({ action }: { action: { label: string; to: string } }) {
+  const className =
+    'shrink-0 text-mcs-xs font-medium text-mcs-accent-fg underline-offset-2 hover:underline'
+  // 页内锚点用原生 <a>：路由的 pushState 不会滚动（本仓未挂 ScrollRestoration），
+  // 用 <Link to="#…"> 只会改地址栏，用户点了没反应；跨页跳转才走路由
+  return action.to.startsWith('#') ? (
+    <a href={action.to} className={className}>
+      {action.label}
+    </a>
+  ) : (
+    <Link to={action.to} className={className}>
+      {action.label}
+    </Link>
+  )
 }
 
 function CheckRow({ check }: { check: Check }) {
@@ -425,24 +474,12 @@ function CheckRow({ check }: { check: Check }) {
         </p>
         <p className="text-mcs-xs break-all text-mcs-text-muted">{check.basis}</p>
       </div>
-      {check.action &&
-        // 页内锚点用原生 <a>：路由的 pushState 不会滚动（本仓未挂 ScrollRestoration），
-        // 用 <Link to="#…"> 只会改地址栏，用户点了没反应；跨页跳转才走路由
-        (check.action.to.startsWith('#') ? (
-          <a
-            href={check.action.to}
-            className="shrink-0 text-mcs-xs font-medium text-mcs-accent-fg underline-offset-2 hover:underline"
-          >
-            {check.action.label}
-          </a>
-        ) : (
-          <Link
-            to={check.action.to}
-            className="shrink-0 text-mcs-xs font-medium text-mcs-accent-fg underline-offset-2 hover:underline"
-          >
-            {check.action.label}
-          </Link>
-        ))}
+      {(check.action || check.secondaryAction) && (
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          {check.action && <CheckLink action={check.action} />}
+          {check.secondaryAction && <CheckLink action={check.secondaryAction} />}
+        </div>
+      )}
     </li>
   )
 }
@@ -545,6 +582,373 @@ function SelfCheckCard({
   )
 }
 
+// ── 免配置探测（Server List Ping）────────────────────────────────────────────
+
+const PING_STATE: Record<ServerPing['state'], { tone: ChipTone; label: string }> = {
+  ok: { tone: 'success', label: '响应正常' },
+  refused: { tone: 'warning', label: '端口拒绝连接' },
+  timeout: { tone: 'warning', label: '连接超时' },
+  invalid: { tone: 'warning', label: '响应不可识别' },
+  not_running: { tone: 'muted', label: '服务器未运行' },
+}
+
+const PING_FAILURE_HINT: Record<Exclude<ServerPing['state'], 'ok'>, string> = {
+  refused: '端口没有在监听：服务器可能未启动，或已被别的程序占用。',
+  timeout: '连接没有回应：服务器可能仍在启动，或网络/防火墙拦住了这条连接。',
+  invalid: '端口上有响应，但不是 Minecraft 状态协议——可能连到了别的服务。',
+  not_running: '面板记录的运行状态是未运行；启动服务器后再探测。',
+}
+
+/** 从 "Paper 1.21.4" / "1.21.4" 这类自述名里取版本号，取不到返回 null */
+function reportedVersion(name: string): string | null {
+  return name.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? null
+}
+
+/**
+ * Server List Ping 的显式入口。
+ *
+ * 它只回答「游戏端口上是不是一个能自述状态的 MC 服务端」，不替代 RCON/MSMP：
+ * 零配置是它的价值，也是它的边界（不能执行命令、拿不到完整名单）。
+ * 结果不自动刷新——每次点按都是一次新的实时探测，页面上写明这一点。
+ */
+function ServerPingCard({
+  instanceId,
+  status,
+}: {
+  instanceId: string | null
+  status?: InstanceStatus
+}) {
+  const config = useConnectionStore()
+  const mutation = useMutation({
+    mutationFn: () => apiPingServer(config, instanceId ?? ''),
+  })
+  const result = mutation.data
+  const state = result ? PING_STATE[result.state] : null
+  const reported = result?.version ? reportedVersion(result.version.name) : null
+  // 版本对不上时不能只说「不一致」：面板记录可能滞后，服务器自述才是端口上的事实。
+  // compareVersions 的 null 是「不可解析」，不是「不相等」——把它当不一致会凭空造告警
+  const versionCmp =
+    reported && status?.mcVersion ? compareVersions(reported, status.mcVersion) : null
+  const mismatch = versionCmp !== null && versionCmp !== 0
+
+  return (
+    <Card data-testid="server-ping" className="flex flex-col gap-3">
+      <CardHeader className="flex-row items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">
+          <Radar className="size-4 text-mcs-text-muted" aria-hidden="true" />
+          免配置状态探测
+        </CardTitle>
+        {state && <StatusPill tone={state.tone}>{state.label}</StatusPill>}
+      </CardHeader>
+      <CardBody className="flex flex-col gap-3">
+        <p className="text-mcs-xs text-mcs-text-muted">
+          直接向游戏端口发一次 Server List Ping（无需 RCON / MSMP、无需配置），读取服务器自述的
+          版本、MOTD 与在线数。只读，不会执行任何命令；每次点按都是一次新的实时探测。
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => mutation.mutate()}
+            disabled={!instanceId || mutation.isPending}
+          >
+            {mutation.isPending ? '正在探测…' : '探测服务器列表信息'}
+          </Button>
+          {!instanceId && (
+            <span className="text-mcs-xs text-mcs-text-muted">先在顶栏选择一台服务器</span>
+          )}
+          {result?.checkedAt && (
+            <span className="text-mcs-xs text-mcs-text-muted">
+              探测于 {new Date(result.checkedAt).toLocaleTimeString('zh-CN')}
+            </span>
+          )}
+        </div>
+
+        {mutation.isError && (
+          <NoticeBanner variant="error" role="alert">
+            探测请求失败：{getFriendlyErrorText(mutation.error)}
+          </NoticeBanner>
+        )}
+
+        {result && result.state !== 'ok' && (
+          <NoticeBanner variant={result.state === 'not_running' ? 'neutral' : 'warning'}>
+            <span className="font-medium">{state?.label}</span>
+            {result.error ? ` · ${result.error}` : ''}
+            <span className="text-mcs-text-muted"> {PING_FAILURE_HINT[result.state]}</span>
+          </NoticeBanner>
+        )}
+
+        {result?.state === 'ok' && (
+          <div className="flex flex-col gap-2">
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-mcs-xs">
+              <div className="col-span-2 flex flex-wrap items-baseline gap-x-2">
+                <dt className="text-mcs-text-muted">服务器自述版本</dt>
+                <dd className="font-mono text-mcs-text-default">
+                  {result.version
+                    ? `${result.version.name}（协议 ${result.version.protocol}）`
+                    : '未提供'}
+                </dd>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <dt className="text-mcs-text-muted">在线</dt>
+                <dd className="text-mcs-text-default">
+                  {result.players ? `${result.players.online} / ${result.players.max}` : '未提供'}
+                </dd>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <dt className="text-mcs-text-muted">延迟</dt>
+                <dd className="font-mono text-mcs-text-default">
+                  {result.latencyMs == null ? '—' : `${result.latencyMs} ms`}
+                </dd>
+              </div>
+            </dl>
+
+            {result.players && result.players.sample.length > 0 && (
+              <p className="text-mcs-xs text-mcs-text-muted">
+                采样玩家：{result.players.sample.map((p) => p.name).join('、')}
+              </p>
+            )}
+
+            {result.motd && (
+              <p className="rounded-mcs-sm bg-mcs-bg-inset p-2 text-mcs-xs whitespace-pre-wrap text-mcs-text-default">
+                {result.motd}
+              </p>
+            )}
+
+            {mismatch && (
+              <NoticeBanner variant="warning">
+                服务器自述版本是 <span className="font-mono">{reported}</span>，面板记录的是{' '}
+                <span className="font-mono">{status?.mcVersion}</span>。以服务器实际响应为准；
+                面板记录可能滞后于手工替换的 jar。
+              </NoticeBanner>
+            )}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  )
+}
+
+// ── 线程转储 ────────────────────────────────────────────────────────────────
+
+const THREAD_DUMP_STATE: Record<
+  ThreadDump['state'],
+  { tone: 'success' | 'warning'; label: string }
+> = {
+  collected: { tone: 'success', label: '已获取' },
+  requested: { tone: 'warning', label: '已请求' },
+  unsupported: { tone: 'warning', label: '不可用' },
+}
+
+/**
+ * 线程转储卡：服务器卡住 / TPS 归零时，让 JVM 自己把线程栈打到 stdout。
+ *
+ * 这是 RCON / MSMP 之外的排障通道：命令通道依赖服务端应用线程，线程卡死时它也可能不响应；
+ * SIGQUIT/SIGBREAK 由 JVM 直接处理，只要进程还活着就能产出。
+ */
+function ThreadDumpCard({
+  instanceId,
+  status,
+}: {
+  instanceId: string | null
+  status: InstanceStatus | undefined
+}) {
+  const config = useConnectionStore()
+  const mutation = useMutation({
+    mutationFn: () => apiThreadDump(config, instanceId ?? ''),
+  })
+  const result = mutation.data
+  const state = result ? THREAD_DUMP_STATE[result.state] : null
+
+  const handleCopy = async () => {
+    if (!result || result.lines.length === 0) return
+    const ok = await copyText(result.lines.join('\n'))
+    if (ok) toast.success('线程转储已复制')
+    else toast.error('复制失败，请手动选择文本')
+  }
+
+  return (
+    <Card data-testid="thread-dump" className="flex flex-col gap-3">
+      <CardHeader className="flex-row items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">
+          <FileWarning className="size-4 text-mcs-text-muted" aria-hidden="true" />
+          线程转储
+        </CardTitle>
+        {state && <StatusPill tone={state.tone}>{state.label}</StatusPill>}
+      </CardHeader>
+      <CardBody className="flex flex-col gap-3">
+        <p className="text-mcs-xs text-mcs-text-muted">
+          服务器卡住、TPS 掉零或怀疑死锁时用。向 JVM 发一次 Ctrl+Break /
+          SIGQUIT，它会自己把全部线程栈打进 控制台日志，不需要
+          RCON、也不需要额外工具；只读取线程状态，不会停止服务器。
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => mutation.mutate()}
+            disabled={!instanceId || mutation.isPending || (status != null && !status.isRunning)}
+          >
+            {mutation.isPending ? '正在获取…' : '生成线程转储'}
+          </Button>
+          {!instanceId && (
+            <span className="text-mcs-xs text-mcs-text-muted">先在顶栏选择一台服务器</span>
+          )}
+          {instanceId && !status && (
+            <span className="text-mcs-xs text-mcs-text-muted">
+              读不到服务器状态；仍可尝试（服务端会拒绝未运行）
+            </span>
+          )}
+          {instanceId && status && !status.isRunning && (
+            <span className="text-mcs-xs text-mcs-text-muted">服务器未运行，无法生成</span>
+          )}
+          {result?.lines.length ? (
+            <Button size="xs" variant="ghost" onClick={() => void handleCopy()}>
+              <ClipboardCopy aria-hidden />
+              复制
+            </Button>
+          ) : null}
+        </div>
+
+        {mutation.isError && (
+          <NoticeBanner variant="error" role="alert">
+            线程转储请求失败：{getFriendlyErrorText(mutation.error)}
+          </NoticeBanner>
+        )}
+
+        {result && result.state !== 'collected' && (
+          <NoticeBanner variant="warning">
+            <span className="font-medium">{state?.label}</span>
+            {result.message ? ` · ${result.message}` : ''}
+          </NoticeBanner>
+        )}
+
+        {result?.state === 'collected' && (
+          <div className="flex flex-col gap-2">
+            <p className="text-mcs-xs text-mcs-text-muted">
+              共 {result.lines.length} 行，来自进程 {result.pid}
+            </p>
+            <pre
+              tabIndex={0}
+              aria-label="线程转储输出"
+              className="max-h-80 overflow-auto rounded-mcs-sm bg-mcs-bg-inset p-2 font-mono text-mcs-xs whitespace-pre text-mcs-text-default focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-mcs-focus-ring"
+            >
+              {result.lines.join('\n')}
+            </pre>
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  )
+}
+
+// ── 归档日志搜索 ─────────────────────────────────────────────────────────────
+
+/**
+ * 归档日志搜索：`logs/*.log.gz` 是「昨天/上次崩之前报了什么」的载体，当前运行日志
+ * 已有实时终端。搜索只在本机解压匹配，不上传任何内容。
+ */
+function LogSearchCard({ instanceId }: { instanceId: string | null }) {
+  const config = useConnectionStore()
+  const [query, setQuery] = useState('')
+  const [submitted, setSubmitted] = useState('')
+  const mutation = useMutation({
+    mutationFn: (q: string) => apiSearchLogs(config, instanceId ?? '', q),
+  })
+  const result = mutation.data
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    const q = query.trim()
+    if (q.length < 2 || !instanceId) return
+    setSubmitted(q)
+    mutation.mutate(q)
+  }
+
+  return (
+    <Card data-testid="log-search" className="flex flex-col gap-3">
+      <CardHeader className="flex-row items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">
+          <Search className="size-4 text-mcs-text-muted" aria-hidden="true" />
+          归档日志搜索
+        </CardTitle>
+      </CardHeader>
+      <CardBody className="flex flex-col gap-3">
+        <p className="text-mcs-xs text-mcs-text-muted">
+          在 logs/*.log.gz
+          里找历史行（当前运行日志看仪表盘终端）。只在本机解压与匹配，不上传任何内容； 最多扫描最近
+          20 个归档，命中过多时只返回前 50 条。
+        </p>
+
+        <form className="flex flex-wrap items-center gap-2" onSubmit={handleSubmit}>
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="输入关键字（至少 2 个字符）…"
+            aria-label="搜索归档日志"
+            className="h-7 w-64"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            variant="ghost"
+            disabled={!instanceId || query.trim().length < 2 || mutation.isPending}
+          >
+            {mutation.isPending ? '搜索中…' : '搜索'}
+          </Button>
+          {!instanceId && (
+            <span className="text-mcs-xs text-mcs-text-muted">先在顶栏选择一台服务器</span>
+          )}
+        </form>
+
+        {mutation.isError && (
+          <NoticeBanner variant="error" role="alert">
+            搜索失败：{getFriendlyErrorText(mutation.error)}
+          </NoticeBanner>
+        )}
+
+        {result && (
+          <div className="flex flex-col gap-2">
+            <p className="text-mcs-xs text-mcs-text-muted">
+              扫描 {result.scannedFiles} 个归档，命中 {result.matches.length} 条
+              {result.truncated ? '（结果已截断，还有更多）' : ''}
+            </p>
+            {result.matches.length > 0 ? (
+              <ul
+                tabIndex={0}
+                aria-label="归档日志搜索结果"
+                className="flex max-h-80 flex-col gap-1 overflow-y-auto rounded-mcs-sm bg-mcs-bg-inset p-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-mcs-focus-ring"
+              >
+                {result.matches.map((match) => (
+                  <li
+                    key={`${match.file}-${match.line}`}
+                    className="flex min-w-0 flex-col gap-0.5 border-b border-mcs-border-subtle pb-1 last:border-b-0 last:pb-0"
+                  >
+                    <span className="font-mono text-mcs-2xs text-mcs-text-muted">
+                      {match.file}:{match.line}
+                    </span>
+                    <span className="font-mono text-mcs-xs break-all whitespace-pre-wrap text-mcs-text-default">
+                      {match.text}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-mcs-xs text-mcs-text-muted">
+                {result.scannedFiles === 0
+                  ? '没有扫描到可读归档（目录为空、读不到或文件损坏）'
+                  : `没有匹配「${submitted}」的行`}
+              </p>
+            )}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  )
+}
+
 // ── 崩溃历史 ────────────────────────────────────────────────────────────────
 
 const KIND_LABEL: Record<string, string> = {
@@ -633,8 +1037,8 @@ function CrashHistorySection({
           {!instanceId ? (
             <EmptyState
               icon={History}
-              title="未选择实例"
-              hint="崩溃历史按实例记录，先在顶栏选一个"
+              title="未选择服务器"
+              hint="崩溃历史按服务器记录，先在顶栏选一个"
             />
           ) : !history ? (
             <p className="text-mcs-xs text-mcs-text-muted">读取中…</p>
@@ -887,6 +1291,17 @@ export function DiagnosticsPanel({ targetInstanceId }: { targetInstanceId?: stri
         panelVersion={__APP_VERSION__}
         nowMs={nowMs}
       />
+      <ServerPingCard
+        key={`server-ping-${instanceId ?? 'no-instance'}`}
+        instanceId={instanceId}
+        status={statusQuery.data}
+      />
+      <ThreadDumpCard
+        key={`thread-dump-${instanceId ?? 'no-instance'}`}
+        instanceId={instanceId}
+        status={statusQuery.data}
+      />
+      <LogSearchCard key={`log-search-${instanceId ?? 'no-instance'}`} instanceId={instanceId} />
       <CrashHistorySection
         key={instanceId}
         instanceId={instanceId}

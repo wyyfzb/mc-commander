@@ -15,7 +15,6 @@ import type {
   OverviewData,
   PanelErrors,
   Player,
-  PushChannelState,
   ServerProperties,
   SystemStats,
   WorldInfo,
@@ -49,11 +48,11 @@ export const mockOverview: OverviewData = {
   systemMemoryPercent: 26.3,
   totalMemory: 16,
   freeMemory: 11.8,
-  // 该实例已分配 2G：部署向导扣掉它后才算「还能给新实例多少」
+  // 该服务器已分配 2G：部署向导扣掉它后才算「还能给新服务器多少」
   instances: [
     {
       id: 'demo',
-      name: '演示实例',
+      name: '演示服务器',
       isRunning: true,
       startupState: 'ready',
       playerCount: 0,
@@ -88,10 +87,10 @@ function ok<T>(data: T) {
   })
 }
 
-/** 实例详情 mock（可运行实例；TPS 健康 20） */
+/** 服务器详情 mock（可运行服务器；TPS 健康 20） */
 export const mockInstanceStatus: InstanceStatus = {
   id: 'demo',
-  name: '演示实例',
+  name: '演示服务器',
   isRunning: true,
   startupState: 'ready',
   capabilities: { rcon: true, msmp: false, msmpPush: false },
@@ -395,24 +394,13 @@ export const mockPanelErrors: PanelErrors = {
     {
       time: '2026-10-05T07:20:11.000Z',
       level: 'ERROR',
-      message: '升级实例失败：jar 校验不通过\n  at verifyJar (services/upgrade.service.js:120)',
+      message: '升级服务器失败：jar 校验不通过\n  at verifyJar (services/upgrade.service.js:120)',
     },
     // 两条都用 ERROR：写入侧只在 level==='error' 时落盘，这个文件里不会出现 WARN 行
     { time: '2026-10-05T06:02:44.000Z', level: 'ERROR', message: '备份校验失败：文件摘要不匹配' },
   ],
   hasMore: false,
   logFile: '/srv/panel/data/logs/error.log',
-}
-
-/** 推送通道状态的 mock 基座：与 mockProperties 同一组字段口径（通道关闭、无 secret）。
- *  `tlsEnabled` 取 true＝键缺失时 MC 的默认值：`tls=false + 无 secret` 那个组合现实中不可达
- *  （面板只在开启时写 tls=false，那次也必然生成 secret） */
-export const mockPushChannel: PushChannelState = {
-  enabled: false,
-  tlsEnabled: true,
-  host: 'localhost',
-  port: 0,
-  secretConfigured: false,
 }
 
 export const mockProperties: ServerProperties = {
@@ -644,7 +632,7 @@ export const deployCancelMock: { notInFlight: boolean; lastBody: { instanceId?: 
  */
 export const deployStatusMock: { active: boolean } = { active: false }
 
-/** 实例列表运行态开关（测试注入：false → 卡片显示启动按钮，供 EULA 首启用例） */
+/** 服务器列表运行态开关（测试注入：false → 卡片显示启动按钮，供 EULA 首启用例） */
 export const instanceListMock = { running: true }
 
 /**
@@ -663,7 +651,7 @@ export const eulaMock = { shouldFail: false, calls: 0 }
 /**
  * 卸载开关（测试注入）：retainedBackupCount=0 走服务端 409 前置清单校验分支；
  * bodies 记录每次请求体，供断言二次确认带上了 acknowledgeIrreversible；
- * expectedName 覆盖「实例名不匹配 → 400」场景
+ * expectedName 覆盖「服务器名不匹配 → 400」场景
  */
 export const uninstallMock = {
   calls: 0,
@@ -686,7 +674,7 @@ export const upgradeCancelMock: { notInProgress: boolean; calls: number } = {
   calls: 0,
 }
 
-/** 恢复端点 mock 控制：instanceName 覆盖实例名场景（空串 = 无名称实例）；bodies 供请求体断言 */
+/** 恢复端点 mock 控制：instanceName 覆盖服务器名场景（空串 = 无名称服务器）；bodies 供请求体断言 */
 export const restoreMock: {
   instanceName: string | null
   calls: number
@@ -744,6 +732,37 @@ export const mockBackups: BackupItem[] = [
 
 /** 备份域 mock 端点（服务端 routes/backups.js 契约） */
 const backupHandlers = [
+  // 上一代存档回退：默认不可回退（服务器运行中），用例按需 use() 覆盖
+  http.get('*/api/v1/instances/:id/world-rollback', () =>
+    ok({
+      levelDat: { exists: true, sizeBytes: 1024, modifiedAt: '2026-07-02T08:00:00.000Z' },
+      levelDatOld: { exists: true, sizeBytes: 1000, modifiedAt: '2026-07-02T07:00:00.000Z' },
+      levelDatNew: { exists: false, sizeBytes: null, modifiedAt: null },
+      restorable: false,
+      reason: 'server_running',
+    }),
+  ),
+  http.post('*/api/v1/instances/:id/world-rollback', async ({ request }) => {
+    const body = (await request.json().catch(() => ({}))) as { confirm?: boolean }
+    if (body.confirm !== true) {
+      return HttpResponse.json(
+        {
+          status: 'error',
+          code: 40000,
+          message: '需在请求体确认 confirm=true',
+          details: null,
+          timestamp: new Date().toISOString(),
+        },
+        { status: 400 },
+      )
+    }
+    return ok({
+      restored: true,
+      worldName: 'world',
+      safetyFile: 'level.dat.before-rollback-2026-07-02T08-00-00-000Z',
+      restoredAt: '2026-07-02T08:00:00.000Z',
+    })
+  }),
   http.get('*/api/v1/instances/:id/backups', () => ok(backupItemSchema.array().parse(mockBackups))),
   // 归档清点/挂载必须排在 `/backups/:id` 之前：MSW 首个匹配胜出，而 `:id` 是通配段，
   // 排在前面会把 `/backups/archived` 当详情查询吃掉（返回 404 → 面板渲染清点失败）
@@ -799,7 +818,7 @@ const backupHandlers = [
         {
           status: 'error',
           code: 40017,
-          message: '需在请求体提供 confirmName 且与该备份所属实例名完全一致才能恢复',
+          message: '需在请求体提供 confirmName 且与该备份所属服务器名完全一致才能恢复',
           details: null,
           timestamp: new Date().toISOString(),
         },
@@ -856,6 +875,10 @@ const playerHandlers = [
 export const handlers = [
   ...playerHandlers,
   ...backupHandlers,
+  // 收件箱默认空态：顶栏徽标查询在多数页面测试里都会挂载，未接拦截会变成未处理请求
+  http.get('*/api/v1/notifications', () => ok({ items: [], unreadCount: 0, hasMore: false })),
+  http.post('*/api/v1/notifications/read', () => ok({ updated: 0 })),
+  http.post('*/api/v1/notifications/read-all', () => ok({ updated: 0 })),
   // 任务执行历史（编辑对话框最近执行时间线；结构占位，虚构任务数据）
   http.get('*/api/v1/tasks/:id/history', () =>
     ok(
@@ -933,34 +956,34 @@ export const handlers = [
     ]),
   ),
   http.get('*/api/v1/instances/:id', () => ok(instanceStatusSchema.parse(mockInstanceStatus))),
-  // DELETE /instances/:id 卸载：实例名确认由服务端强制（前端输入框只是 UX）；
+  // DELETE /instances/:id 卸载：服务器名确认由服务端强制（前端输入框只是 UX）；
   // 备份清单为空时还必须带 acknowledgeIrreversible（与 routes/status.js 同语义）
   http.delete('*/api/v1/instances/:id', async ({ request }) => {
     uninstallMock.calls += 1
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
     uninstallMock.bodies.push(body)
     const expectedName = uninstallMock.expectedName ?? mockInstanceStatus.name
-    // 与服务端同口径：两侧 trim 后比对（兼容库里带首尾空白的旧实例名）
+    // 与服务端同口径：两侧 trim 后比对（兼容库里带首尾空白的旧服务器名）
     if (typeof body.confirmName !== 'string' || body.confirmName.trim() !== expectedName.trim()) {
       return HttpResponse.json(
         {
           status: 'error',
           code: 40016,
-          message: '需在请求体提供 confirmName 且与实例名完全一致才能卸载实例',
+          message: '需在请求体提供 confirmName 且与服务器名完全一致才能卸载服务器',
           details: null,
           timestamp: new Date().toISOString(),
         },
         { status: 400 },
       )
     }
-    // 与服务端同口径：空名实例的实例名确认空转 → 额外要求 acknowledgeIrreversible（40916）
+    // 与服务端同口径：空名服务器的服务器名确认空转 → 额外要求 acknowledgeIrreversible（40916）
     if (expectedName.trim() === '' && body.acknowledgeIrreversible !== true) {
       return HttpResponse.json(
         {
           status: 'error',
           code: 40916,
           message:
-            '该实例无名称，名称确认不构成有效确认；确认后请携带 acknowledgeIrreversible=true 重试',
+            '该服务器无名称，名称确认不构成有效确认；确认后请携带 acknowledgeIrreversible=true 重试',
           details: null,
           timestamp: new Date().toISOString(),
         },
@@ -973,7 +996,7 @@ export const handlers = [
           status: 'error',
           code: 40914,
           message:
-            '该实例没有任何备份，删除后世界数据与配置不可恢复；确认后请携带 acknowledgeIrreversible=true 重试',
+            '该服务器没有任何备份，删除后世界数据与配置不可恢复；确认后请携带 acknowledgeIrreversible=true 重试',
           details: null,
           timestamp: new Date().toISOString(),
         },
@@ -990,7 +1013,7 @@ export const handlers = [
       ),
     })
   }),
-  // PUT /instances/:id 实例配置更新（实例设置弹窗；回显提交字段，结构占位）
+  // PUT /instances/:id 服务器配置更新（服务器设置弹窗；回显提交字段，结构占位）
   http.put('*/api/v1/instances/:id', async ({ request, params }) => {
     const body = (await request.json()) as Record<string, unknown>
     return ok({ ...mockInstanceStatus, id: String(params.id), ...body })
@@ -1073,11 +1096,6 @@ export const handlers = [
   http.get('*/api/v1/instances/:id/world', () => ok(mockWorldInfo)),
   http.get('*/api/v1/instances/:id/properties', () => ok(mockProperties)),
   http.put('*/api/v1/instances/:id/properties', () => ok({ restartRequired: [] })),
-  // 推送通道（MSMP）状态：mock 里通道是关的，与 status.capabilities 的 msmp/msmpPush=false 同一套说法
-  http.get('*/api/v1/instances/:id/push-channel', () => ok(mockPushChannel)),
-  http.post('*/api/v1/instances/:id/push-channel', () =>
-    ok({ enabled: true, restartRequired: true, secretGenerated: true }),
-  ),
   http.get('*/api/v1/instances/:id/crash-reports', () =>
     ok({ items: mockCrashHistory, total: mockCrashHistory.length, hasMore: false }),
   ),
@@ -1200,7 +1218,7 @@ export const handlers = [
     deployMock.lastBody = body
     return ok({
       id: 'inst-deploy-001',
-      name: body.instanceName ?? '新实例',
+      name: body.instanceName ?? '新服务器',
       type: body.type ?? 'paper',
       mcVersion: body.mcVersion ?? '1.21.4',
       javaVersion: '21',

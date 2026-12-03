@@ -3,6 +3,7 @@ import { deployProgressSchema, upgradeStageSchema } from './deploy'
 import { systemStatsSchema } from './system'
 import { scheduledTaskTypeSchema } from './task'
 import { instanceStartupStateSchema } from './instance'
+import { wsNotificationsChangedPayloadSchema } from './notification'
 
 export const WS_EVENT_TYPES = [
   'log',
@@ -47,6 +48,9 @@ export const WS_EVENT_TYPES = [
   'upgradeFailed',
   'upgradeCancelled',
   'systemStatsUpdate',
+  // 收件箱变化信号：不带正文/计数，也不是实例事件（不参与实例游标与断线重放），
+  // 客户端收到后重取 REST；只发 admin
+  'notificationsChanged',
   'error',
 ] as const
 
@@ -463,6 +467,9 @@ export const WS_EVENT_KINDS: Readonly<Record<WsEventType, WsEventKind>> = {
   upgradeComplete: 'event',
   upgradeFailed: 'event',
   upgradeCancelled: 'event',
+  // 信号本身是「发生过的失效通知」：丢一条只是晚一点重取，客户端在连接/回焦时
+  // 本就会取一次 REST，不另立状态恢复路径
+  notificationsChanged: 'event',
   error: 'event',
 }
 
@@ -545,6 +552,9 @@ export const WS_PAYLOAD_SCHEMAS: Readonly<Record<WsEventType, z.ZodTypeAny>> = {
 
   // ── 主机读数 ──
   systemStatsUpdate: wsSystemStatsPayloadSchema,
+
+  // ── 收件箱变化信号 ──
+  notificationsChanged: wsNotificationsChangedPayloadSchema,
 }
 
 export type WsEventType = (typeof WS_EVENT_TYPES)[number]

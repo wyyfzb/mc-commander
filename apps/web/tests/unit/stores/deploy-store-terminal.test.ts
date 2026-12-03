@@ -19,7 +19,7 @@ beforeEach(() => {
 })
 
 describe('useDeployStore 终态收敛', () => {
-  it('在途进度：deploying 与门控同真，实例归属随事件透传', () => {
+  it('在途进度：deploying 与门控同真，服务器归属随事件透传', () => {
     useDeployStore.getState().applyDeployProgress(inFlight)
     const s = useDeployStore.getState()
     expect(s.progress?.instanceId).toBe('paper-abc1')
@@ -70,13 +70,13 @@ describe('useDeployStore 终态收敛', () => {
       percent: 0,
       transferred: 0,
       total: 0,
-      error: '实例目录未能删除（EBUSY: resource busy）',
+      error: '服务器目录未能删除（EBUSY: resource busy）',
     })
     // POST 回声晚于 WS 终态到达：两者对同一终态的描述必须一致
     useDeployStore.getState().finishDeploy({ ok: false, cancelled: true })
 
     expect(useDeployStore.getState().progress?.error).toBe(
-      '实例目录未能删除（EBUSY: resource busy）',
+      '服务器目录未能删除（EBUSY: resource busy）',
     )
   })
 
@@ -86,10 +86,10 @@ describe('useDeployStore 终态收敛', () => {
     useDeployStore.getState().finishDeploy({
       ok: false,
       cancelled: true,
-      error: '实例目录未能删除（EBUSY: resource busy）',
+      error: '服务器目录未能删除（EBUSY: resource busy）',
     })
     expect(useDeployStore.getState().progress?.error).toBe(
-      '实例目录未能删除（EBUSY: resource busy）',
+      '服务器目录未能删除（EBUSY: resource busy）',
     )
   })
 

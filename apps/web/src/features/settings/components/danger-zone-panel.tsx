@@ -62,7 +62,7 @@ const BROWSER_STORAGE_KEYS = [
   'mcs-deploy-mock',
 ]
 
-/** 断线补齐游标按实例分键（`mcs-ws-last-event-<实例 id>`），裸键本身从不写入 */
+/** 断线补齐游标按服务器分键（`mcs-ws-last-event-<服务器 id>`），裸键本身从不写入 */
 const WS_CURSOR_KEY_PREFIX = 'mcs-ws-last-event-'
 
 /** 面板碰不到的三件事：云控制台的端口、设备里的证书、别的浏览器里的登录凭据。删除前后共用一份，否则两处措辞必然分叉 */
@@ -160,7 +160,7 @@ export function DangerZonePanel({
         </CardHeader>
         <CardBody className="flex flex-col gap-3">
           <p className="text-mcs-sm text-mcs-text-default">
-            停止面板服务。服务器实例、存档、备份、配置
+            停止面板服务。服务器、存档、备份、配置
             <strong className="font-semibold">全部保留</strong>，随时可以重新启动。
           </p>
           <div>
@@ -186,7 +186,7 @@ export function DangerZonePanel({
         </CardHeader>
         <CardBody className="flex flex-col gap-3">
           <p className="text-mcs-sm text-mcs-text-default">
-            把全部服务器实例与备份打包成一个压缩包下载。换机器时把它拷到新机器解压即可，
+            把全部服务器与备份打包成一个压缩包下载。换机器时把它拷到新机器解压即可，
             原数据不受影响。
           </p>
           <div>
@@ -201,7 +201,7 @@ export function DangerZonePanel({
           </div>
           {!loading && !hasData && (
             <p className="text-mcs-xs text-mcs-text-muted">
-              当前没有实例或备份可导出。部署第一个实例后这里会变成可下载。
+              当前没有服务器或备份可导出。部署第一个服务器后这里会变成可下载。
             </p>
           )}
         </CardBody>
@@ -214,7 +214,7 @@ export function DangerZonePanel({
           <CardTitle className="flex items-center gap-1.5">
             数据存放位置
             <InfoHint label="关于数据位置">
-              面板把实例、数据库与备份分别放在三个目录里。系统盘快满时可以把它们搬到更大的数据盘。
+              面板把服务器、数据库与备份分别放在三个目录里。系统盘快满时可以把它们搬到更大的数据盘。
             </InfoHint>
           </CardTitle>
         </CardHeader>
@@ -300,7 +300,7 @@ export function DangerZonePanel({
               </ul>
             ) : (
               <p className="text-mcs-xs text-mcs-text-muted">
-                当前没有任何实例或备份数据，删除不会丢失存档。
+                当前没有任何服务器或备份数据，删除不会丢失存档。
               </p>
             )}
           </div>
@@ -388,7 +388,7 @@ const GONE_AFTER_FAILURES = 2
 /**
  * 面板还活着但已经过去这么久 ⇒ 这次删除没有生效。
  *
- * 清理脚本先停实例（最多等 20 秒落盘）再停面板，正常情况下两分钟内页面必然断开；
+ * 清理脚本先停服务器（最多等 20 秒落盘）再停面板，正常情况下两分钟内页面必然断开；
  * 超过这个时长还在，就不是「还在跑」而是「没跑起来」。
  */
 const STUCK_AFTER_MS = 90_000

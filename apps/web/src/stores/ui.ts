@@ -39,11 +39,11 @@ interface UiState {
   notificationsOpen: boolean
   /** 移动端侧栏抽屉开合（<768px 窄屏；桌面端不使用） */
   mobileNavOpen: boolean
-  /** 末尾日志弹窗（崩溃/熔断 toast「查看末尾日志」入口；存实例 id，null=关） */
+  /** 末尾日志弹窗（崩溃/熔断 toast「查看末尾日志」入口；存服务器 id，null=关） */
   lastOutputInstanceId: string | null
   /**
-   * 性能诊断 Sheet（告警条 / 崩溃卡 / 实例卡三个入口；存**目标实例 id**，null=关）。
-   * 存 id 而非布尔：入口可能来自别的实例的上下文，读当前选中实例会静默查错服务器。
+   * 性能诊断 Sheet（告警条 / 崩溃卡 / 服务器卡三个入口；存**目标服务器 id**，null=关）。
+   * 存 id 而非布尔：入口可能来自别的服务器的上下文，读当前选中服务器会静默查错服务器。
    */
   perfSheetInstanceId: string | null
   /** 终端自动滚动（B5：新日志自动滚动到底部；关闭后不跟随） */

@@ -97,10 +97,12 @@ test.describe('玩家页', () => {
   })
 
   /**
-   * 目录按实例 mcVersion（mock 为 1.21.4）过滤：26.x 物品不进货架，搜索也只给出版本原因。
+   * 目录按服务器 mcVersion（mock 为 1.21.4）过滤：26.x 物品不进货架，搜索也只给出版本原因。
    * 这条锁的是「面板知道版本就替用户判掉」，而不是把判断留到点击后的 toast。
    */
-  test('给予目录按实例版本过滤：1.21.4 下 26.x 物品不出现、搜索给出版本原因', async ({ page }) => {
+  test('给予目录按服务器版本过滤：1.21.4 下 26.x 物品不出现、搜索给出版本原因', async ({
+    page,
+  }) => {
     await setupConnection(page)
     await page.goto('/players')
     await page.getByText('Steve').first().click()

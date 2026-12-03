@@ -1,17 +1,17 @@
 /**
- * InstanceCards —— 实例卡片网格
+ * InstanceCards —— 服务器卡片网格
  * - 网格列数见 INSTANCE_GRID_CLASS（与加载骨架共用同一声明）
  * - 卡片：就绪状态点 + 名称 + 「当前」accent 徽章（currentId 命中）
  *   + 「待重启」warning 徽章（面板已改、重启后生效，见 stores/restart-pending）
  *   + 副行显示就绪状态与数据刷新时机，仅就绪时显示在线人数
  *   + 版本 mono 徽章（detailStatuses[id]?.mcVersion，组件内不查询；详情在途时仅该卡骨架占位）
  *   + 指标行（在线/TPS/内存/世界大小，detailStatuses 数据，缺省 —；TPS 按 lib/mc-tps 分级上色）
- *   + 操作（收敛）：主操作最多两个——启停（busyId 防重复触发）/ 切换（非当前实例），
- *     配置、升级、卸载收进「操作菜单」（弹窗类与破坏性操作，低频；卸载另有输入实例名的强确认）
- * - 空态：「暂无已安装的实例」+「部署新实例」按钮（onDeploy 与页面头部入口共用）
+ *   + 操作（收敛）：主操作最多两个——启停（busyId 防重复触发）/ 切换（非当前服务器），
+ *     配置、升级、卸载收进「操作菜单」（弹窗类与破坏性操作，低频；卸载另有输入服务器名的强确认）
+ * - 空态：「暂无已安装的服务器」+「部署新服务器」按钮（onDeploy 与页面头部入口共用）
  * - 设计纪律：实底卡 + --mcs-* 语义 token，禁硬编码色值/间距/圆角
  *
- * 实例级事实（运行状态、数据刷新时机、低 TPS、待重启）在屏上的常驻落点就是本卡：
+ * 服务器级事实（运行状态、数据刷新时机、低 TPS、待重启）在屏上的常驻落点就是本卡：
  * 外壳（顶栏 / 侧栏）只承载全局事实，否则同一个槽位会在不同视口切换属性、用户只能靠猜
  * （串用现场见 app-topbar 的注释）。刷新时机的判据与文案唯一声明源是 lib/instance-refresh。
  */
@@ -67,7 +67,7 @@ import type { InstanceStatus, InstanceSummary } from '@/api/types'
 import { INSTANCE_LIFECYCLE, instanceLifecycle } from '../fleet-health'
 
 /**
- * 实例网格列数（唯一声明源：真实网格与加载骨架共用，防止骨架列数与真实布局分叉）
+ * 服务器网格列数（唯一声明源：真实网格与加载骨架共用，防止骨架列数与真实布局分叉）
  * 按**容器内容宽**切档（`@container` 由页面根声明）：视口断点在这里判不准——侧栏可折叠
  * （56px ↔ 208px），同一视口宽下内容宽差 152px：768 视口展开侧栏仅 528px，视口 `md` 判出的
  * 两列每张 258px，卡内四格指标行被压到 44px/格（"3.2 GB" 实测截断）；而 1279 视口内容
@@ -77,51 +77,51 @@ import { INSTANCE_LIFECYCLE, instanceLifecycle } from '../fleet-health'
  * 故 672px（@2xl）起两列（每张 330px，格 62px）、1024px（@5xl）起三列（每张 333px，格 63px）。
  * 低于 672px 只给一列：两列会把卡片压到 258px 级（44px/格，"3.2 GB" 实测截断），
  * 而单列拉到 660px 只是指标格变疏（144px/格），不损失信息——与仪表盘顶卡同档取舍
- * 列数不随实例数变化，骨架与真实网格永不跳变——单实例下由引导块跨两列补满整行
+ * 列数不随服务器数变化，骨架与真实网格永不跳变——单服务器下由引导块跨两列补满整行
  * （DeployGuideTile 的 `@5xl:col-span-2`，与三列档同源）
  */
 export const INSTANCE_GRID_CLASS = 'grid gap-3 @2xl:grid-cols-2 @5xl:grid-cols-3'
 
 export interface InstanceCardsProps {
-  /** 实例摘要列表（GET /instances 结果） */
+  /** 服务器摘要列表（GET /instances 结果） */
   instances: InstanceSummary[]
-  /** 当前实例 id（命中渲染「当前」徽章；非当前实例才显示切换按钮） */
+  /** 当前服务器 id（命中渲染「当前」徽章；非当前服务器才显示切换按钮） */
   currentId: string | null
   /** 逐卡详情（GET /instances/:id 结果，含 mcVersion/playerCount 等；由页面传入，组件不查询） */
   detailStatuses: Record<string, InstanceStatus>
-  /** 详情加载中的实例 id 集合（仅该卡版本徽章位置显示骨架） */
+  /** 详情加载中的服务器 id 集合（仅该卡版本徽章位置显示骨架） */
   loadingIds: ReadonlySet<string>
-  /** 详情查询失败的实例 id 集合（该卡指标区改显失败提示 + 重试，不把故障呈现成「—」） */
+  /** 详情查询失败的服务器 id 集合（该卡指标区改显失败提示 + 重试，不把故障呈现成「—」） */
   detailErrorIds: ReadonlySet<string>
-  /** 重试某实例的详情查询（详情失败卡的重试入口） */
+  /** 重试某服务器的详情查询（详情失败卡的重试入口） */
   onRetryDetail: (instanceId: string) => void
-  /** 卸载中的实例 id（该卡操作菜单的「卸载实例」项禁用 + 文案切换为「卸载中」，触发器转 spinner） */
+  /** 卸载中的服务器 id（该卡操作菜单的「卸载服务器」项禁用 + 文案切换为「卸载中」，触发器转 spinner） */
   uninstallingId: string | null
-  /** 切换当前实例 */
+  /** 切换当前服务器 */
   onSwitch: (instance: InstanceSummary) => void
-  /** 打开实例设置弹窗（页面渲染 InstanceSettingsDialog） */
+  /** 打开服务器设置弹窗（页面渲染 InstanceSettingsDialog） */
   onOpenSettings: (instance: InstanceSummary) => void
-  /** 卸载实例 */
+  /** 卸载服务器 */
   onUninstall: (instance: InstanceSummary) => void
-  /** 升级实例（已停止时可用） */
+  /** 升级服务器（已停止时可用） */
   onUpgrade: (instance: InstanceSummary) => void
-  /** 启动实例 */
+  /** 启动服务器 */
   onStart: (instance: InstanceSummary) => void
-  /** 停止实例（页面负责确认弹窗） */
+  /** 停止服务器（页面负责确认弹窗） */
   onStop: (instance: InstanceSummary) => void
-  /** 重启实例（页面负责确认弹窗） */
+  /** 重启服务器（页面负责确认弹窗） */
   onRestart: (instance: InstanceSummary) => void
   startingId: string | null
   stoppingId: string | null
   /** 本地启停指令的过渡态 */
   phaseById: Record<string, InstancePhase>
-  /** 部署新实例入口（空态按钮与页面头部共用） */
+  /** 部署新服务器入口（空态按钮与页面头部共用） */
   onDeploy: () => void
   /** 内存余量一行；null 表示暂无读数 */
   remainingMemoryText?: string | null
-  /** 现测玩家可达性；页面负责调接口并刷新该实例详情 */
+  /** 现测玩家可达性；页面负责调接口并刷新该服务器详情 */
   onCheckReachability?: (id: string) => void
-  /** 正在检测的实例 id（按钮转「检测中」并禁用） */
+  /** 正在检测的服务器 id（按钮转「检测中」并禁用） */
   checkingReachabilityId?: string | null
 }
 
@@ -161,9 +161,9 @@ export function InstanceCards({
       /* 空态（EmptyState 统一组件；保留独立卡容器描边，绿实底 CTA 对齐原默认 variant） */
       <EmptyState
         icon={Server}
-        title="暂无已安装的实例"
-        hint="使用部署向导创建第一个实例"
-        action={{ label: '部署新实例', onClick: onDeploy }}
+        title="暂无已安装的服务器"
+        hint="使用部署向导创建第一个服务器"
+        action={{ label: '部署新服务器', onClick: onDeploy }}
         actionVariant="greenFilled"
         className="h-auto rounded-mcs-md border border-mcs-border-muted bg-mcs-bg-muted py-12"
       />
@@ -210,7 +210,7 @@ export function InstanceCards({
   )
 }
 
-/** 单张实例卡：状态点 + 名称 + 徽章 + 副行 + 操作按钮 */
+/** 单张服务器卡：状态点 + 名称 + 徽章 + 副行 + 操作按钮 */
 function InstanceCard({
   instance,
   isCurrent,
@@ -274,19 +274,19 @@ function InstanceCard({
   const setPerfSheetInstanceId = useUiStore((s) => s.setPerfSheetInstanceId)
   const upgradeStage = useUpgradeStore((s) => s.progress[id]?.stage)
   const upgrading = upgradeStage != null && !isUpgradeTerminal(upgradeStage)
-  /* 待重启生效：置位在实例设置弹窗保存时，清除见下面两条（WS 事件 + 按详情判）。 */
+  /* 待重启生效：置位在服务器设置弹窗保存时，清除见下面两条（WS 事件 + 按详情判）。 */
   const restartPendingAt = useRestartPendingStore((s) => s.pending[id])
   const clearRestartPending = useRestartPendingStore((s) => s.clearPending)
-  /* 第二路清除（不依赖 WS）：非当前实例的 started 不会到本端，按已轮询到的详情判「已生效」 */
+  /* 第二路清除（不依赖 WS）：非当前服务器的 started 不会到本端，按已轮询到的详情判「已生效」 */
   useEffect(() => {
     if (restartPendingAt === undefined || !detail?.isRunning) return
     if (restartApplied(Date.now(), detail.uptime, restartPendingAt)) clearRestartPending(id)
   }, [restartPendingAt, detail?.isRunning, detail?.uptime, id, clearRestartPending])
-  /* 数据刷新时机：真值是本实例详情里的 capabilities.msmpPush，门控还要算上面板到后端的实时通道
+  /* 数据刷新时机：真值是本服务器详情里的 capabilities.msmpPush，门控还要算上面板到后端的实时通道
      （通道断了就无从判定轮询是否真在刷新）——判据与文案取自 lib/instance-refresh */
   const socketConnected = useServerStore((s) => s.socketConnected)
   const refresh = instanceRefreshMark(socketConnected, detail?.capabilities?.msmpPush)
-  /* 实例健康：低 TPS 是实例事实，不该去染顶栏的面板连接档位（那里只报连接）。
+  /* 服务器健康：低 TPS 是服务器事实，不该去染顶栏的面板连接档位（那里只报连接）。
      分级与阈值取自 lib/mc-tps（与仪表盘统计卡、低 TPS 告警同源） */
   // 列表与详情各自刷新，任何一边未就绪时都不套用详情中的游戏指标。
   const readyDetail = ready && detail?.startupState === 'ready' ? detail : undefined
@@ -308,7 +308,7 @@ function InstanceCard({
       tabIndex={-1}
       data-instance-id={id}
       className={cn(
-        // min-w-0：卡片是网格项，网格项的 min-width 默认 auto ⇒ 长实例名会把整列按 min-content 撑宽
+        // min-w-0：卡片是网格项，网格项的 min-width 默认 auto ⇒ 长服务器名会把整列按 min-content 撑宽
         // （卡内名字虽有 truncate，但外层不松绑就轮不到它截断），窄屏下表现为卡片与引导块被挤出视口
         'mcs-edge-top relative flex min-w-0 flex-col gap-3 p-4',
         className,
@@ -316,8 +316,8 @@ function InstanceCard({
         autoStartPaused && !verifyingStability && 'border-mcs-error-border',
       )}
     >
-      {/* 实例固定色相标识（非语义 identity）：贴左缘、上下各内缩 12px 的长色条（2px 宽、随卡高伸缩），
-          与首行状态点各司其职——色条说「是哪个实例」，状态点说「现在怎么样」；
+      {/* 服务器固定色相标识（非语义 identity）：贴左缘、上下各内缩 12px 的长色条（2px 宽、随卡高伸缩），
+          与首行状态点各司其职——色条说「是哪个服务器」，状态点说「现在怎么样」；
           颜色与卡片描边无关，不随之换色 */}
       <span
         data-instance-hue
@@ -363,14 +363,14 @@ function InstanceCard({
             {mcVersion}
           </StatusPill>
         ) : detailFailed ? (
-          /* 取值失败与「本来就没有版本号」必须可区分：静默消失会让用户以为实例没问题 */
+          /* 取值失败与「本来就没有版本号」必须可区分：静默消失会让用户以为服务器没问题 */
           <StatusPill tone="warning" className="text-mcs-2xs" title="版本号获取失败">
             版本未知
           </StatusPill>
         ) : null}
       </div>
 
-      {/* 副行＝实例状态事实行。待重启不放首行：首行三枚药丸不可压缩，再叠一枚会把名称压到
+      {/* 副行＝服务器状态事实行。待重启不放首行：首行三枚药丸不可压缩，再叠一枚会把名称压到
           ~57px（375 单列）；本行可换行。两条事实都带标签，不被读成运行状态的一部分 */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <p
@@ -385,7 +385,7 @@ function InstanceCard({
           <StatusPill
             tone="warning"
             className="text-mcs-2xs font-semibold"
-            title="面板已改，重启实例后生效"
+            title="面板已改，重启服务器后生效"
           >
             待重启
           </StatusPill>
@@ -398,7 +398,7 @@ function InstanceCard({
       </div>
 
       {/* 玩家连接地址：这是「发给朋友」的那串，必须在本卡出现——顶栏那份只在 lg 以上可见，
-          且随选中实例变化，多实例时用户无法从顶栏看出「这个服」的地址 */}
+          且随选中服务器变化，多服务器时用户无法从顶栏看出「这个服」的地址 */}
       {detail?.address && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-mcs-2xs text-mcs-text-muted">玩家连接</span>
@@ -406,7 +406,7 @@ function InstanceCard({
           <button
             type="button"
             onClick={() =>
-              // 玩家习惯不带端口（默认 25565），而实例端口在 25567 以上：
+              // 玩家习惯不带端口（默认 25565），而服务器端口在 25567 以上：
               // 只说「已复制」时，用户把地址拆开发给朋友很容易漏掉端口
               void copyText(detail.address).then((ok) =>
                 ok
@@ -516,12 +516,20 @@ function InstanceCard({
           icon={verifyingStability ? Loader2 : undefined}
           iconClassName={verifyingStability ? 'animate-spin' : undefined}
         >
-          {verifyingStability ? '正在确认服务器能否稳定运行' : AUTO_START_PAUSED_TEXT}{' '}
+          {/* 句子自成元素：它与两个出口链接同处一行，裸文本节点会被连同分隔符当成一整段 */}
+          <span>{verifyingStability ? '正在确认服务器能否稳定运行' : AUTO_START_PAUSED_TEXT}</span>{' '}
           <Link
             className="font-medium underline underline-offset-2"
             to={`/help?instance=${encodeURIComponent(id)}`}
           >
             查看原因
+          </Link>
+          {' · '}
+          <Link
+            className="font-medium underline underline-offset-2"
+            to={`/backups?rollback=1&instance=${encodeURIComponent(id)}`}
+          >
+            回退上一代存档
           </Link>
         </NoticeBanner>
       )}
@@ -532,7 +540,7 @@ function InstanceCard({
       )}
 
       {/* 操作行：停止与重启是两个不同后果的操作，各自独立存在；
-          配置/升级/卸载收进操作菜单：弹窗类与破坏性操作低频，且卸载另有输入实例名的强确认。
+          配置/升级/卸载收进操作菜单：弹窗类与破坏性操作低频，且卸载另有输入服务器名的强确认。
           「停止」走 destructive 变体，危险语义色只从变体取，不在调用点手写第二份色类
           （否则变体一改、这里就静默掉队） */}
       <div className="mt-auto flex items-center justify-end gap-1.5">
@@ -620,7 +628,7 @@ function InstanceCard({
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => onOpenSettings(instance)}>
               <Settings aria-hidden />
-              实例设置
+              服务器设置
             </DropdownMenuItem>
             {!isRunning && lifecycle === 'stopped' && (
               <DropdownMenuItem onSelect={() => onUpgrade(instance)}>
@@ -639,7 +647,7 @@ function InstanceCard({
               ) : (
                 <Trash2 aria-hidden />
               )}
-              {isUninstalling ? '卸载中' : '卸载实例'}
+              {isUninstalling ? '卸载中' : '卸载服务器'}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

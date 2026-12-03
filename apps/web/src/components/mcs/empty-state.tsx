@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 
 /**
  * EmptyState —— 页面/区块空态（图标 + 主标题 + 说明 + 可选 CTA）
- * 收敛「暂无服务器实例」「暂无数据」等各页重复内联空态；CTA 让空态可行动
+ * 收敛「暂无服务器」「暂无数据」等各页重复内联空态；CTA 让空态可行动
  */
 
 export interface EmptyStateAction {

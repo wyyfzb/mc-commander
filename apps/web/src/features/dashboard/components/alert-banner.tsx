@@ -48,7 +48,7 @@ const PERF_RELEVANT: ReadonlySet<AlertType> = new Set<AlertType>([
 
 export function AlertBanner({ alerts }: { alerts: ReadonlySet<AlertType> }) {
   const setPerfSheetInstanceId = useUiStore((s) => s.setPerfSheetInstanceId)
-  // 告警由当前实例的性能读数驱动，故诊断目标就是当前实例；不用 lastOutputInstanceId
+  // 告警由当前服务器的性能读数驱动，故诊断目标就是当前服务器；不用 lastOutputInstanceId
   // （那是末尾日志弹窗自己的开关，两者同时打开时会被一起改掉）
   const instanceId = useServerStore((s) => s.instanceId)
 

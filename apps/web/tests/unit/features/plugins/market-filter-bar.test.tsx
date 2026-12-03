@@ -52,7 +52,7 @@ describe('MarketFilterBar', () => {
     const refresh = screen.getByRole('button', { name: '重新搜索' })
     await user.click(refresh)
     expect(first.onRefresh).toHaveBeenCalledTimes(1)
-    // 卸载首次渲染后再验证 loading 禁用态，避免双实例同屏干扰 role 查询
+    // 卸载首次渲染后再验证 loading 禁用态，避免双服务器同屏干扰 role 查询
     first.unmount()
     renderBar({ loading: true })
     expect(screen.getByRole('button', { name: '重新搜索' })).toBeDisabled()

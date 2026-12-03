@@ -241,9 +241,9 @@ describe('与 action 筛选叠加', () => {
     const user = userEvent.setup()
     renderPage()
 
-    // 打开操作类型下拉，选择「启动实例」
+    // 打开操作类型下拉，选择「启动服务器」
     await user.click(screen.getByLabelText('操作类型'))
-    await user.click(await screen.findByRole('option', { name: '启动实例' }))
+    await user.click(await screen.findByRole('option', { name: '启动服务器' }))
 
     await user.click(screen.getByRole('radio', { name: '近 7 天' }))
     const r = quickRangeDates(6)

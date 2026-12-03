@@ -431,7 +431,7 @@ describe('instance-properties.service · 缓存刷新边界 reloadProperties', (
 // 面板属性表标为可写的键，必须能被服务端接受：前端只回传用户真正改过的键，
 // 故「面板标可写」就是「用户可提交」的全集，漏一个用户点保存就撞整批 400。
 // 两侧刻意取自两个不同的源（面板表 vs 本包 service 常量），改成同一处推导会让断言恒真。
-// 26.3 键与实例模板键已入白名单：面板模板（server-jar.js）会写 texture-pack/query.port/
+// 26.3 键与实例模板键已入白名单：本包模板（instance-properties.service.js）会写 texture-pack/query.port/
 // max-chained-neighbor-updates，引擎首启又会补齐 26.3 全套键；这些键若被拒，任何按整份文件
 // 回传的调用方都会整批 400。
 describe('instance-properties.service · 26.3 键与模板键白名单对齐', () => {

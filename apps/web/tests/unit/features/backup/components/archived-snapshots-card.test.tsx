@@ -1,10 +1,10 @@
 /**
- * ArchivedSnapshotsCard 测试（面板级资产，与当前实例无关）
+ * ArchivedSnapshotsCard 测试（面板级资产，与当前服务器无关）
  * - 无可挂载项：不渲染区块（空态不出入口）
  * - 清点失败：说「读不到」，不静默当作「没有归档」——两者用户会做出相反判断
  * - 有可挂载项：来源/可挂载份数/最近时间；生命周期说明收进信息入口
  * - 挂载：二次确认 → 提交 → 成功/失败/全跳过三种结局各自如实
- * - **无实例**：仍要清点（卸载最后一台后这里是唯一入口），只不给挂载按钮并说明原因
+ * - **无服务器**：仍要清点（卸载最后一台后这里是唯一入口），只不给挂载按钮并说明原因
  * mock 数据为结构占位（虚构内容），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, beforeAll } from 'vitest'
@@ -102,7 +102,7 @@ describe('ArchivedSnapshotsCard（面板级归档快照）', () => {
 
     expect(await screen.findByText('归档快照（未建立索引）')).toBeInTheDocument()
     expect(screen.getByText('paper-1a2b3c4d')).toBeInTheDocument()
-    expect(screen.getByText(/来自已卸载实例/)).toBeInTheDocument()
+    expect(screen.getByText(/来自已卸载服务器/)).toBeInTheDocument()
     // 计数口径 = 未建立索引的份数中可挂载的那部分（已挂载的不计入）
     expect(screen.getByText(/可挂载 2\/3 份/)).toBeInTheDocument()
     // 机制说明不常驻
@@ -111,12 +111,12 @@ describe('ArchivedSnapshotsCard（面板级归档快照）', () => {
     await user.click(screen.getByRole('button', { name: '归档快照说明' }))
     const hint = await screen.findByRole('dialog', { name: '归档快照说明' })
     expect(hint).toHaveTextContent('不复制、不移动磁盘内容')
-    expect(hint).toHaveTextContent('计入该实例的备份配额')
+    expect(hint).toHaveTextContent('计入该服务器的备份配额')
     expect(hint).toHaveTextContent('按创建时间最旧优先')
     expect(hint).toHaveTextContent('删除条目会连带删除磁盘上的原归档快照')
   })
 
-  it('现存实例的未索引快照：文案据实（不误称「已卸载」）', async () => {
+  it('现存服务器的未索引快照：文案据实（不误称「已卸载」）', async () => {
     server.use(
       http.get('*/api/v1/backups/archived', () =>
         okEnvelope([{ ...archivedGroup, instanceExists: true }]),
@@ -125,8 +125,8 @@ describe('ArchivedSnapshotsCard（面板级归档快照）', () => {
     const qc = renderCard()
     await waitFor(() => expect(qc.getQueryData(queryKeys.archivedSnapshots())).toBeDefined())
 
-    expect(await screen.findByText(/现存实例的未索引快照/)).toBeInTheDocument()
-    expect(screen.queryByText(/来自已卸载实例/)).not.toBeInTheDocument()
+    expect(await screen.findByText(/现存服务器的未索引快照/)).toBeInTheDocument()
+    expect(screen.queryByText(/来自已卸载服务器/)).not.toBeInTheDocument()
   })
 
   it('挂载：二次确认后提交，成功 toast 报挂载与跳过份数并刷新归档清点', async () => {
@@ -147,7 +147,7 @@ describe('ArchivedSnapshotsCard（面板级归档快照）', () => {
     renderCard()
     await screen.findByText('归档快照（未建立索引）')
 
-    await user.click(screen.getByRole('button', { name: /挂载到本实例/ }))
+    await user.click(screen.getByRole('button', { name: /挂载到本服务器/ }))
     const dialog = await screen.findByRole('dialog')
     // 确认弹窗讲清后果与「不动磁盘」的性质
     expect(dialog).toHaveTextContent('paper-1a2b3c4d')
@@ -182,7 +182,7 @@ describe('ArchivedSnapshotsCard（面板级归档快照）', () => {
     renderCard()
     await screen.findByText('归档快照（未建立索引）')
 
-    await user.click(screen.getByRole('button', { name: /挂载到本实例/ }))
+    await user.click(screen.getByRole('button', { name: /挂载到本服务器/ }))
     await user.click(await screen.findByRole('button', { name: '挂载' }))
 
     expect(await screen.findByText(/挂载失败/)).toBeInTheDocument()
@@ -200,24 +200,24 @@ describe('ArchivedSnapshotsCard（面板级归档快照）', () => {
     renderCard()
     await screen.findByText('归档快照（未建立索引）')
 
-    await user.click(screen.getByRole('button', { name: /挂载到本实例/ }))
+    await user.click(screen.getByRole('button', { name: /挂载到本服务器/ }))
     await user.click(await screen.findByRole('button', { name: '挂载' }))
 
     expect(await screen.findByText(/没有可挂载的快照/)).toBeInTheDocument()
   })
 })
 
-describe('无实例时仍然是唯一入口（卸载最后一台之后）', () => {
-  /* 归档快照是面板级资产：清点端点不带实例参数。它若被实例空态一起挡住，
-     卸载最后一台实例后「已保留 N 份备份」就成了一句用户无法验证的话 */
+describe('无服务器时仍然是唯一入口（卸载最后一台之后）', () => {
+  /* 归档快照是面板级资产：清点端点不带服务器参数。它若被服务器空态一起挡住，
+     卸载最后一台服务器后「已保留 N 份备份」就成了一句用户无法验证的话 */
   it('instanceId=null 仍然清点并列出，只是不给挂载按钮并说明原因', async () => {
     server.use(http.get('*/api/v1/backups/archived', () => okEnvelope([archivedGroup])))
     renderCard(null, '')
 
     expect(await screen.findByText('归档快照（未建立索引）')).toBeInTheDocument()
     expect(screen.getByText('paper-1a2b3c4d')).toBeInTheDocument()
-    // 挂载要登记到某台实例名下——没有实例时不能给一个点了必然失败的按钮
-    expect(screen.queryByRole('button', { name: /挂载到本实例/ })).not.toBeInTheDocument()
-    expect(screen.getByText(/挂载需要先有一台实例/)).toBeInTheDocument()
+    // 挂载要登记到某台服务器名下——没有服务器时不能给一个点了必然失败的按钮
+    expect(screen.queryByRole('button', { name: /挂载到本服务器/ })).not.toBeInTheDocument()
+    expect(screen.getByText(/挂载需要先有一台服务器/)).toBeInTheDocument()
   })
 })

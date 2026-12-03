@@ -40,6 +40,7 @@
  */
 
 import { logger } from '../../utils/logger.js';
+import { AppError, ErrorCodes } from '../../utils/response.js';
 
 /**
  * 单条读值超时：取短值。实测回环链路上单条 0~42ms、58 条串行约 100ms，3s 是给
@@ -312,13 +313,24 @@ export async function _readGamerulesViaMsmp() {
   if (!Array.isArray(result)) return null;
 
   const rules = [];
-  const seen = new Set();
+  const seen = new Map();
+  // 写回时要用的原始 key 与类型：契约里的 name 已剥命名空间，但 update 需要 key 原样
+  // （1.21.11+ 要求 `minecraft:` 前缀，1.21.9/10 是裸 camelCase，不能按版本猜）
+  const rawKeys = new Map();
+  const types = new Map();
   for (const entry of result) {
     if (!entry || typeof entry.key !== 'string') continue;
     const name = stripNamespace(entry.key);
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
+    if (!name) continue;
     const type = entry.type === 'boolean' || entry.type === 'integer' ? entry.type : null;
+    // 同一规则可能同时以裸名与命名空间名出现；命名空间形态是 2.0.0 的写法，优先保留
+    if (seen.has(name)) {
+      if (entry.key.startsWith('minecraft:')) rawKeys.set(name, entry.key);
+      continue;
+    }
+    seen.set(name, true);
+    rawKeys.set(name, entry.key);
+    if (type) types.set(name, type);
     const hasValue = typeof entry.value === 'boolean' || typeof entry.value === 'number';
     rules.push(
       type && hasValue
@@ -326,7 +338,10 @@ export async function _readGamerulesViaMsmp() {
         : { name, status: 'unreadable', type: null, value: null },
     );
   }
-  return rules.length > 0 ? sortByName(rules) : null;
+  if (rules.length === 0) return null;
+  this._msmpGameruleRawKeys = rawKeys;
+  this._msmpGameruleTypes = types;
+  return sortByName(rules);
 }
 
 /**
@@ -403,4 +418,77 @@ export async function _readGamerules() {
     logger.warn(`[${this.id}] ${failed}/${names.length} 条游戏规则读取失败，按未读取返回`);
   }
   return { source: 'rcon', rules };
+}
+
+/**
+ * 把界面提交的字符串按规则类型转成 MSMP 需要的 JSON 标量。
+ *
+ * 类型来自 `minecraft:gamerules` 自述，不按值猜布尔：字符串 "true" 在 2.0.0+ 的
+ * boolean 规则上不会被服务端接受（官方明说布尔不能从字符串解析），猜错就是一次静默失败。
+ * 类型未知时才退回字面量推断——那是两条通道都拿不到类型时的最后选择。
+ */
+export function normalizeGameruleValue(rawValue, type) {
+  const text = String(rawValue ?? '').trim();
+  if (type === 'boolean') {
+    if (text !== 'true' && text !== 'false') {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, `这条规则需要 true/false，收到：${text}`);
+    }
+    return text === 'true';
+  }
+  if (type === 'integer') {
+    if (!/^-?\d+$/.test(text)) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, `这条规则需要整数，收到：${text}`);
+    }
+    const value = Number(text);
+    if (!Number.isSafeInteger(value)) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, `整数超出安全范围：${text}`);
+    }
+    return value;
+  }
+  if (text === 'true' || text === 'false') return text === 'true';
+  if (/^-?\d+$/.test(text) && Number.isSafeInteger(Number(text))) return Number(text);
+  return text;
+}
+
+/**
+ * 写一条游戏规则：MSMP `gamerules/update` 优先，通道不可用时退回命令。
+ *
+ * 为什么不是直接发命令：RCON 只能匹配人读文本判断成败，且 boolean 规则的值要按
+ * 服务端实际类型传；MSMP 的 update 回的是改后的 TypedGameRule，能逐值核对。
+ * 回退只发生在「MSMP 取不到」（`_writeViaPreferredChannel` 的契约），
+ * 结构化写入被服务端拒绝时不退命令——那会把同一个修改执行两次。
+ *
+ * @returns {Promise<{name: string, value: string, channel: 'msmp'|'rcon'}>}
+ */
+export async function setGamerule(name, rawValue) {
+  if (!this.isRunning) {
+    throw new AppError(ErrorCodes.COMMAND_NOT_SENT, '服务器未运行，规则未写入');
+  }
+  const viaMsmp = await this._readGamerulesViaMsmp();
+  const type = viaMsmp ? (this._msmpGameruleTypes?.get(name) ?? null) : null;
+  const rawKey = viaMsmp ? (this._msmpGameruleRawKeys?.get(name) ?? null) : null;
+  const typed = normalizeGameruleValue(rawValue, type);
+
+  const structured =
+    rawKey == null
+      ? null
+      : {
+          method: 'minecraft:gamerules/update',
+          params: [[{ key: rawKey, value: typed }]],
+          verify: (result) =>
+            result != null &&
+            typeof result.key === 'string' &&
+            stripNamespace(result.key) === name &&
+            result.value === typed,
+          unverifiedMessage: `规则 ${name} 未在运行中生效：服务端返回的值与提交值不一致`,
+        };
+  const runCommand = this.isRconConnected
+    ? () => this.sendCommand(`gamerule ${name} ${String(typed)}`, { requireResponse: true })
+    : null;
+
+  const channel = await this._writeViaPreferredChannel(structured, runCommand);
+  if (channel === 'skipped') {
+    throw new AppError(ErrorCodes.COMMAND_NOT_SENT, 'MSMP 与 RCON 都不可用，规则未写入');
+  }
+  return { name, value: String(typed), channel: channel === 'msmp' ? 'msmp' : 'rcon' };
 }

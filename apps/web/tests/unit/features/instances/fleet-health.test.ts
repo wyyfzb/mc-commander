@@ -1,7 +1,7 @@
 /**
- * 实例总览的健康判定与排序（纯函数，逐条锁行为）
+ * 服务器总览的健康判定与排序（纯函数，逐条锁行为）
  *
- * 这些判据决定「清单把哪台排在最前、标成什么」，判错会让用户先去处理一台没事的实例，
+ * 这些判据决定「清单把哪台排在最前、标成什么」，判错会让用户先去处理一台没事的服务器，
  * 而真正卡死的那台沉在列表底部。
  */
 import { describe, expect, it } from 'vitest'
@@ -20,7 +20,7 @@ function status(overrides: Partial<InstanceStatus> = {}): InstanceStatus {
   return { ...mockInstanceStatus, startupState, ...overrides }
 }
 
-describe('fleetIssue · 单台实例的结论', () => {
+describe('fleetIssue · 单台服务器的结论', () => {
   it('进程未运行时仍展示反复退出及自动启动暂停', () => {
     expect(fleetIssue(status({ circuitBreakerTripped: true, isRunning: false }))).toEqual({
       level: 'error',
@@ -70,8 +70,8 @@ describe('fleetIssue · 单台实例的结论', () => {
     expect(fleetIssue(status({ tps: 19 }))).toBeNull()
   })
 
-  it('已停止的实例不按残留 TPS 判卡顿', () => {
-    // 停服后 tps 是上一次运行的残留读数，据此报警会把停着的实例整片标成故障
+  it('已停止的服务器不按残留 TPS 判卡顿', () => {
+    // 停服后 tps 是上一次运行的残留读数，据此报警会把停着的服务器整片标成故障
     expect(fleetIssue(status({ isRunning: false, tps: 4 }))).toBeNull()
   })
 
@@ -96,7 +96,7 @@ describe('fleetIssue · 单台实例的结论', () => {
     })
   })
 
-  it('健康实例无结论', () => {
+  it('健康服务器无结论', () => {
     expect(fleetIssue(status({ reachability: 'reachable' }))).toBeNull()
   })
 })
@@ -114,7 +114,7 @@ describe('buildFleetRows · 排序', () => {
     expect(rows.map((r) => r.status.id)).toEqual(['broken', 'warn', 'healthy', 'stopped'])
   })
 
-  it('已停止排在健康运行之后（停着的实例再糟也占不到人）', () => {
+  it('已停止排在健康运行之后（停着的服务器再糟也占不到人）', () => {
     // 名称反向排：健康那张叫「乙」、停着那张叫「甲」，纯按名字排会把停着的那台排前面
     const rows = buildFleetRows([
       status({ id: 's1', name: '甲 停着', isRunning: false }),
@@ -125,8 +125,8 @@ describe('buildFleetRows · 排序', () => {
 
   it('同档按展示名排，空名回退 id 后仍可比较', () => {
     const rows = buildFleetRows([
-      status({ id: 'z1', name: '乙实例' }),
-      status({ id: 'a1', name: '甲实例' }),
+      status({ id: 'z1', name: '乙服务器' }),
+      status({ id: 'a1', name: '甲服务器' }),
       status({ id: 'blank', name: '   ' }),
     ])
     // 三个都是健康运行，按展示名（含空名回退的 id）稳定排序，且不因空名抛错

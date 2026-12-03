@@ -76,5 +76,61 @@ export const gamerulesResponseSchema = z.object({
   rosterFailed: z.boolean().optional(),
 })
 
+/** 写一条游戏规则。值保持字符串：类型由服务端从服务器自述的 type 判定，不让客户端决定 */
+export const gameruleSetRequestBodySchema = z.object({
+  value: z.string().trim().min(1).max(64),
+})
+
+export const gameruleSetResponseSchema = z.object({
+  name: z.string(),
+  value: z.string(),
+  /** 实际写入通道：MSMP 结构化优先，取不到时退回命令 */
+  channel: z.enum(['msmp', 'rcon']),
+})
+
 export type GameruleEntry = z.infer<typeof gameruleEntrySchema>
 export type GamerulesResponse = z.infer<typeof gamerulesResponseSchema>
+export type GameruleSetRequestBody = z.infer<typeof gameruleSetRequestBodySchema>
+export type GameruleSetResponse = z.infer<typeof gameruleSetResponseSchema>
+
+/**
+ * 世界目录里三个 level.dat 系文件的只读信息。
+ * `exists=false` 时 size/modifiedAt 为 null——「没有这个文件」与「有但空」必须分开。
+ */
+export const worldFileInfoSchema = z.object({
+  exists: z.boolean(),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+  modifiedAt: z.string().nullable(),
+})
+
+/**
+ * 上一代存档回退的可用性。
+ *
+ * `restorable` 只在「level.dat_old 存在且服务器已停止」时为 true；`reason` 交代
+ * 不可回退的具体原因（`server_running` / `missing_level_dat_old`），前端据此给
+ * 下一步动作，而不是把按钮灰掉却不说为什么。
+ */
+export const worldRollbackInfoSchema = z.object({
+  levelDat: worldFileInfoSchema,
+  levelDatOld: worldFileInfoSchema,
+  levelDatNew: worldFileInfoSchema,
+  restorable: z.boolean(),
+  reason: z.enum(['server_running', 'missing_level_dat_old']).nullable(),
+})
+export type WorldRollbackInfo = z.infer<typeof worldRollbackInfoSchema>
+
+/** 回退结果：`safetyFile` 是回退前对当前 level.dat 做的本地副本（没有 level.dat 时为 null） */
+export const worldRollbackResponseSchema = z.object({
+  restored: z.literal(true),
+  /** 世界目录名（level-name）：安全副本就落在它下面，回执不必让用户自己猜 */
+  worldName: z.string(),
+  safetyFile: z.string().nullable(),
+  restoredAt: z.string(),
+})
+export type WorldRollbackResponse = z.infer<typeof worldRollbackResponseSchema>
+
+/** 回退请求必须显式确认：这是覆盖 level.dat 的破坏性写入，裸 POST 不应生效 */
+export const worldRollbackRequestBodySchema = z.object({
+  confirm: z.literal(true),
+})
+export type WorldRollbackRequestBody = z.infer<typeof worldRollbackRequestBodySchema>

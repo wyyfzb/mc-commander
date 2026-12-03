@@ -48,7 +48,7 @@ export async function apiPanelHealth(
 /**
  * 数据目录迁移：把某一类数据搬到另一个分区。
  *
- * 搬运期间实例会被停掉、面板会暂停；失败时服务端退回原配置（数据仍留在原目录）。
+ * 搬运期间服务器会被停掉、面板会暂停；失败时服务端退回原配置（数据仍留在原目录）。
  */
 export function apiMigrateData(
   config: ConnectionConfig,

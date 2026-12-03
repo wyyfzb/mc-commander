@@ -1,7 +1,7 @@
 /**
  * upgrade store 测试：
- * - applyUpgradeProgress 按实例累积（多实例互不覆盖）
- * - clearUpgradeProgress 只清指定实例
+ * - applyUpgradeProgress 按服务器累积（多服务器互不覆盖）
+ * - clearUpgradeProgress 只清指定服务器
  * - getUpgradeProgress 缺失返回 null
  * - UPGRADE_STAGE_LABELS 覆盖全部阶段（中文标签）
  */
@@ -20,7 +20,7 @@ beforeEach(() => {
 })
 
 describe('upgrade store', () => {
-  it('applyUpgradeProgress 按实例累积，多实例互不覆盖', () => {
+  it('applyUpgradeProgress 按服务器累积，多服务器互不覆盖', () => {
     applyUpgradeProgress({ instanceId: 'a', stage: 'backup', percent: 0, detail: '', timestamp: 1 })
     applyUpgradeProgress({
       instanceId: 'b',
@@ -42,7 +42,7 @@ describe('upgrade store', () => {
     expect(getUpgradeProgress('b')).toMatchObject({ stage: 'download', percent: 30 })
   })
 
-  it('clearUpgradeProgress 只清指定实例', () => {
+  it('clearUpgradeProgress 只清指定服务器', () => {
     applyUpgradeProgress({
       instanceId: 'a',
       stage: 'completed',
@@ -57,7 +57,7 @@ describe('upgrade store', () => {
     expect(getUpgradeProgress('b')).not.toBeNull()
   })
 
-  it('getUpgradeProgress 对未知实例返回 null', () => {
+  it('getUpgradeProgress 对未知服务器返回 null', () => {
     expect(getUpgradeProgress('ghost')).toBeNull()
   })
 

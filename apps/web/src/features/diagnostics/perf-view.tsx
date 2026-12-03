@@ -76,7 +76,7 @@ export function SnapshotView({
   instanceId,
 }: {
   snapshot: PerfSnapshotResponse
-  /** 发起采集的那台实例：入口可能来自别的实例的告警条/卡片，读当前选中实例会下错文件 */
+  /** 发起采集的那台服务器：入口可能来自别的服务器的告警条/卡片，读当前选中服务器会下错文件 */
   instanceId: string | null
 }) {
   const archivePath = snapshot.archivePath

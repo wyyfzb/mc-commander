@@ -1,12 +1,7 @@
 /**
  * Deploy 端点审计断言（INSTANCE_CREATE）
  *
- * 部署链路重依赖（网络下载 / java 子进程 / forge 安装）全部 mock：
- * - 上游 HTTP：vanilla 的构建解析走 Piston manifest（由 httpJson 替身合成）
- * - utils/http-client：httpStream 用 PassThrough 注入假 jar 字节流（expectedHash 缺省 → 跳过摘要校验）
- * - child_process.spawn：假进程立即 exit(0)（first launch 不阻塞）
- * - java-detector：固定 java 路径（避免探测宿主环境）
- * - db / config.serversDir（tmp 目录）：隔离真实数据库与文件系统落点
+ * 以不启动实例的 Vanilla 部署验证审计；用假上游、数据库和临时目录隔离宿主环境。
  *
  * 审计「受理」语义验证：
  * - 请求受理（schema 通过 + 目录已建 + 流程启动）即落 INSTANCE_CREATE，不等终态
@@ -45,23 +40,6 @@ vi.mock('../src/services/java-runtime.service.js', () => ({
 vi.mock('../src/services/mc_server.js', async () => {
   const fsSync = await import('node:fs');
   return { atomicWriteFile: (p, c) => fsSync.writeFileSync(p, c) };
-});
-
-vi.mock('child_process', async (importOriginal) => {
-  const actual = await importOriginal();
-  const events = await import('node:events');
-  return {
-    ...actual,
-    // 假 java 进程：立即 exit(0) → runFirstLaunch 直接 resolve，测试不等待
-    spawn: vi.fn(() => {
-      const proc = new events.EventEmitter();
-      proc.stdout = new events.EventEmitter();
-      proc.stderr = new events.EventEmitter();
-      proc.pid = 42424;
-      queueMicrotask(() => proc.emit('exit', 0));
-      return proc;
-    }),
-  };
 });
 
 vi.mock('../src/utils/http-client.js', async () => {

@@ -50,10 +50,10 @@ function renderWith(eulaAgreed: boolean, started = eulaAgreed) {
 }
 
 describe('DeploySuccessView 自动启动状态块', () => {
-  it('仅确认进程已启动，使用中性档并指向实例卡片查就绪', () => {
+  it('仅确认进程已启动，使用中性档并指向服务器卡片查就绪', () => {
     const { container } = renderWith(true)
     const banner = autoStartBanner(container)
-    expect(banner).toHaveTextContent('服务器进程已启动，是否就绪请在实例卡片上查看。')
+    expect(banner).toHaveTextContent('服务器进程已启动，是否就绪请在服务器卡片上查看。')
     expect(banner.className).toContain('bg-mcs-bg-muted')
     expect(banner.className).not.toContain('border-l-2')
   })
@@ -61,7 +61,7 @@ describe('DeploySuccessView 自动启动状态块', () => {
   it('已同意 EULA 但进程未拉起时提示手动启动', () => {
     const { container } = renderWith(true, false)
     const banner = autoStartBanner(container)
-    expect(banner).toHaveTextContent('自动启动失败，可稍后在实例页手动启动')
+    expect(banner).toHaveTextContent('自动启动失败，可稍后在服务器页手动启动')
     expect(banner.className).toContain('border-l-mcs-warning-fg')
   })
 
@@ -88,7 +88,7 @@ describe('DeploySuccessView 自动启动状态块', () => {
     expect(text).toContain('玩家页')
     // 出路必须是**此刻做得到**的：加白名单入口走 RCON，服务器没起来时那个按钮是禁用的，
     // 而未就绪时缺「服务器启动后」就等于
-    // 教用户做一件当场做不到的事，还与相邻那条「先到实例页点启动」互相打架。
+    // 教用户做一件当场做不到的事，还与相邻那条「先到服务器页点启动」互相打架。
     expect(text).toContain('服务器启动后')
     // 点名控件（同屏既有横幅的口径是「点『启动』」，只说到页面名可发现性不足）
     expect(text).toContain('添加白名单')

@@ -69,7 +69,6 @@ import {
   fileRenameRequestSchema,
   resolveMarketTarget,
   makeApiEnvelopeSchema,
-  pushChannelRequestBodySchema,
   WS_PAYLOAD_SCHEMAS,
 } from '../src/index'
 
@@ -1061,15 +1060,6 @@ describe('信封的未知负载字段（zod 4 起 z.unknown() 不再隐式可选
     expect(schema.safeParse({ ...base, data: { n: 1 } }).success).toBe(true)
     expect(schema.safeParse({ ...base, data: { n: 'x' } }).success).toBe(false)
     expect(schema.safeParse({ ...base }).success).toBe(false)
-  })
-
-  it('pushChannelRequestBodySchema：enabled 必须是布尔值', () => {
-    expect(pushChannelRequestBodySchema.parse({ enabled: true })).toEqual({ enabled: true })
-    // 字符串 'true' 不算：前端常把开关值转成字符串，放行等于让服务端按真值表猜
-    expect(() => pushChannelRequestBodySchema.parse({ enabled: 'true' })).toThrow(
-      'enabled must be a boolean',
-    )
-    expect(() => pushChannelRequestBodySchema.parse({})).toThrow('enabled must be a boolean')
   })
 
   it('apiErrorEnvelopeSchema：缺 details 应通过', () => {

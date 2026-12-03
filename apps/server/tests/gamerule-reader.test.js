@@ -44,12 +44,16 @@ import { CommandHistoryModel } from '../src/db/index.js';
 import {
   parseGameruleRoster,
   parseGameruleReply,
+  normalizeGameruleValue,
+  setGamerule,
   _rconCommandCollect,
   _readGamerulesViaMsmp,
   _fetchGameruleRoster,
   _readGameruleEntry,
   _readGamerules,
 } from '../src/services/mc-server/gamerule-reader.js';
+import { _writeViaPreferredChannel } from '../src/services/mc-server/msmp-methods.js';
+import { ErrorCodes } from '../src/utils/response.js';
 
 /** 把读链路域挂到桩上（与生产一致：方法在实例原型上，函数体内 this 绑定实例） */
 function makeInstance(stub = {}) {
@@ -68,6 +72,8 @@ function makeInstance(stub = {}) {
     _fetchGameruleRoster,
     _readGameruleEntry,
     _readGamerules,
+    _writeViaPreferredChannel,
+    setGamerule,
   });
   return instance;
 }
@@ -606,5 +612,137 @@ describe('真实实例：读值不漏命令史、不写终端回声', () => {
     for (const [, options] of instance.sendCommandWithResponse.mock.calls) {
       expect(options).toEqual({ timeout: 3000 });
     }
+  });
+});
+
+describe('规则写入：按 MSMP 类型归一（布尔不从字符串解析）', () => {
+  it.each([
+    ['布尔 true', 'true', 'boolean', true],
+    ['布尔 false', ' false ', 'boolean', false],
+    ['整数', ' 42 ', 'integer', 42],
+    ['负整数', '-7', 'integer', -7],
+  ])('%s → 对应标量', (_label, raw, type, expected) => {
+    expect(normalizeGameruleValue(raw, type)).toBe(expected);
+  });
+
+  it.each([
+    ['布尔收到整数', '1', 'boolean'],
+    ['布尔收到文字', 'yes', 'boolean'],
+    ['整数收到小数', '3.5', 'integer'],
+    ['整数收到文字', 'fast', 'integer'],
+    ['整数超出安全范围', '9007199254740993', 'integer'],
+  ])('%s → VALIDATION_ERROR（不猜、不截断）', (_label, raw, type) => {
+    expect(() => normalizeGameruleValue(raw, type)).toThrow(
+      expect.objectContaining({ code: ErrorCodes.VALIDATION_ERROR.code }),
+    );
+  });
+
+  it('类型未知时才按字面量推断（两条通道都拿不到类型的兜底）', () => {
+    expect(normalizeGameruleValue('true', null)).toBe(true);
+    expect(normalizeGameruleValue('12', null)).toBe(12);
+    expect(normalizeGameruleValue('easy', null)).toBe('easy');
+  });
+});
+
+describe('规则写入：MSMP 结构化优先、RCON 兜底', () => {
+  /** MSMP 快照 + update 回显提交值；提交的 key/value 原样从实参里取，避免用例自己写死期望 */
+  function makeMsmpStub(entries) {
+    return vi.fn(async (method, params) => {
+      if (method === 'minecraft:gamerules') return entries;
+      if (method === 'minecraft:gamerules/update') {
+        const patch = params[0][0];
+        const type = entries.find((e) => e.key === patch.key)?.type ?? 'integer';
+        return { key: patch.key, type, value: patch.value };
+      }
+      return null;
+    });
+  }
+
+  it('MSMP 可用：发 gamerules/update，值按快照类型转标量，保留原始 key，不走命令', async () => {
+    const instance = makeInstance({
+      _msmpRequest: makeMsmpStub([
+        { key: 'minecraft:random_tick_speed', type: 'integer', value: 3 },
+      ]),
+    });
+
+    await expect(instance.setGamerule('random_tick_speed', '5')).resolves.toEqual({
+      name: 'random_tick_speed',
+      value: '5',
+      channel: 'msmp',
+    });
+
+    const updateCall = instance._msmpRequest.mock.calls.find(
+      ([method]) => method === 'minecraft:gamerules/update',
+    );
+    expect(updateCall[1]).toEqual([[{ key: 'minecraft:random_tick_speed', value: 5 }]]);
+    expect(instance.sendCommand).not.toHaveBeenCalled();
+  });
+
+  it('布尔规则传布尔标量（字符串 "false" 会被 2.0.0 服务端拒绝）', async () => {
+    const instance = makeInstance({
+      _msmpRequest: makeMsmpStub([{ key: 'minecraft:pvp', type: 'boolean', value: true }]),
+    });
+
+    await expect(instance.setGamerule('pvp', 'false')).resolves.toEqual({
+      name: 'pvp',
+      value: 'false',
+      channel: 'msmp',
+    });
+
+    const updateCall = instance._msmpRequest.mock.calls.find(
+      ([method]) => method === 'minecraft:gamerules/update',
+    );
+    expect(updateCall[1]).toEqual([[{ key: 'minecraft:pvp', value: false }]]);
+  });
+
+  it('MSMP 快照取不到 → 退回命令，并用命令回包确认送达', async () => {
+    const instance = makeInstance();
+
+    await expect(instance.setGamerule('random_tick_speed', '3')).resolves.toEqual({
+      name: 'random_tick_speed',
+      value: '3',
+      channel: 'rcon',
+    });
+
+    expect(instance.sendCommand).toHaveBeenCalledWith('gamerule random_tick_speed 3', {
+      requireResponse: true,
+    });
+  });
+
+  it('两条通道都不可用 → COMMAND_NOT_SENT（不是假的成功）', async () => {
+    const instance = makeInstance({ isRconConnected: false });
+
+    await expect(instance.setGamerule('pvp', 'true')).rejects.toMatchObject({
+      code: ErrorCodes.COMMAND_NOT_SENT.code,
+    });
+    expect(instance.sendCommand).not.toHaveBeenCalled();
+  });
+
+  it('服务器未运行 → COMMAND_NOT_SENT，连快照都不读', async () => {
+    const instance = makeInstance({ isRunning: false });
+
+    await expect(instance.setGamerule('pvp', 'true')).rejects.toMatchObject({
+      code: ErrorCodes.COMMAND_NOT_SENT.code,
+    });
+    expect(instance._msmpRequest).not.toHaveBeenCalled();
+  });
+
+  // 结构化写入被服务端「接受但值不符」时不能补发命令：那会把同一个修改执行两次，
+  // 且命令回包只证明命令送达、不证明最终值。
+  it('MSMP 回值与提交值不一致 → 报未生效，且不补发命令', async () => {
+    const instance = makeInstance({
+      _msmpRequest: vi.fn(async (method) => {
+        if (method === 'minecraft:gamerules') {
+          return [{ key: 'minecraft:random_tick_speed', type: 'integer', value: 3 }];
+        }
+        if (method === 'minecraft:gamerules/update') {
+          return { key: 'minecraft:random_tick_speed', type: 'integer', value: 3 };
+        }
+        return null;
+      }),
+    });
+
+    await expect(instance.setGamerule('random_tick_speed', '5')).rejects.toThrow(/未在运行中生效/);
+    expect(instance.sendCommand).not.toHaveBeenCalled();
   });
 });

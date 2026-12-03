@@ -135,7 +135,7 @@ export function worldSizeParts(sizeGB: number | null | undefined): { value: stri
   return { value: sizeGB.toFixed(1), unit: 'GB' }
 }
 
-/** 存档大小统一展示（实例卡/世界页共用）：入参 = 契约的 GB 数值（worldSize 对齐后） */
+/** 存档大小统一展示（服务器卡/世界页共用）：入参 = 契约的 GB 数值（worldSize 对齐后） */
 export function formatWorldSize(raw: number | null | undefined): string {
   if (raw == null || !Number.isFinite(raw)) return '—'
   const { value, unit } = worldSizeParts(raw)

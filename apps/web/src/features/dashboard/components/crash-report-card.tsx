@@ -14,14 +14,14 @@ import { useNow } from '@/hooks/use-now'
 import { useUiStore } from '@/stores/ui'
 
 /**
- * 崩溃诊断产物卡：把最近一次崩溃的要点摆到实例页。
+ * 崩溃诊断产物卡：把最近一次崩溃的要点摆到服务器页。
  *
  * 为什么需要它：MC 崩溃报告（`crash-reports/crash-*.txt`）与 JVM 崩溃日志
  * （`hs_err_pid*.log`）只出现在备份排除清单里，面板不呈现的话，排查崩溃时
  * 用户被推回「请检查日志」，而这两份恰是最有价值的诊断文件。
  *
  * 只读展示，不进备份（快照不被诊断产物撑大）。产物不存在时**整卡不渲染**：
- * 没崩过的实例不该多一张空卡。
+ * 没崩过的服务器不该多一张空卡。
  *
  * 结论来自服务端的诊断词条（键只锚崩溃报告自身的语义字段），面板不在这里做任何推断：
  * 未收录时如实说「不猜」，把原始字段摆出来并给出反馈入口。
@@ -137,12 +137,12 @@ function DiagnosisBlock({ data, panelVersion }: { data: CrashArtifact; panelVers
           ))}
         </ul>
         {/* 版本不符只提示适用范围，不否定键的命中——结论仍是证据，只是不能照搬到别的版本。
-            两个值都非空才说得成句：畸形数据不该渲染出「当前实例是 ；」 */}
+            两个值都非空才说得成句：畸形数据不该渲染出「当前服务器是 ；」 */}
         {diagnosis.verifiedForInstance === false &&
           versions.length > 0 &&
           diagnosis.instanceVersion && (
             <NoticeBanner variant="info" icon={Info}>
-              本条结论在 {versions.join(' / ')} 上验证过，当前实例是 {diagnosis.instanceVersion}
+              本条结论在 {versions.join(' / ')} 上验证过，当前服务器是 {diagnosis.instanceVersion}
               ；请结合下方原文判断。
             </NoticeBanner>
           )}

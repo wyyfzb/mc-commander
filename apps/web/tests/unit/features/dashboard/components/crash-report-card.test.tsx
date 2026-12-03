@@ -1,7 +1,7 @@
 /**
  * 崩溃诊断产物卡。
  *
- * 承重点：**产物不存在时整卡不渲染**（没崩过的实例不该多一张空卡），
+ * 承重点：**产物不存在时整卡不渲染**（没崩过的服务器不该多一张空卡），
  * 以及**解析失败时必须如实说明**——显示一张没有内容的卡会让用户以为「没有报错」。
  */
 import { beforeEach, describe, it, expect, vi } from 'vitest'
@@ -142,7 +142,7 @@ const HIT_ENTRY = {
   title: '管理协议（MSMP）密钥格式不合法',
   detail: '服务端启动时校验 management-server-secret 失败：该值必须是 40 位字母数字。',
   actions: [
-    '到实例设置的「管理协议」里重新生成密钥',
+    '到服务器设置的「管理协议」里重新生成密钥',
     '确认 server.properties 里的值不是手工填写的短串',
   ],
   verifiedVersions: ['26.1'],
@@ -202,7 +202,7 @@ describe('CrashReportView 诊断结论', () => {
     expect(screen.queryByText(/请结合下方原文判断/)).not.toBeInTheDocument()
   })
 
-  it('结论版本与实例版本不符：提示适用范围，但仍给结论', () => {
+  it('结论版本与服务器版本不符：提示适用范围，但仍给结论', () => {
     renderView({
       available: true,
       kind: 'crash-report',
@@ -218,10 +218,10 @@ describe('CrashReportView 诊断结论', () => {
     })
 
     expect(screen.getByText('管理协议（MSMP）密钥格式不合法')).toBeInTheDocument()
-    expect(screen.getByText(/本条结论在 26\.1 上验证过，当前实例是 26\.3/)).toBeInTheDocument()
+    expect(screen.getByText(/本条结论在 26\.1 上验证过，当前服务器是 26\.3/)).toBeInTheDocument()
   })
 
-  it('实例版本未知（null）：不渲染适用范围提示——不为未知版本编一句话', () => {
+  it('服务器版本未知（null）：不渲染适用范围提示——不为未知版本编一句话', () => {
     renderView({
       available: true,
       kind: 'crash-report',
@@ -241,7 +241,7 @@ describe('CrashReportView 诊断结论', () => {
   })
 
   it.each([[[]], [['']]])(
-    '词条版本字段畸形（%j）：不渲染出「已验证 」与「当前实例是 ；」这种破句',
+    '词条版本字段畸形（%j）：不渲染出「已验证 」与「当前服务器是 ；」这种破句',
     (verifiedVersions) => {
       renderView({
         available: true,
@@ -259,7 +259,7 @@ describe('CrashReportView 诊断结论', () => {
 
       expect(screen.getByText('管理协议（MSMP）密钥格式不合法')).toBeInTheDocument()
       expect(screen.queryByText(/已验证/)).not.toBeInTheDocument()
-      expect(screen.queryByText(/当前实例是/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/当前服务器是/)).not.toBeInTheDocument()
     },
   )
 
@@ -391,7 +391,7 @@ describe('CrashPointerNotice（折进终端工具条的崩溃指引）', () => {
     expect(container.querySelector('svg')?.getAttribute('class')).not.toMatch(/text-mcs-warning/)
   })
 
-  it('从未崩溃过时不渲染（没崩过的实例不该多一条提示）', () => {
+  it('从未崩溃过时不渲染（没崩过的服务器不该多一条提示）', () => {
     useCrashArtifact.mockReturnValue({ data: null })
     const { container } = renderPointer()
     expect(container).toBeEmptyDOMElement()

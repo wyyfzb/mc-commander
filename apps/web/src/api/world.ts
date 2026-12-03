@@ -5,11 +5,12 @@
 import { apiGet, apiPost, apiPut, type ConnectionConfig } from './client'
 import type {
   GamerulesResponse,
-  PushChannelState,
-  PushChannelToggleResponse,
+  GameruleSetResponse,
   ServerProperties,
   UpdatePropertiesResponse,
   WorldInfo,
+  WorldRollbackInfo,
+  WorldRollbackResponse,
 } from './types'
 
 const base = (instanceId: string) => `/api/v1/instances/${instanceId}`
@@ -17,6 +18,28 @@ const base = (instanceId: string) => `/api/v1/instances/${instanceId}`
 /** 世界信息（GET /instances/:id/world） */
 export function apiGetWorld(config: ConnectionConfig, instanceId: string) {
   return apiGet<WorldInfo>(`${base(instanceId)}/world`, config)
+}
+
+/**
+ * 上一代存档回退可用性（GET /instances/:id/world-rollback）。
+ * 只读 level.dat 系三个文件的 stat，不读 NBT、不动文件。
+ */
+export function apiGetWorldRollback(
+  config: ConnectionConfig,
+  instanceId: string,
+  signal?: AbortSignal,
+) {
+  return apiGet<WorldRollbackInfo>(`${base(instanceId)}/world-rollback`, config, signal)
+}
+
+/**
+ * 用 level.dat_old 覆盖 level.dat（POST /instances/:id/world-rollback）。
+ * 请求体带 confirm:true 是服务端要求的破坏性动作确认，不是前端弹窗的替代。
+ */
+export function apiRollbackWorld(config: ConnectionConfig, instanceId: string) {
+  return apiPost<WorldRollbackResponse>(`${base(instanceId)}/world-rollback`, config, {
+    confirm: true,
+  })
 }
 
 /**
@@ -32,6 +55,25 @@ export function apiGetGamerules(
   signal?: AbortSignal,
 ) {
   return apiGet<GamerulesResponse>(`${base(instanceId)}/gamerules`, config, signal)
+}
+
+/**
+ * 写一条游戏规则（PUT /instances/:id/gamerules/:name）
+ *
+ * 与读同一套类型口径：客户端只交规则名与字符串值，类型由服务端按服务器自述判定。
+ * 返回值带实际写入通道（msmp / rcon），供界面在通道降级时如实说明。
+ */
+export function apiSetGamerule(
+  config: ConnectionConfig,
+  instanceId: string,
+  name: string,
+  value: string,
+) {
+  return apiPut<GameruleSetResponse>(
+    `${base(instanceId)}/gamerules/${encodeURIComponent(name)}`,
+    config,
+    { value },
+  )
 }
 
 /**
@@ -53,18 +95,4 @@ export function apiUpdateProperties(
   props: ServerProperties,
 ) {
   return apiPut<UpdatePropertiesResponse>(`${base(instanceId)}/properties`, config, props)
-}
-
-/**
- * 推送通道（MSMP）状态（GET /instances/:id/push-channel）。
- * 单独一个端点而非走 properties：那三项必须**一起写**（只写 enabled 会让服务器起不来），
- * 通用 PUT 的逐键语义表达不了这个原子约束。
- */
-export function apiGetPushChannel(config: ConnectionConfig, instanceId: string) {
-  return apiGet<PushChannelState>(`${base(instanceId)}/push-channel`, config)
-}
-
-/** 开/关推送通道（POST /instances/:id/push-channel） */
-export function apiSetPushChannel(config: ConnectionConfig, instanceId: string, enabled: boolean) {
-  return apiPost<PushChannelToggleResponse>(`${base(instanceId)}/push-channel`, config, { enabled })
 }

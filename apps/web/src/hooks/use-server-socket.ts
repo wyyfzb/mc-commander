@@ -1,7 +1,10 @@
 import { useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { toast } from 'sonner'
-import { instanceStartupStateSchema, type WsStatusEventName } from '@mc-commander/schemas'
+import {
+  instanceStartupStateSchema,
+  type NotificationItem,
+  type WsStatusEventName,
+} from '@mc-commander/schemas'
 import { McSocket } from '@/api/ws'
 import { queryKeys } from '@/api/queries'
 import { useConnectionStore } from '@/stores/connection'
@@ -15,38 +18,33 @@ import {
   applyWorldUpgradeFraction,
   clearWorldUpgradeProgress,
 } from '@/stores/world-upgrade-progress'
-import { useNotificationStore } from '@/stores/notifications'
+import { useHealthAlertStore } from '@/stores/health-alerts'
+import { emitRemindedNotifications } from '@/hooks/use-notification-toasts'
+import { apiGetNotifications } from '@/api/notifications'
 import { useTerminalStore } from '@/stores/terminal'
-import { useUiStore } from '@/stores/ui'
-import { AUTO_START_PAUSED_TEXT, AUTO_START_RESUMED_TEXT } from '@/lib/notifications'
 import { readHostMemoryPercent } from '@/lib/instance-memory'
 import { sessionAppliesToPanel } from '@/lib/mc-connection'
-import type { InstanceStatus, InstanceSummary } from '@/api/types'
-import type { Player, UpgradeStage, WsMessage } from '@/api/types'
+import type { InstanceStatus, Player, UpgradeStage, WsMessage } from '@/api/types'
 import { validateWsPayload } from '@/api/ws-payload-validation'
 
 /**
  * useServerSocket —— WS 单例 hook
- * - 建立 McSocket（subprotocol 鉴权），订阅当前实例
- * - 事件分派：status 快照/performanceUpdate → ServerStore；通知类 → NotificationStore
+ * - 建立 McSocket（subprotocol 鉴权），订阅当前服务器
+ * - 事件分派：status 快照/performanceUpdate → ServerStore；提醒弹窗消费服务端事实
  * - 断线重连由 McSocket 内置（指数退避 ≤30s，订阅自动恢复）
- * - 重连后触发全量刷新由消费端监听 socketConnected 边沿处理
+ * - 每次鉴权成功都重建提醒水位并失效收件箱（断线期间的写入不补弹）
  */
 
 let socketSingleton: McSocket | null = null
+/**
+ * 单例的「当前订阅者」回调。McSocket 只建一次、回调在构造时固定，
+ * 而 effect 会因 StrictMode/凭据变更重挂——用模块级槽位转发，避免单例握着已清理的闭包。
+ */
+let socketStateHandler: ((state: { open: boolean }) => void) | null = null
 
 /** 手动重连入口（降级横幅「重连」按钮用；无单例时返回 null 由调用方兜底） */
 export function getSocketSingleton(): McSocket | null {
   return socketSingleton
-}
-
-/** 从实例列表缓存取实例名（critical toast 文案用；查不到回退实例 id） */
-function getInstanceName(
-  queryClient: ReturnType<typeof useQueryClient>,
-  instanceId: string,
-): string {
-  const list = queryClient.getQueryData<InstanceSummary[]>(queryKeys.instances())
-  return list?.find((i) => i.id === instanceId)?.name ?? instanceId
 }
 
 export function useServerSocket(instanceId: string | null) {
@@ -62,17 +60,15 @@ export function useServerSocket(instanceId: string | null) {
   const applyWsStatusEvent = useServerStore((s) => s.applyWsStatusEvent)
   const setSocketConnected = useServerStore((s) => s.setSocketConnected)
   const setHasConnectedOnce = useServerStore((s) => s.setHasConnectedOnce)
-  const dispatchWsEvent = useNotificationStore((s) => s.dispatchWsEvent)
-  const dispatchPerformance = useNotificationStore((s) => s.dispatchPerformance)
-  const resetAlerts = useNotificationStore((s) => s.resetAlerts)
+  const applyHealthPerformance = useHealthAlertStore((s) => s.applyPerformance)
+  const resetHealthAlerts = useHealthAlertStore((s) => s.reset)
   const clearRestartPending = useRestartPendingStore((s) => s.clearPending)
   const clearPhase = useServerStore((s) => s.setPhase)
-  const setLastOutputInstanceId = useUiStore((s) => s.setLastOutputInstanceId)
   const applyDeployProgress = useDeployStore((s) => s.applyDeployProgress)
   const pushLog = useTerminalStore((s) => s.pushEntry)
   const queryClient = useQueryClient()
 
-  // 当前订阅的实例（ref 供事件处理器读取最新值）
+  // 当前订阅的服务器（ref 供事件处理器读取最新值）
   const instanceRef = useRef(instanceId)
   // eslint-disable-next-line react/refs -- latest-ref 模式：WS 事件处理器闭包读最新 instanceId，避免重建连接
   instanceRef.current = instanceId
@@ -84,14 +80,77 @@ export function useServerSocket(instanceId: string | null) {
         socketSingleton.close()
         socketSingleton = null
       }
+      // 凭据消失（登出/改配置）：旧收件箱缓存不得留给下一位使用者
+      queryClient.removeQueries({ queryKey: queryKeys.notificationsRoot() })
+      resetHealthAlerts()
       return
     }
 
-    // 凭据变更（改密/踢单设备/换账号/登出回退 apiKey）：close 旧单例并重建，
-    // 旧 token 不再占用通道；断线补齐游标存 localStorage（不随单例丢失），重建后补齐仍有效
-    if (socketSingleton && !socketSingleton.credentialsMatch({ apiKey, sessionToken })) {
+    // 连接身份包含面板地址：同 API Key 换地址也是另一条通道，不能复用旧连接
+    if (socketSingleton && !socketSingleton.credentialsMatch({ apiKey, sessionToken, baseUrl })) {
+      // 换凭据后旧正文/计数不得短暂露出（缓存隔离按面板身份，API Key 变更时键不变）
+      queryClient.removeQueries({ queryKey: queryKeys.notificationsRoot() })
       socketSingleton.close()
       socketSingleton = null
+    }
+
+    let disposed = false
+    /* toast 水位：只播报连接期间新增的 remind 事实。首连与重连先取一次基线，
+       断线期间补写的记录不再补弹（它们已经安静地进了收件箱）。 */
+    let lastToastId: number | null = null
+    let toastWatermarkBusy = false
+    let toastRefreshQueued = false
+
+    /**
+     * 从基线之后逐页补齐候选提醒：只看最新一页会让 20 条普通记录把更早的提醒挤出窗口。
+     * 单次最多补 5 页（1000 条）；仍落后就放弃这一轮——通知是增强面，不能无限重取。
+     */
+    const fetchFactsAfter = async (baseline: number) => {
+      const collected: NotificationItem[] = []
+      let beforeId: number | undefined
+      for (let page = 0; page < 5; page += 1) {
+        const res = await apiGetNotifications(useConnectionStore.getState(), {
+          limit: 200,
+          ...(beforeId != null ? { beforeId } : {}),
+        })
+        collected.push(...res.items)
+        const oldest = res.items[res.items.length - 1]?.id
+        if (!res.hasMore || oldest == null || oldest <= baseline) break
+        beforeId = oldest
+      }
+      return collected.filter((item) => item.id > baseline)
+    }
+
+    const refreshToastFacts = async () => {
+      if (disposed) return
+      // 在途请求期间来的失效不能丢：记下来，等本轮结束后补取一次
+      if (toastWatermarkBusy) {
+        toastRefreshQueued = true
+        return
+      }
+      toastWatermarkBusy = true
+      try {
+        if (lastToastId === null) {
+          const page = await apiGetNotifications(useConnectionStore.getState(), { limit: 1 })
+          lastToastId = page.items[0]?.id ?? 0
+          return
+        }
+        const baseline = lastToastId
+        const fresh = await fetchFactsAfter(baseline)
+        if (disposed) return
+        if (fresh.length > 0) {
+          lastToastId = Math.max(...fresh.map((item) => item.id))
+          emitRemindedNotifications(fresh.reverse())
+        }
+      } catch {
+        // toast 是增强面：失败由收件箱错误态承担，不在这里再弹一条错误
+      } finally {
+        toastWatermarkBusy = false
+        if (toastRefreshQueued && !disposed) {
+          toastRefreshQueued = false
+          void refreshToastFacts()
+        }
+      }
     }
 
     let socket = socketSingleton
@@ -102,16 +161,40 @@ export function useServerSocket(instanceId: string | null) {
         sessionToken,
         // 连接生命周期边沿：断线即时置 false（激活「实时推送已断」降级态
         // 与降级横幅——只在 effect 挂载/卸载时置位的话，断线
-        // 永远感知不到，degraded 态是死码）；重连成功 onopen 置回 true
-        onStateChange: ({ open }) => {
-          setSocketConnected(open)
-          if (open) setHasConnectedOnce(true)
-        },
+        // 永远感知不到，degraded 态是死码）；重连成功 onopen 置回 true。
+        // 经模块级槽位转发给当前 effect（单例可能比某一轮 effect 活得久）。
+        onStateChange: (state) => socketStateHandler?.(state),
       })
       socketSingleton = socket
     }
+    const handleSocketState = ({ open }: { open: boolean }) => {
+      setSocketConnected(open)
+      if (!open) return
+      setHasConnectedOnce(true)
+      // 每次重连先重建水位：断线期间的写入只进收件箱，不补弹
+      lastToastId = null
+      // 断线期间的事实要立即可见，不等下一次失效信号
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notificationsRoot() })
+      void refreshToastFacts()
+    }
+    socketStateHandler = handleSocketState
 
-    let disposed = false
+    /* 失效信号合并窗口：服务端按 tick 合并，但聊天等高频事件仍可能每帧一信号；
+       客户端再合并到最多 1 次/秒，避免每次信号把已加载的每一页都重取一遍 */
+    let inboxInvalidateTimer: ReturnType<typeof setTimeout> | null = null
+    /** 合并窗口内是否出现过新事实（读状态变化不补播提醒） */
+    let inboxPendingNew = false
+    const scheduleInboxInvalidate = (reason: unknown) => {
+      if (reason !== 'read') inboxPendingNew = true
+      if (inboxInvalidateTimer) return
+      inboxInvalidateTimer = setTimeout(() => {
+        inboxInvalidateTimer = null
+        const hadNew = inboxPendingNew
+        inboxPendingNew = false
+        void queryClient.invalidateQueries({ queryKey: queryKeys.notificationsRoot() })
+        if (hadNew) void refreshToastFacts()
+      }, 1000)
+    }
 
     const handleMessage = (msg: WsMessage) => {
       // 入口统一观测一次载荷结构：只告警不丢消息。丢弃会把「服务端改了字段」
@@ -119,22 +202,21 @@ export function useServerSocket(instanceId: string | null) {
       validateWsPayload(msg.type, msg.data)
       const data = (msg.data ?? {}) as Record<string, unknown>
 
-      // 通知分发：信封 eventId（服务端 notification_events 自增 id）统一带上，
-      // 作为通知条目的跨标签身份（多个标签页各持一份副本，合并时据此认成同一条）。
-      // 收敛在一处而非逐调用点手写——新增分发点漏带会静默退化成「跨标签重复条目」
-      const dispatchEvent = (event: {
-        type: string
-        data?: Record<string, unknown>
-        instanceId?: string
-      }) => dispatchWsEvent({ ...event, ...(msg.eventId != null ? { eventId: msg.eventId } : {}) })
+      /* 收件箱失效信号：不带正文/计数/eventId，只表示「去重取 REST」。
+         它与服务器事件游标完全隔离——没有 eventId，所以既不会推进 lastEventId，
+         也不会被 lastEventId 跳过。`reason=read` 只说明读状态变了，不用补播提醒。 */
+      if (msg.type === 'notificationsChanged') {
+        scheduleInboxInvalidate(data.reason)
+        return
+      }
 
       // 全局系统资源统计推送（broadcastAll，无 instanceId）
       if (msg.type === 'systemStatsUpdate') {
         void queryClient.invalidateQueries({ queryKey: queryKeys.systemStats() })
         /* 整机告警（磁盘 + 内存）：读数与阈值都在这条载荷里（阈值唯一来源分别是服务端
            config.diskAlert / config.memoryAlert）。整机指标与 TPS/CPU 不同源——后两者来自
-           实例 performanceUpdate，整机是 15s 一拍的系统读数，故在此分发而非并入
-           dispatchPerformance 的实例链路。
+           服务器 performanceUpdate，整机是 15s 一拍的系统读数，故在此分发而非并入
+           服务器告警状态机的 performanceUpdate 链路。
            阈值缺失则不下发对应读数：buildAlertNotifications 便不判该项（宁可不告警，
            也不退回前端自带的一份数字与部署配置漂移）。
            ⚠️ memoryPercent 是**整机**已用 ÷ 整机总量，不是 MC 进程 RSS（那是
@@ -148,7 +230,7 @@ export function useServerSocket(instanceId: string | null) {
         }
         const diskPercent = stats.diskUsage?.primary?.percent
         const memoryPercent = readHostMemoryPercent(stats.totalMemory, stats.memoryPercent)
-        // 阈值必须**合并进同一个对象**再下发：dispatchPerformance 只读一个 thresholds 键，
+        // 阈值必须**合并进同一个对象**再下发：告警状态机只读一个 thresholds 键，
         // 若把磁盘与内存各写一个 thresholds 键（对象字面量里后者覆盖前者），磁盘阈值会
         // 被静默丢掉——表现是「磁盘告警消失」而内存告警照常，很难回溯。
         const thresholds: {
@@ -172,23 +254,20 @@ export function useServerSocket(instanceId: string | null) {
           thresholds.memoryWarning = stats.memoryAlert.warningPercent
         }
         if (Object.keys(thresholds).length > 0) perf.thresholds = thresholds
-        dispatchPerformance(perf)
+        applyHealthPerformance(perf)
         return
       }
 
-      // 失败事件全局广播，出事的实例未必是当前视图。
-      const isFailureEvent =
-        msg.type === 'backupFailed' ||
-        msg.type === 'taskFailed' ||
-        msg.type === 'webhookDeliveryFailed'
-      if (isFailureEvent) {
-        dispatchEvent({
-          type: msg.type,
-          data: msg.data as Record<string, unknown>,
-          instanceId: msg.instanceId,
-        })
+      /* 失败事件全局广播，出事的服务器未必是当前视图；弹窗由收件箱事实统一承担。
+         backupFailed 仍需收敛进度条与备份列表——它走的是全局分支，不到下面的服务器门 */
+      if (msg.type === 'backupFailed') {
+        if (msg.instanceId) {
+          clearBackupProgress(msg.instanceId)
+          void queryClient.invalidateQueries({ queryKey: queryKeys.backups(msg.instanceId) })
+        }
         return
       }
+      if (msg.type === 'taskFailed' || msg.type === 'webhookDeliveryFailed') return
       if (msg.type === 'statusEvent' && msg.instanceId && typeof data.event === 'string') {
         const id = msg.instanceId
         const ev = data.event
@@ -196,7 +275,7 @@ export function useServerSocket(instanceId: string | null) {
         const crash = ev === 'crash'
         const paused = ev === 'circuit_breaker'
         const resumed = ev === 'auto_start_resumed'
-        // 待重启标记与启停阶段按实例归属，不跟随当前视图。
+        // 待重启标记与启停阶段按服务器归属，不跟随当前视图。
         if (ev === 'started') clearRestartPending(id)
         if (ev === 'started' || ev === 'stopped' || crash || paused) clearPhase(id, null)
         void queryClient.invalidateQueries({ queryKey: queryKeys.instances(), exact: true })
@@ -208,32 +287,13 @@ export function useServerSocket(instanceId: string | null) {
           void queryClient.invalidateQueries({ queryKey: queryKeys.crashArtifact(id) })
           void queryClient.invalidateQueries({ queryKey: queryKeys.crashHistory(id) })
         }
-        dispatchEvent({ type: msg.type, data, instanceId: id })
-
-        const pauseToastId = `auto-start-paused:${id}`
-        if (resumed) toast.dismiss(pauseToastId)
-        if (!isCurrent) return
-        if (resumed) {
-          toast.success(`实例「${getInstanceName(queryClient, id)}」${AUTO_START_RESUMED_TEXT}`)
-        } else if (paused || (crash && !data.autoRestart)) {
-          toast.error(
-            `实例「${getInstanceName(queryClient, id)}」${paused ? AUTO_START_PAUSED_TEXT : '服务器意外退出'}`,
-            {
-              ...(paused ? { id: pauseToastId, duration: Infinity } : {}),
-              action: {
-                label: '查看末尾日志',
-                onClick: () => setLastOutputInstanceId(id),
-              },
-            },
-          )
-        }
         return
       }
       if (msg.instanceId && msg.instanceId !== instanceRef.current) return
 
-      // 全局进度事件（部署：创建新实例前即有进度，无实例归属）。
+      // 全局进度事件（部署：创建新服务器前即有进度，无服务器归属）。
       // 归属字段（instanceId/instanceName 等）透传：连接补发恢复显示、部署横幅
-      // 与「取消部署」定位服务端在途任务都需要它（取消端点按实例 id 精确匹配）
+      // 与「取消部署」定位服务端在途任务都需要它（取消端点按服务器 id 精确匹配）
       if (msg.type === 'deployProgress') {
         applyDeployProgress({
           stage: String(data.stage ?? ''),
@@ -247,37 +307,31 @@ export function useServerSocket(instanceId: string | null) {
         return
       }
 
-      // 部署终态通知（服务端落库事件，信封无 instanceId——部署实例未入库）：
-      // 入通知中心；完成时新实例已入库，刷新列表（取消不产生实例，无需刷新）
+      // 部署终态（服务端已落收件箱，信封无 instanceId——部署服务器未入库）：
+      // 完成时新服务器已入库，刷新列表（取消不产生服务器，无需刷新）
       if (
         msg.type === 'deployComplete' ||
         msg.type === 'deployFailed' ||
         msg.type === 'deployCancelled'
       ) {
-        dispatchEvent({ type: msg.type, data: msg.data as Record<string, unknown> })
         if (msg.type === 'deployComplete') {
           void queryClient.invalidateQueries({ queryKey: queryKeys.instances() })
         }
         return
       }
 
-      // 升级终态通知（带实例归属）：入通知中心（列表刷新由 upgradeProgress
+      // 升级终态（服务端已落收件箱；列表刷新由 upgradeProgress
       // 终态分支处理，不重复）
       if (
         msg.type === 'upgradeComplete' ||
         msg.type === 'upgradeFailed' ||
         msg.type === 'upgradeCancelled'
       ) {
-        dispatchEvent({
-          type: msg.type,
-          data: msg.data as Record<string, unknown>,
-          instanceId: msg.instanceId,
-        })
         return
       }
 
-      // 升级进度：实例归属在 payload（信封 instanceId 由服务端 broadcast 盖章），
-      // 可针对非当前查看实例 → 只要求信封带 instanceId（服务端已按订阅过滤）
+      // 升级进度：服务器归属在 payload（信封 instanceId 由服务端 broadcast 盖章），
+      // 可针对非当前查看服务器 → 只要求信封带 instanceId（服务端已按订阅过滤）
       if (msg.type === 'upgradeProgress') {
         if (!msg.instanceId) return
         const stage = String(data.stage ?? 'backup') as UpgradeStage
@@ -289,7 +343,7 @@ export function useServerSocket(instanceId: string | null) {
           timestamp: Number(data.timestamp ?? Date.now()),
         })
         if (isUpgradeTerminal(stage)) {
-          // 终态：刷新实例列表（版本号/JAR 已变更；取消也可能经回滚改写 DB）
+          // 终态：刷新服务器列表（版本号/JAR 已变更；取消也可能经回滚改写 DB）
           void queryClient.invalidateQueries({ queryKey: queryKeys.instances() })
         }
         return
@@ -305,7 +359,7 @@ export function useServerSocket(instanceId: string | null) {
           const currentStartupState = startupState.data ?? (isRunning ? 'unknown' : 'stopped')
           const tps = typeof data.tps === 'number' ? data.tps : null
           const players = Array.isArray(data.players) ? data.players : []
-          if (currentStartupState !== 'ready') resetAlerts('instance')
+          if (currentStartupState !== 'ready') resetHealthAlerts('instance')
           applyWsSnapshot(msg.instanceId, {
             status: String(data.status ?? ''),
             isRunning,
@@ -385,7 +439,7 @@ export function useServerSocket(instanceId: string | null) {
             useServerStore.getState().status?.startupState ??
             queryClient.getQueryData<InstanceStatus>(queryKeys.instance(msg.instanceId))
               ?.startupState
-          dispatchPerformance({
+          applyHealthPerformance({
             ...(startupState === 'ready' && p.tps !== null ? { tps: p.tps } : {}),
             cpu: p.cpu,
           })
@@ -441,13 +495,8 @@ export function useServerSocket(instanceId: string | null) {
         case 'playerChat':
         case 'playerSleep':
         case 'achievement':
-          // 玩家列表全量刷新（join/leave 后重新拉取），随后落入通知中心
+          // 玩家列表全量刷新（join/leave 后重新拉取）；事实由服务端落收件箱
           void queryClient.invalidateQueries({ queryKey: queryKeys.players(msg.instanceId) })
-          dispatchEvent({
-            type: msg.type,
-            data: msg.data as Record<string, unknown>,
-            instanceId: msg.instanceId,
-          })
           break
         case 'backupProgress':
         case 'restoreProgress': {
@@ -462,30 +511,21 @@ export function useServerSocket(instanceId: string | null) {
           break
         }
         case 'backupComplete':
-        case 'backupFailed':
         case 'backupCancelled':
         case 'restoreComplete':
         case 'restoreFailed':
         case 'restoreCancelled':
-          // 终态清除进度条（列表轮询/事件刷新负责后续数据收敛）
+          // 终态清除进度条 + 直接失效备份列表（不再借收件箱的 items[0] 触发）
           clearBackupProgress(msg.instanceId)
-          dispatchEvent({
-            type: msg.type,
-            data: msg.data as Record<string, unknown>,
-            instanceId: msg.instanceId,
-          })
+          void queryClient.invalidateQueries({ queryKey: queryKeys.backups(msg.instanceId) })
           break
         case 'backupStart':
         case 'restoreStart':
-          // 新操作开始：清上一次的进度条目——终态事件对非当前实例会被上方
-          // 实例门拦下，回切后陈旧百分比会污染本次进度条（降级路径无新推送时
+          // 新操作开始：清上一次的进度条目——终态事件对非当前服务器会被上方
+          // 服务器门拦下，回切后陈旧百分比会污染本次进度条（降级路径无新推送时
           // 会整段显示旧值）
           clearBackupProgress(msg.instanceId)
-          dispatchEvent({
-            type: msg.type,
-            data: msg.data as Record<string, unknown>,
-            instanceId: msg.instanceId,
-          })
+          void queryClient.invalidateQueries({ queryKey: queryKeys.backups(msg.instanceId) })
           break
         // worldUpgrade（MC 世界格式升级，服务端经 MSMP 推送）单列：进度是「同一条消息的
         // 连续修正」（1 条/秒），交通知层会刷爆列表，故就地更新一条进度条，只有跃迁
@@ -506,18 +546,13 @@ export function useServerSocket(instanceId: string | null) {
           // 开始与终态都清一次：开始清掉上一轮残留（服务端被强杀时没有终态事件），
           // 终态清掉本条进度条
           clearWorldUpgradeProgress(msg.instanceId)
-          dispatchEvent({ type: msg.type, data, instanceId: msg.instanceId })
           break
         }
         case 'weatherUpdate':
         case 'backupSkipped':
-        case 'taskFailed':
-        case 'webhookDeliveryFailed':
-          dispatchEvent({
-            type: msg.type,
-            data: msg.data as Record<string, unknown>,
-            instanceId: msg.instanceId,
-          })
+          if (msg.type === 'backupSkipped') {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.backups(msg.instanceId) })
+          }
           break
         default:
           break
@@ -535,6 +570,9 @@ export function useServerSocket(instanceId: string | null) {
         if (instanceRef.current) {
           socket?.subscribe(instanceRef.current)
         }
+        // 复用已打开的连接（effect 重挂/StrictMode）时不会再收到 open 边沿：
+        // 这一轮还没有水位就补建，否则下一次失效帧会被当成「首连」而不播报
+        if (lastToastId === null) void refreshToastFacts()
       })
       .catch(() => {
         // 连接失败由 McSocket 重连逻辑接管
@@ -542,9 +580,11 @@ export function useServerSocket(instanceId: string | null) {
 
     return () => {
       disposed = true
+      if (socketStateHandler === handleSocketState) socketStateHandler = null
+      if (inboxInvalidateTimer) clearTimeout(inboxInvalidateTimer)
       off()
       setSocketConnected(false)
-      // 单例保留（跨页面复用）；实例切换由下方 effect 处理订阅
+      // 单例保留（跨页面复用）；服务器切换由下方 effect 处理订阅
     }
   }, [
     connectionReady,
@@ -556,27 +596,25 @@ export function useServerSocket(instanceId: string | null) {
     applyWsStatusEvent,
     setSocketConnected,
     setHasConnectedOnce,
-    dispatchWsEvent,
-    dispatchPerformance,
+    applyHealthPerformance,
     applyDeployProgress,
     pushLog,
     clearPhase,
-    resetAlerts,
+    resetHealthAlerts,
     clearRestartPending,
-    setLastOutputInstanceId,
     queryClient,
   ])
 
-  // 实例切换：更新订阅 + 清空告警状态机。
-  // 告警状态机记的是「当前实例是否处于超标态」，跨实例沿用会串味：A 低 TPS 置位后切到
-  // 正常的 B，状态机会把 B 读成「恢复了」并推一条 B 从未发生过的恢复通知；反之 B 也低时
-  // 会因已在集合里而吞掉真实告警。清空后首个 performanceUpdate 会重新判定（该告警就告警）。
+  // 服务器切换：更新订阅 + 清空告警状态机。
+  // 状态机记的是「当前服务器是否处于超标态」，跨服务器沿用会串味：A 低 TPS 置位后切到
+  // 正常的 B，会把 B 读成「已恢复」；反之 B 也低时会因已在集合里而吞掉真实告警。
+  // 清空后首个 performanceUpdate 会重新判定。
   useEffect(() => {
     const socket = socketSingleton
-    resetAlerts('instance')
+    resetHealthAlerts('instance')
     if (!socket || !connectionReady || !instanceId) return
     socket.subscribe(instanceId)
-  }, [instanceId, connectionReady, resetAlerts])
+  }, [instanceId, connectionReady, resetHealthAlerts])
 
   return socketSingleton
 }

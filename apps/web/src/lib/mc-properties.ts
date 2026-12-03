@@ -96,7 +96,7 @@ export const SERVER_PROPERTY_DEFS: PropertyDef[] = [
   // ── 游戏玩法（gameplay，18） ──
   {
     // 26.3 官方默认清单中该键为 easy（wiki Server.properties 的 Default content 段与 Keys 表；
-    // 实例模板 routes/server-jar.js 亦写 easy）⇒ 订正为 easy，勿沿用旧认知的 normal
+    // 服务器模板 routes/server-jar.js 亦写 easy）⇒ 订正为 easy，勿沿用旧认知的 normal
     name: 'difficulty',
     label: '难度',
     desc: '设置游戏难度',
@@ -512,7 +512,7 @@ export const SERVER_PROPERTY_DEFS: PropertyDef[] = [
   {
     // 26.3 起官方默认值由 false 改为 **true**（26.3 发行说明 Server Properties 节
     // 原文：「The `white-list` property is now `true` by default」）⇒ 升级到 26.3 的
-    // 既有实例可能**突然启用白名单**。此处只订正默认值本身；「升级后要不要提示用户」
+    // 既有服务器可能**突然启用白名单**。此处只订正默认值本身；「升级后要不要提示用户」
     // 属交互决策，未做。热改键（whitelist on/off）
     name: 'white-list',
     label: '白名单',
@@ -959,10 +959,9 @@ export function buildUnknownPropertyDef(key: string, value: string): PropertyDef
   return {
     name: key,
     label: key,
-    // 这一族由面板的推送开关统一写（enabled/secret/TLS 三项必须同时写对，只改 enabled 会让
-    // 服务器起不来），行上说明「谁管」，那句因果由实例设置里的「实时推送」开关承担（启动前自动补齐，见 ensureMsmpConfigured）——行内说明是 2xs，
-    // 按字号口径只放短语、放不下整句
-    desc: isPanelManagedProperty(key) ? '由面板管理' : 'server.properties 设置项',
+    // 这一族由面板在每次启动前自动写（enabled/secret/TLS 三项必须同时写对，只改 enabled 会让
+    // 服务器起不来），行上只说明「谁管」；行内说明是 2xs，按字号口径只放短语、放不下整句
+    desc: isPanelManagedProperty(key) ? '由面板自动配置' : 'server.properties 设置项',
     category: 'serverSettings',
     type: isBool ? 'checkbox' : 'input',
     defaultValue: '',
@@ -975,9 +974,9 @@ export function buildUnknownPropertyDef(key: string, value: string): PropertyDef
 /**
  * 面板**代写**的键（属性面板把它们渲染成只读行，行上要说明「这不是给你手改的」）。
  *
- * 只列服务端 `setPushChannel` 真正写的那三个：`management-server-host` /
+ * 只列面板启动前真正写的那三个：`management-server-host` /
  * `-allowed-origins` / `-port` 面板不写（非本机绑定的提示还要求用户自己改回 localhost），
- * 把它们也说成「由面板管理」会挡住用户改那几项——那才是新的不准确。
+ * 把它们也说成「由面板自动配置」会挡住用户改那几项——那才是新的不准确。
  */
 const PANEL_MANAGED_PROPERTY_KEYS = new Set([
   'management-server-enabled',

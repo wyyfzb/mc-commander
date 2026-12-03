@@ -1,5 +1,5 @@
 /**
- * DeployDialog —— 部署新实例三步向导（编排层：状态机 + 数据流，展示件见 ./deploy/）
+ * DeployDialog —— 部署新服务器三步向导（编排层：状态机 + 数据流，展示件见 ./deploy/）
  * - 三步流程状态：step 推进 / 表单与基线（dirty 判定）/ EULA / 自动启动 / 结果 / 关闭确认
  * - 步骤① 服务端类型 5 卡单选 + 版本 Select（useServerVersions 按类型拉取，切换类型触发新查询）
  *   + fabric/forge loader Select；步骤② 名称 + 内存分配；步骤③ 确认摘要 + EULA
@@ -54,7 +54,7 @@ const EMPTY_STRINGS: string[] = []
 export interface DeployDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** 部署成功后通知页面（刷新实例列表/切换实例由页面负责） */
+  /** 部署成功后通知页面（刷新服务器列表/切换服务器由页面负责） */
   onDeployed: (result: DeployResult) => void
 }
 
@@ -69,9 +69,11 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
   const [nameError, setNameError] = useState('')
   const [result, setResult] = useState<DeployResult | null>(null)
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
-  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false)
+  const [cancelConfirmId, setCancelConfirmId] = useState<string | null>(null)
   const deploying = useDeployStore((s) => s.deploying)
   const progress = useDeployStore((s) => s.progress)
+  const cancellableDeployId =
+    deploying && progress?.stage !== 'starting' ? progress?.instanceId : undefined
   const lastResult = useDeployStore((s) => s.lastResult)
   const cancelling = useDeployStore((s) => s.cancelling)
   const startDeploy = useDeployStore((s) => s.startDeploy)
@@ -127,6 +129,7 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
     setNameError('')
     setEulaAgreed(false)
     setCloseConfirmOpen(false)
+    setCancelConfirmId(null)
   }, [open])
 
   // 系统内存就绪 → 推荐值覆盖默认 2G。
@@ -145,8 +148,8 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- recommendMemory 由预算派生，setter/ref 稳定引用
   }, [recommendMemory, open])
 
-  // 预算变小（别的实例占走了内存）而当前值超出上限 → 拉回上限。
-  // 不静默下发装不下的量：服务端不校验，用户会拿到一个必然互相抢内存的实例
+  // 预算变小（别的服务器占走了内存）而当前值超出上限 → 拉回上限。
+  // 不静默下发装不下的量：服务端不校验，用户会拿到一个必然互相抢内存的服务器
   useEffect(() => {
     if (memoryTouchedRef.current) return
     const maxGB = Math.max(1, Math.floor(budget.availableGB * 2) / 2)
@@ -193,7 +196,7 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
     form.memory !== baselineRef.current.memory
 
   /**
-   * 服务端报告在途部署 → 禁止再次发起（重复部署会产出重复实例目录与 DB 记录）。
+   * 服务端报告在途部署 → 禁止再次发起（重复部署会产出重复服务器目录与 DB 记录）。
    * 本地已有本轮终态结果（lastResult 非空）时放行：那是刚结束的部署，
    * 服务端快照可能尚未清理，不能因此永久禁用按钮（「重试」路径读同一条件）
    */
@@ -214,16 +217,16 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
 
   const handleNext = () => {
     if (step === 1 && form.name.trim() === '') {
-      setNameError('请填写实例名称')
+      setNameError('请填写服务器名称')
       // 只显示一行小字时，用户点完「下一步」看不出哪里没填（焦点仍在按钮上，
       // 视线上移才看得见）。把焦点送到该填的框里，键盘用户也能直接开始输入
       document.getElementById('deploy-instance-name')?.focus()
       return
     }
-    // 内存不够时不放行：服务端不校验总量，放过去就是一个必然与已有实例抢内存的实例，
+    // 内存不够时不放行：服务端不校验总量，放过去就是一个必然与已有服务器抢内存的服务器，
     // 症状要等到运行时被 OOM 杀掉才出现，那时用户已经不知道是哪一步的错
     if (step === 1 && !hasRoomForInstance(budget.availableGB)) {
-      setNameError('这台机器已没有可分配的内存，请先卸载不用的实例')
+      setNameError('这台机器已没有可分配的内存，请先卸载不用的服务器')
       return
     }
     setNameError('')
@@ -233,7 +236,7 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
   const handleDeploy = async () => {
     if (form.version === '' || form.name.trim() === '') return
     if (!hasRoomForInstance(budget.availableGB)) {
-      toast.error('这台机器已没有可分配的内存，请先卸载不用的实例')
+      toast.error('这台机器已没有可分配的内存，请先卸载不用的服务器')
       return
     }
     // 服务端在途部署时不再发起（服务端同样以 409 拒绝，这里省掉一次注定失败的往返）
@@ -258,7 +261,7 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
       setResult(deployed)
       finishDeploy({ ok: true, instanceId: deployed.id })
       if (eulaAgreed && !deployed.started) {
-        toast.error('服务器未能自动启动，请到实例页手动启动')
+        toast.error('服务器未能自动启动，请到服务器页手动启动')
       }
       if (deployed.warnings.length > 0) {
         // 部署本身成功，但收尾有未完成项：逐条说清，别让「部署成功」盖过去
@@ -283,17 +286,12 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
   }
 
   /**
-   * 取消部署（服务端中断下载/安装/首启并清理未完成的实例目录）。
-   * 只负责发请求：成功与否以服务端 cancelled 终态事件为准，此处不乐观置终态——
-   * 请求被受理但中断未能生效（如任务恰好刚结束）时，乐观置终态会让界面谎报已取消。
+   * 受理取消不代表目录已清理；以服务端 cancelled 终态为准。
    */
   const handleCancelDeploy = async () => {
-    setCancelConfirmOpen(false)
-    const taskId = progress?.instanceId
-    if (!taskId) {
-      toast.error('无法定位在途部署的实例，请刷新页面后重试')
-      return
-    }
+    const taskId = cancelConfirmId
+    setCancelConfirmId(null)
+    if (!taskId || taskId !== cancellableDeployId) return
     setCancelling(true)
     try {
       await apiCancelDeploy(config, taskId)
@@ -353,15 +351,17 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-md" showCloseButton>
         <DialogHeader>
-          <DialogTitle>部署新实例</DialogTitle>
-          <DialogDescription>按步骤选择服务端类型、配置实例并创建。</DialogDescription>
+          <DialogTitle>部署新服务器</DialogTitle>
+          <DialogDescription>按步骤选择服务端类型、配置服务器并创建。</DialogDescription>
         </DialogHeader>
 
         {showProgress && (
           <DeployProgressView
             progress={progress}
             cancelling={cancelling}
-            onCancel={() => setCancelConfirmOpen(true)}
+            onCancel={
+              cancellableDeployId ? () => setCancelConfirmId(cancellableDeployId) : undefined
+            }
           />
         )}
 
@@ -493,10 +493,12 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
 
         {/* 取消部署确认：中断不可撤销（已下载内容会被清理），故二次确认 */}
         <ConfirmDialog
-          open={cancelConfirmOpen}
-          onOpenChange={setCancelConfirmOpen}
+          open={cancelConfirmId !== null && cancelConfirmId === cancellableDeployId}
+          onOpenChange={(next) => {
+            if (!next) setCancelConfirmId(null)
+          }}
           title="取消部署？"
-          description="将中断下载/安装/首启，并清理未完成的实例目录；需要时重新发起部署。"
+          description="将中断下载或安装，并清理未完成的服务器目录；需要时可重新部署。"
           cancelText="继续部署"
           confirmText="中断并清理"
           danger

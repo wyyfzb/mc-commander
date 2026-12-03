@@ -28,4 +28,4 @@ export const SERVER_TYPE_ICONS: Record<ServerType, LucideIcon> = {
 export const DEFAULT_MEMORY = `${MEMORY_TIERS_GB[1]}G`
 
 /** 三步 Stepper 标签 */
-export const STEP_LABELS = ['选择服务端', '实例配置', '确认部署'] as const
+export const STEP_LABELS = ['选择服务端', '服务器配置', '确认部署'] as const

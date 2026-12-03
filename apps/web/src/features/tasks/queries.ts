@@ -16,7 +16,7 @@ import {
 import { useConnectionStore } from '@/stores/connection'
 import type { TaskCreatePayload, TaskUpdatePayload } from '@/api/types'
 
-/** 任务列表（30s 轮询；实例切换自动切换 query key） */
+/** 任务列表（30s 轮询；服务器切换自动切换 query key） */
 export function useTasks(instanceId: string | null) {
   const config = useConnectionStore()
   return useQuery({
@@ -34,7 +34,7 @@ export function useCreateTask(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async (payload: TaskCreatePayload) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiCreateTask(config, instanceId, payload)
     },
     onSuccess: () => {

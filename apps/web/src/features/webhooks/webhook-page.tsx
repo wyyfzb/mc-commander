@@ -68,12 +68,12 @@ const EVENT_LABELS: Record<string, string> = {
   'player.chat': '玩家聊天',
   'player.sleep': '玩家睡觉',
   'player.achievement': '玩家成就',
-  'instance.start': '实例启动',
-  'instance.stop': '实例停止',
-  'instance.crash': '实例崩溃',
-  'instance.ready': '实例就绪',
-  'instance.save': '实例保存',
-  'instance.restart': '实例重启',
+  'instance.start': '服务器启动',
+  'instance.stop': '服务器停止',
+  'instance.crash': '服务器崩溃',
+  'instance.ready': '服务器就绪',
+  'instance.save': '服务器保存',
+  'instance.restart': '服务器重启',
   'backup.create': '备份创建',
   'backup.restore': '备份恢复',
   'backup.delete': '备份删除',
@@ -152,7 +152,13 @@ export function truncateResponseBody(body: string | null | undefined, max = 200)
   return body.length > max ? `${body.slice(0, max)}…` : body
 }
 
-export default function WebhookPage() {
+/** 事件集合相等（与保存顺序无关；重复项不算覆盖更多事件） */
+function sameEventSet(a: string[], b: string[]): boolean {
+  const set = new Set(a)
+  return set.size === b.length && b.every((item) => set.has(item))
+}
+
+export default function WebhookPage({ embedded = false }: { embedded?: boolean } = {}) {
   const config = useConnectionStore()
   const qc = useQueryClient()
   const [showDialog, setShowDialog] = useState(false)
@@ -177,6 +183,8 @@ export default function WebhookPage() {
     isEnabled: true,
   })
   const [dialogDirtyConfirm, setDialogDirtyConfirm] = useState(false)
+  /** 订阅方式：全部可用事件 / 指定事件。空数组不再表示「全部」 */
+  const [eventsMode, setEventsMode] = useState<'all' | 'specific'>('specific')
   // 渠道预设单选组接线（roving tabindex + 方向键移动即选中、焦点跟随）统一走
   // useRadioGroup，与 onboarding 部署方式、17 组共用同一键盘模型。
   // 异常值兜底（platform 不在清单内）：停靠点落首项但不谎报选中——hook 内建该归一
@@ -188,13 +196,6 @@ export default function WebhookPage() {
   })
   const urlInvalid =
     form.url !== '' && !form.url.startsWith('http://') && !form.url.startsWith('https://')
-  const formDirty =
-    form.name !== initialForm.name ||
-    form.url !== initialForm.url ||
-    form.secret !== initialForm.secret ||
-    form.platform !== initialForm.platform ||
-    form.isEnabled !== initialForm.isEnabled ||
-    JSON.stringify(form.events) !== JSON.stringify(initialForm.events)
 
   const webhooksQuery = useQuery({
     queryKey: queryKeys.webhooks(),
@@ -214,6 +215,16 @@ export default function WebhookPage() {
     enabled: config.status === 'ready',
     staleTime: Infinity,
   })
+  // 「全部」模式以白名单为提交集：白名单尚未加载时也不能先宣称全选、再提交旧子集
+  const availableEvents = eventTypes ?? []
+  const effectiveEvents = eventsMode === 'all' ? availableEvents : form.events
+  const formDirty =
+    form.name !== initialForm.name ||
+    form.url !== initialForm.url ||
+    form.secret !== initialForm.secret ||
+    form.platform !== initialForm.platform ||
+    form.isEnabled !== initialForm.isEnabled ||
+    !sameEventSet(effectiveEvents, initialForm.events)
   // 投递日志随设置弹窗加载（编辑态才有目标 webhook）
   const {
     data: deliveriesData,
@@ -289,6 +300,7 @@ export default function WebhookPage() {
     }
     setForm(f)
     setInitialForm(f)
+    setEventsMode('specific')
     setShowDialog(true)
   }
   const openEdit = (w: Webhook) => {
@@ -301,8 +313,11 @@ export default function WebhookPage() {
       events: [...w.events],
       isEnabled: w.isEnabled,
     }
+    const coversAll =
+      w.events.length > 0 && eventTypes != null && sameEventSet(w.events, eventTypes)
     setForm(f)
     setInitialForm(f)
+    setEventsMode(coversAll ? 'all' : 'specific')
     setExpandedDeliveryId(null)
     setShowDialog(true)
   }
@@ -331,10 +346,11 @@ export default function WebhookPage() {
       ...f,
       events: f.events.includes(evt) ? f.events.filter((e) => e !== evt) : [...f.events, evt],
     }))
-  const selectAll = () => {
-    if (eventTypes && form.events.length === eventTypes.length)
-      setForm((f) => ({ ...f, events: [] }))
-    else if (eventTypes) setForm((f) => ({ ...f, events: [...eventTypes] }))
+  const chooseEventsMode = (mode: 'all' | 'specific') => {
+    setEventsMode(mode)
+    if (mode === 'all' && eventTypes) {
+      setForm((f) => ({ ...f, events: [...eventTypes] }))
+    }
   }
   const handleSubmit = () => {
     // PushPlus 的 token 是发送凭证（走 secret 字段），缺失时投递必被拒——创建/首次配置即拦截
@@ -346,11 +362,17 @@ export default function WebhookPage() {
       toast.error('PushPlus 需要填写 token（发送凭证）')
       return
     }
+    // 提交集由模式派生，而不是沿用表单里可能过期的数组
+    const events = effectiveEvents
+    if (events.length === 0) {
+      toast.error(eventsMode === 'all' ? '事件列表尚未加载完成，请稍后重试' : '请至少选择一个事件')
+      return
+    }
     const payload: WebhookCreatePayload = {
       name: form.name,
       url: form.url,
       platform: form.platform as WebhookCreatePayload['platform'],
-      events: form.events,
+      events,
       isEnabled: form.isEnabled,
     }
     if (form.secret) payload.secret = form.secret
@@ -371,33 +393,44 @@ export default function WebhookPage() {
 
   if (config.status !== 'ready') return null
 
+  const actions = (
+    <div className="flex items-center gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => void qc.invalidateQueries({ queryKey: queryKeys.webhooks() })}
+        disabled={isLoading}
+      >
+        <RefreshCw className={isLoading ? 'animate-spin' : ''} aria-hidden />
+        刷新
+      </Button>
+      <Button size="sm" onClick={openCreate} disabled={createMut.isPending || updateMut.isPending}>
+        <Plus aria-hidden />
+        新建 Webhook
+      </Button>
+    </div>
+  )
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 p-4">
-      <PageHeader
-        title="Webhook 外部通知"
-        description="配置外部通知通道，接收服务器事件推送"
-        actions={
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void qc.invalidateQueries({ queryKey: queryKeys.webhooks() })}
-              disabled={isLoading}
-            >
-              <RefreshCw className={isLoading ? 'animate-spin' : ''} aria-hidden />
-              刷新
-            </Button>
-            <Button
-              size="sm"
-              onClick={openCreate}
-              disabled={createMut.isPending || updateMut.isPending}
-            >
-              <Plus aria-hidden />
-              新建 Webhook
-            </Button>
-          </div>
-        }
-      />
+    <div
+      className={
+        embedded ? 'flex min-h-0 flex-col gap-4' : 'flex h-full min-h-0 flex-col gap-4 p-4'
+      }
+    >
+      {embedded ? (
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <p className="max-w-prose text-mcs-sm text-mcs-text-muted">
+            外部推送：通过 Webhook 将选定事件发送到外部通道。站内提醒设置不影响推送。
+          </p>
+          {actions}
+        </div>
+      ) : (
+        <PageHeader
+          title="外部推送"
+          description="通过 Webhook 将选定事件发送到外部通道；站内提醒设置不影响推送"
+          actions={actions}
+        />
+      )}
 
       {/* ── 错误提示 ── */}
       {error && (
@@ -484,7 +517,7 @@ export default function WebhookPage() {
                     </span>
                   )}
                   {w.events.length === 0 && (
-                    <p className="mt-1 text-mcs-2xs text-mcs-text-muted">订阅全部事件</p>
+                    <p className="mt-1 text-mcs-2xs text-mcs-text-muted">未订阅任何事件</p>
                   )}
                 </button>
                 <Switch
@@ -602,22 +635,34 @@ export default function WebhookPage() {
               )}
             </div>
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Label className="text-mcs-xs text-mcs-text-muted">事件过滤</Label>
-                  {/* 选中计数（CountBadge 计数口径）；0 时语义由下方「未选择 = 订阅全部事件」提示承担 */}
-                  {form.events.length > 0 && (
-                    <CountBadge className="text-mcs-2xs">已选 {form.events.length}</CountBadge>
+                  <Label className="text-mcs-xs text-mcs-text-muted">订阅事件</Label>
+                  {effectiveEvents.length > 0 && (
+                    <CountBadge className="text-mcs-2xs">已选 {effectiveEvents.length}</CountBadge>
                   )}
                 </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-6 text-mcs-2xs"
-                  onClick={selectAll}
-                >
-                  {eventTypes && form.events.length === eventTypes.length ? '取消全选' : '全选'}
-                </Button>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 text-mcs-2xs"
+                    aria-pressed={eventsMode === 'all'}
+                    disabled={eventTypes == null}
+                    onClick={() => chooseEventsMode('all')}
+                  >
+                    订阅全部可用事件
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 text-mcs-2xs"
+                    aria-pressed={eventsMode === 'specific'}
+                    onClick={() => chooseEventsMode('specific')}
+                  >
+                    指定事件
+                  </Button>
+                </div>
               </div>
               {eventTypesError && (
                 <NoticeBanner variant="warning" icon={AlertTriangle}>
@@ -629,25 +674,35 @@ export default function WebhookPage() {
                   </span>
                 </NoticeBanner>
               )}
-              <div className="flex flex-wrap gap-1">
-                {eventTypes?.map((evt) => (
-                  <button
-                    key={evt}
-                    type="button"
-                    onClick={() => toggleEvent(evt)}
-                    aria-pressed={form.events.includes(evt)}
-                    className={cn(
-                      'rounded-mcs-xs border px-2 py-0.5 text-mcs-2xs transition-colors cursor-pointer',
-                      form.events.includes(evt)
-                        ? TONE_SELECTED_CLASSES
-                        : 'border-mcs-border-muted text-mcs-text-muted hover:border-mcs-border-default',
-                    )}
-                  >
-                    {fmtEvt(evt)}
-                  </button>
-                ))}
-              </div>
-              <p className="text-mcs-2xs text-mcs-text-muted">未选择 = 订阅全部事件</p>
+              {eventsMode === 'all' ? (
+                <p className="text-mcs-xs text-mcs-text-muted">
+                  已订阅全部 {eventTypes?.length ?? 0} 个可用事件。
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1">
+                    {eventTypes?.map((evt) => (
+                      <button
+                        key={evt}
+                        type="button"
+                        onClick={() => toggleEvent(evt)}
+                        aria-pressed={form.events.includes(evt)}
+                        className={cn(
+                          'rounded-mcs-xs border px-2 py-0.5 text-mcs-2xs transition-colors cursor-pointer',
+                          form.events.includes(evt)
+                            ? TONE_SELECTED_CLASSES
+                            : 'border-mcs-border-muted text-mcs-text-muted hover:border-mcs-border-default',
+                        )}
+                      >
+                        {fmtEvt(evt)}
+                      </button>
+                    ))}
+                  </div>
+                  {form.events.length === 0 && (
+                    <p className="text-mcs-xs text-mcs-error-fg">请至少选择一个事件。</p>
+                  )}
+                </>
+              )}
             </div>
             {/* 启用状态由列表行 Switch 承载，弹窗不再重复开关 */}
             {/* ── 投递操作区（仅编辑已有 webhook：测试 / 日志 / 删除）── */}
