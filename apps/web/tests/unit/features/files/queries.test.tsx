@@ -250,7 +250,7 @@ describe('useFileContent', () => {
     expect(contentHits['/world/a.txt']).toBeUndefined()
   })
 
-  it('未就绪或未选实例：不查询（enabled 短路）', async () => {
+  it('未就绪或未选服务器：不查询（enabled 短路）', async () => {
     useConnectionStore.setState({ apiKey: '', status: 'unconfigured' })
     const { wrapper } = makeWrapper()
     const { result } = renderHook(() => useFileContent(null, null), { wrapper })
@@ -306,7 +306,7 @@ describe('useSaveFile', () => {
     await waitFor(() => expect(listHits['/']).toBe(2))
   })
 
-  it('instanceId=null：mutate 前置拒绝「未选择实例」，不发请求', async () => {
+  it('instanceId=null：mutate 前置拒绝「未选择服务器」，不发请求', async () => {
     const { wrapper } = makeWrapper()
     const { result } = renderHook(() => useSaveFile(null), { wrapper })
     await act(async () => {
@@ -314,7 +314,7 @@ describe('useSaveFile', () => {
     })
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(result.current.error).not.toBeInstanceOf(ApiError)
-    expect((result.current.error as Error).message).toBe('未选择实例')
+    expect((result.current.error as Error).message).toBe('未选择服务器')
     expect(saveHits).toBe(0)
   })
 
@@ -358,14 +358,14 @@ describe('useDeleteFile', () => {
     await waitFor(() => expect(contentHits['/world/a.txt']).toBe(2))
   })
 
-  it('instanceId=null：前置拒绝「未选择实例」，不发请求', async () => {
+  it('instanceId=null：前置拒绝「未选择服务器」，不发请求', async () => {
     const { wrapper } = makeWrapper()
     const { result } = renderHook(() => useDeleteFile(null), { wrapper })
     await act(async () => {
       result.current.mutate({ path: '/a.txt' })
     })
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect((result.current.error as Error).message).toBe('未选择实例')
+    expect((result.current.error as Error).message).toBe('未选择服务器')
     expect(deleteHits).toBe(0)
   })
 
@@ -409,14 +409,14 @@ describe('useCreateDirectory', () => {
     await waitFor(() => expect(listHits['/world']).toBe(2))
   })
 
-  it('instanceId=null：前置拒绝「未选择实例」，不发请求', async () => {
+  it('instanceId=null：前置拒绝「未选择服务器」，不发请求', async () => {
     const { wrapper } = makeWrapper()
     const { result } = renderHook(() => useCreateDirectory(null), { wrapper })
     await act(async () => {
       result.current.mutate({ dirPath: '/world' })
     })
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect((result.current.error as Error).message).toBe('未选择实例')
+    expect((result.current.error as Error).message).toBe('未选择服务器')
     expect(mkdirHits).toBe(0)
   })
 })
@@ -445,14 +445,14 @@ describe('useRenameFile', () => {
     await waitFor(() => expect(contentHits['/world/a.txt']).toBe(2))
   })
 
-  it('instanceId=null：前置拒绝「未选择实例」，不发请求', async () => {
+  it('instanceId=null：前置拒绝「未选择服务器」，不发请求', async () => {
     const { wrapper } = makeWrapper()
     const { result } = renderHook(() => useRenameFile(null), { wrapper })
     await act(async () => {
       result.current.mutate({ oldPath: '/a.txt', newPath: '/b.txt' })
     })
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect((result.current.error as Error).message).toBe('未选择实例')
+    expect((result.current.error as Error).message).toBe('未选择服务器')
     expect(renameHits).toBe(0)
   })
 })
@@ -518,7 +518,7 @@ describe('useUploadFile', () => {
     await waitFor(() => expect(listHits['/']).toBe(2))
   })
 
-  it('instanceId=null：前置拒绝「未选择实例」，不发 XHR 请求', async () => {
+  it('instanceId=null：前置拒绝「未选择服务器」，不发 XHR 请求', async () => {
     const { wrapper } = makeWrapper()
     const { result } = renderHook(() => useUploadFile(null), { wrapper })
     const file = new File(['hello'], 'config.txt', { type: 'text/plain' })
@@ -526,7 +526,7 @@ describe('useUploadFile', () => {
       result.current.mutate({ file })
     })
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect((result.current.error as Error).message).toBe('未选择实例')
+    expect((result.current.error as Error).message).toBe('未选择服务器')
     expect(sentXHR).toHaveLength(0)
   })
 })

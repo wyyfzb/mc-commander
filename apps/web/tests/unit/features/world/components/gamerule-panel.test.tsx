@@ -1,15 +1,17 @@
 /**
  * GamerulePanel —— 世界页「游戏规则」面板。
  *
- * 数据走 `GET /instances/:id/gamerules`（名单与当前值都由服务器自述），故这里真跑 react-query +
- * msw，不 mock api 层：一次挂载发几次请求、保存后是否刷新，只有走真链路才断言得到。
+ * 数据走 `GET /instances/:id/gamerules`（名单与当前值都由服务器自述），保存走
+ * `PUT /instances/:id/gamerules/:name`（服务端按 MSMP 类型写入，不可用时退 RCON），
+ * 故这里真跑 react-query + msw，不 mock api 层：一次挂载发几次请求、保存后是否刷新，
+ * 只有走真链路才断言得到。
  *
  * 夹具覆盖三态（current / missing / unreadable）与一条**文案表里没有**的规则：
  * 后者用来钉住「查不到中文名只影响文案，不影响该行是否出现、是否可编辑」。
  * 规则名与取值均为公开的游戏数据，不含真实服务器信息。
  */
 import { StrictMode } from 'react'
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -19,8 +21,6 @@ import { Toaster, toast as sonnerToast } from 'sonner'
 import { GamerulePanel } from '@/features/world/components/gamerule-panel'
 import { useConnectionStore } from '@/stores/connection'
 import type { GamerulesResponse } from '@/api/types'
-
-type SendCommand = (command: string) => Promise<string | null>
 
 function ok<T>(data: T) {
   return HttpResponse.json({
@@ -46,7 +46,8 @@ const SNAPSHOT: GamerulesResponse = {
 
 let gameruleHits = 0
 let snapshot: GamerulesResponse = SNAPSHOT
-let commandHandler: (cmd: string) => void = () => {}
+let writes: Array<{ name: string; value: string }> = []
+let saveStatus = 200
 let snapshotStatus = 200
 
 const server = setupServer(
@@ -60,10 +61,23 @@ const server = setupServer(
     }
     return ok(snapshot)
   }),
-  http.post('*/api/v1/instances/inst-1/command', async ({ request }) => {
-    const body = (await request.json()) as { command?: string }
-    commandHandler(body.command ?? '')
-    return ok('Game rule has been updated')
+  http.put('*/api/v1/instances/inst-1/gamerules/:name', async ({ request, params }) => {
+    if (saveStatus !== 200) {
+      return HttpResponse.json(
+        {
+          status: 'error',
+          code: 50304,
+          message: 'MSMP 与 RCON 都不可用，规则未写入',
+          details: null,
+          timestamp: '',
+        },
+        { status: saveStatus },
+      )
+    }
+    const body = (await request.json()) as { value?: string }
+    const name = String(params.name)
+    writes.push({ name, value: body.value ?? '' })
+    return ok({ name, value: body.value, channel: 'msmp' })
   }),
 )
 
@@ -77,15 +91,15 @@ beforeEach(() => {
   useConnectionStore.setState({ baseUrl: '', apiKey: 'test-key', status: 'ready' })
   gameruleHits = 0
   snapshot = SNAPSHOT
+  writes = []
+  saveStatus = 200
   snapshotStatus = 200
-  commandHandler = () => {}
 })
 
-function renderPanel(opts: { connected?: boolean; mcVersion?: string; send?: SendCommand } = {}) {
+function renderPanel(opts: { connected?: boolean; msmp?: boolean; mcVersion?: string } = {}) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  const onSendCommand: SendCommand = opts.send ?? vi.fn(async () => 'Game rule has been updated')
   // StrictMode：main.tsx 挂在它下面，开发期 effect 会双执行。不套它，测试里的「一次挂载」
   // 与真实浏览器就不是同一件事，请求次数断言会在真机上失守
   render(
@@ -95,13 +109,13 @@ function renderPanel(opts: { connected?: boolean; mcVersion?: string; send?: Sen
           instanceId="inst-1"
           mcVersion={opts.mcVersion ?? '1.21.4'}
           isRconConnected={opts.connected ?? true}
-          onSendCommand={onSendCommand}
+          msmpAvailable={opts.msmp ?? false}
         />
         <Toaster />
       </QueryClientProvider>
     </StrictMode>,
   )
-  return { onSendCommand, qc }
+  return { qc }
 }
 
 /** 取某一行的容器（行根节点带 data-testid，未读取态没有值控件可当锚点） */
@@ -153,19 +167,17 @@ describe('GamerulePanel 三态渲染', () => {
   })
 })
 
-it('仅 stdin 投递时保留服务器规则读数，不重取或报更新成功', async () => {
+it('保存走类型化端点：PUT 携带规则名与草稿值，成功后用端点回写值渲染并重取一次', async () => {
   const user = userEvent.setup()
-  const send = vi.fn(async () => null)
-  renderPanel({ send })
+  renderPanel()
   await screen.findByText('keepInventory')
-  const control = within(row('keepInventory')).getByRole('switch')
-  await user.click(control)
+  await user.click(within(row('keepInventory')).getByRole('switch'))
   await user.click(screen.getByRole('button', { name: '保存' }))
-  expect(await screen.findByText('命令已投递，未确认游戏执行')).toBeInTheDocument()
-  expect(send).toHaveBeenCalledWith('gamerule keepInventory true')
-  expect(control).toHaveAttribute('data-state', 'unchecked')
-  expect(gameruleHits).toBe(1)
-  expect(screen.queryByText(/已更新规则/)).not.toBeInTheDocument()
+
+  expect(await screen.findByText('已更新规则 keepInventory = true')).toBeInTheDocument()
+  expect(writes).toEqual([{ name: 'keepInventory', value: 'true' }])
+  // 挂载 1 次 + 保存后重取 1 次
+  await waitFor(() => expect(gameruleHits).toBe(2))
 })
 
 describe('GamerulePanel 通道徽章', () => {
@@ -198,7 +210,7 @@ describe('GamerulePanel 通道徽章', () => {
 describe('GamerulePanel 名单以服务器自述为准', () => {
   it('文案表里没有的规则照常出现且可编辑（只缺中文描述，不影响该行）', async () => {
     const user = userEvent.setup()
-    const { onSendCommand } = renderPanel()
+    renderPanel()
 
     // spawnChunkRadius 不在 1.21.4 的文案表里：显示原始名、没有描述，但控件齐全
     expect(await screen.findByText('spawnChunkRadius')).toBeInTheDocument()
@@ -209,7 +221,7 @@ describe('GamerulePanel 名单以服务器自述为准', () => {
     await user.clear(input)
     await user.type(input, '4')
     await user.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(onSendCommand).toHaveBeenCalledWith('gamerule spawnChunkRadius 4'))
+    await waitFor(() => expect(writes).toEqual([{ name: 'spawnChunkRadius', value: '4' }]))
   })
 
   it('文案表没有的规则也不会被搜索藏掉（按原始名命中）', async () => {
@@ -306,7 +318,7 @@ describe('GamerulePanel 请求次数', () => {
             instanceId="inst-1"
             mcVersion="1.21.4"
             isRconConnected
-            onSendCommand={async () => 'ok'}
+            msmpAvailable={false}
           />
         </QueryClientProvider>
       </StrictMode>
@@ -324,20 +336,29 @@ describe('GamerulePanel 请求次数', () => {
     expect(gameruleHits).toBe(1)
   })
 
-  it('RCON 未连接：不发请求 + 提示通道不可用 + 控件与刷新禁用', async () => {
-    renderPanel({ connected: false })
-    expect(screen.getByText('gamerule 修改需要 RCON 连接')).toBeInTheDocument()
+  it('两条通道都不可用：不发请求 + 提示需要 RCON 或 MSMP + 控件与刷新禁用', async () => {
+    renderPanel({ connected: false, msmp: false })
+    expect(screen.getByText('gamerule 修改需要 RCON 或 MSMP 连接')).toBeInTheDocument()
     await new Promise((r) => setTimeout(r, 50))
     expect(gameruleHits).toBe(0)
     expect(screen.getByRole('button', { name: '刷新规则' })).toBeDisabled()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
   })
+
+  it('仅 MSMP 可用（RCON 未连接）也照常取数并可编辑', async () => {
+    snapshot = { source: 'msmp', rules: SNAPSHOT.rules }
+    renderPanel({ connected: false, msmp: true })
+    await screen.findByText('keepInventory')
+    expect(screen.queryByText(/命令通道与推送通道都不可用/)).not.toBeInTheDocument()
+    expect(screen.getByText('MSMP', { exact: true })).toBeInTheDocument()
+    expect(within(row('randomTickSpeed')).getByLabelText('randomTickSpeed 值')).not.toBeDisabled()
+  })
 })
 
 describe('GamerulePanel 行级编辑', () => {
-  it('bool：点开关 → 保存/取消出现 → 保存下发命令 + 乐观写值 + 保存后刷新一次', async () => {
+  it('bool：点开关 → 保存/取消出现 → 保存走 PUT + 乐观写值 + 保存后刷新一次', async () => {
     const user = userEvent.setup()
-    const { onSendCommand } = renderPanel()
+    renderPanel()
     await screen.findByText('keepInventory')
 
     await user.click(
@@ -351,7 +372,7 @@ describe('GamerulePanel 行级编辑', () => {
     }
     await user.click(screen.getByRole('button', { name: '保存' }))
 
-    await waitFor(() => expect(onSendCommand).toHaveBeenCalledWith('gamerule keepInventory true'))
+    await waitFor(() => expect(writes).toEqual([{ name: 'keepInventory', value: 'true' }]))
     expect(await screen.findByText('已更新规则 keepInventory = true')).toBeInTheDocument()
     // 保存后重取一次当前值（挂载 1 次 + 保存后 1 次）
     await waitFor(() => expect(gameruleHits).toBe(2))
@@ -420,20 +441,20 @@ describe('GamerulePanel 行级编辑', () => {
     )
   })
 
-  it('int：输入新值 → 保存下发命令', async () => {
+  it('int：输入新值 → 保存走 PUT', async () => {
     const user = userEvent.setup()
-    const { onSendCommand } = renderPanel()
+    renderPanel()
     await screen.findByText('randomTickSpeed')
     const input = within(row('randomTickSpeed')).getByLabelText('randomTickSpeed 值')
     await user.clear(input)
     await user.type(input, '5')
     await user.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(onSendCommand).toHaveBeenCalledWith('gamerule randomTickSpeed 5'))
+    await waitFor(() => expect(writes).toEqual([{ name: 'randomTickSpeed', value: '5' }]))
   })
 
-  it('取消 → 回滚草稿（开关回到已提交值）', async () => {
+  it('取消 → 回滚草稿（开关回到已提交值，且不发写请求）', async () => {
     const user = userEvent.setup()
-    const { onSendCommand } = renderPanel()
+    renderPanel()
     await screen.findByText('keepInventory')
     await user.click(
       within(row('keepInventory')).getByRole('switch', { name: 'keepInventory 开关' }),
@@ -443,19 +464,19 @@ describe('GamerulePanel 行级编辑', () => {
     expect(
       within(row('keepInventory')).getByRole('switch', { name: 'keepInventory 开关' }),
     ).toHaveAttribute('data-state', 'unchecked')
-    expect(onSendCommand).not.toHaveBeenCalledWith('gamerule keepInventory true')
+    expect(writes).toEqual([])
   })
 
   it('保存失败：toast 友好错误 + 退出编辑态（不回写本地值）', async () => {
     const user = userEvent.setup()
-    const onSendCommand = vi.fn<SendCommand>().mockRejectedValue(new Error('boom'))
-    renderPanel({ send: onSendCommand })
+    saveStatus = 503
+    renderPanel()
     await screen.findByText('keepInventory')
     await user.click(
       within(row('keepInventory')).getByRole('switch', { name: 'keepInventory 开关' }),
     )
     await user.click(screen.getByRole('button', { name: '保存' }))
-    expect(await screen.findByText('规则更新未确认：网络错误')).toBeInTheDocument()
+    expect(await screen.findByText(/规则更新未确认：/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '保存' })).not.toBeInTheDocument()
     expect(
       within(row('keepInventory')).getByRole('switch', { name: 'keepInventory 开关' }),

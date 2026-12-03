@@ -1,9 +1,9 @@
 /**
- * UpgradeDialog - 实例版本升级弹窗
+ * UpgradeDialog - 服务器版本升级弹窗
  * - 服务端类型三卡选择（vanilla/paper/purpur）+ 版本 Select
  * - 警示条（自动备份 + 失败自动回滚）
  * - 进度条经 WS upgradeProgress 事件驱动（upgrade store）
- * - 终态展示（成功/失败/已回滚/已取消），关闭时清空该实例进度
+ * - 终态展示（成功/失败/已回滚/已取消），关闭时清空该服务器进度
  * - 运行中/同版本/升级中时按钮禁用；升级中唯一出口是「取消升级」（服务端中断 + 必要时回滚）
  *
  * 设计纪律：--mcs-* 语义 token，禁硬编码色值/间距/圆角；
@@ -61,7 +61,7 @@ import { SERVER_TYPES, type ServerType } from '@mc-commander/schemas'
 /** 升级可选的服务端类型＝契约包的完整枚举（与部署同口径，不另立一份） */
 const UPGRADE_TARGET_TYPES = SERVER_TYPES.map((value) => ({
   value,
-  // 与实例卡/设置页的类型标签同源；这里只需要短名，故不经 SERVER_TYPE_LABELS
+  // 与服务器卡/设置页的类型标签同源；这里只需要短名，故不经 SERVER_TYPE_LABELS
   label: serverTypeLabel(value),
 }))
 
@@ -93,8 +93,8 @@ interface UpgradeDialogProps {
 export function UpgradeDialog({ instance, open, onOpenChange }: UpgradeDialogProps) {
   // ConnectionState extends ConnectionConfig：全 store 即 config（与 queries.ts 同模式）
   const config = useConnectionStore()
-  // 默认选中实例当前的类型：升级最常发生在同类型换版本，默认落到 Vanilla 会把
-  // Paper 实例换成 Vanilla——用户只选了版本，却换了服务端
+  // 默认选中服务器当前的类型：升级最常发生在同类型换版本，默认落到 Vanilla 会把
+  // Paper 服务器换成 Vanilla——用户只选了版本，却换了服务端
   const currentType = (instance.modLoader ?? '').toLowerCase()
   const [type, setType] = useState<ServerType>(
     (SERVER_TYPES as readonly string[]).includes(currentType)
@@ -115,8 +115,8 @@ export function UpgradeDialog({ instance, open, onOpenChange }: UpgradeDialogPro
   const isTerminal = isUpgradeTerminal(progress?.stage)
   const upgrading = progress != null && !isTerminal
 
-  // 打开弹窗时按需订阅目标实例（服务端按订阅过滤升级进度事件；
-  // Set 幂等去重，不退订 —— 避免与 useServerSocket 的当前实例订阅冲突）
+  // 打开弹窗时按需订阅目标服务器（服务端按订阅过滤升级进度事件；
+  // Set 幂等去重，不退订 —— 避免与 useServerSocket 的当前服务器订阅冲突）
   useEffect(() => {
     if (!open) return
     getSocketSingleton()?.subscribe(instance.id)
@@ -222,7 +222,7 @@ export function UpgradeDialog({ instance, open, onOpenChange }: UpgradeDialogPro
     onChange: handleTypeChange,
   })
 
-  /** 选中的类型与实例当前类型不同 = 这是一次服务端转换，不是单纯换版本 */
+  /** 选中的类型与服务器当前类型不同 = 这是一次服务端转换，不是单纯换版本 */
   const typeChanging = type !== currentType
 
   const handleUpgrade = async () => {
@@ -248,7 +248,7 @@ export function UpgradeDialog({ instance, open, onOpenChange }: UpgradeDialogPro
 
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) {
-      // 升级进行中禁止关闭（终态/未开始可关），关闭即清空该实例进度
+      // 升级进行中禁止关闭（终态/未开始可关），关闭即清空该服务器进度
       if (upgrading || starting) return
       setError(null)
       clearUpgradeProgress(instance.id)
@@ -286,7 +286,7 @@ export function UpgradeDialog({ instance, open, onOpenChange }: UpgradeDialogPro
               </p>
               <p className="mt-1 text-mcs-text-muted">
                 世界存档保留可继续用；原服务端的插件或模组不再被加载（plugins/ 与 mods/
-                目录会原样留在实例里，删不删由你决定）。想只换版本、保留原服务端，请把类型选回
+                目录会原样留在服务器里，删不删由你决定）。想只换版本、保留原服务端，请把类型选回
                 {serverTypeLabel(currentType)}。
               </p>
             </NoticeBanner>

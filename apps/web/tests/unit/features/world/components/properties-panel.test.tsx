@@ -76,11 +76,11 @@ describe('PropertiesPanel 渲染', () => {
     expect(within(row('max-players')).queryByText('重启生效')).not.toBeInTheDocument()
     // 正文不常驻，点开入口才读到全文
     expect(
-      screen.queryByText(/除标记「即时生效」的属性外，其余可写属性改动后需重启实例生效/),
+      screen.queryByText(/除标记「即时生效」的属性外，其余可写属性改动后需重启服务器生效/),
     ).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '生效方式说明' }))
     expect(await screen.findByRole('dialog', { name: '生效方式说明' })).toHaveTextContent(
-      '除标记「即时生效」的属性外，其余可写属性改动后需重启实例生效',
+      '除标记「即时生效」的属性外，其余可写属性改动后需重启服务器生效',
     )
     // 不可写/未知键改不动，谈不上生效方式，也不该挂例外标
     expect(within(row('custom-unknown-key')).queryByText('即时生效')).not.toBeInTheDocument()
@@ -273,7 +273,7 @@ describe('PropertiesPanel 编辑流程', () => {
  * 面板必须锁死并说明去向，否则用户改完不生效却被告知「重启后生效」。
  * 版本未知时不许替服务器下结论——与顶栏刷新语义同一取舍。
  */
-describe('已迁出的属性键按实例版本锁定', () => {
+describe('已迁出的属性键按服务器版本锁定', () => {
   const renderWithVersion = (mcVersion: string | undefined, props = mockProps) => {
     const { container } = render(
       <TooltipProvider>
@@ -356,7 +356,7 @@ describe('已迁出的属性键按实例版本锁定', () => {
     )
     await user.click(screen.getByRole('button', { name: '编辑' }))
     await user.click(within(row(container, 'pvp')).getByRole('switch'))
-    // 实例状态此刻才返回 ⇒ 该行转为锁定；但改动已经在编辑态里了
+    // 服务器状态此刻才返回 ⇒ 该行转为锁定；但改动已经在编辑态里了
     rerender(
       <TooltipProvider>
         <PropertiesPanel

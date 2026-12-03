@@ -23,7 +23,7 @@ function portsSentence(): RegExp {
 function item(over: Partial<PanelDataItem> = {}): PanelDataItem {
   return {
     key: 'servers',
-    label: '服务器实例与存档',
+    label: '服务器与存档',
     path: '/opt/mc-commander/var/servers',
     entries: 0,
     bytes: 0,
@@ -87,9 +87,9 @@ describe('危险区面板', () => {
 
   it('没有任何数据时如实说「不会丢失存档」，不虚报', () => {
     render(<DangerZonePanel {...baseProps({ items: [item(), item({ key: 'backups' })] })} />)
-    expect(screen.getByText(/当前没有任何实例或备份数据/)).toBeInTheDocument()
+    expect(screen.getByText(/当前没有任何服务器或备份数据/)).toBeInTheDocument()
     // 空目录不能列进「将被删除的数据」
-    expect(screen.queryByText('服务器实例与存档')).not.toBeInTheDocument()
+    expect(screen.queryByText('服务器与存档')).not.toBeInTheDocument()
   })
 
   it('有数据时逐项列出文件数与体积（用户据此判断存档在不在）', () => {
@@ -103,7 +103,7 @@ describe('危险区面板', () => {
         })}
       />,
     )
-    expect(screen.getByText('服务器实例与存档')).toBeInTheDocument()
+    expect(screen.getByText('服务器与存档')).toBeInTheDocument()
     expect(screen.getByText(/42 个文件/)).toBeInTheDocument()
     expect(screen.getByText(/3 个文件/)).toBeInTheDocument()
   })
@@ -155,9 +155,9 @@ describe('危险区面板', () => {
       expect(screen.getByText(/受信任的根证书颁发机构/)).toBeInTheDocument()
     })
 
-    it('端口写全三段，不把实例端口与 RCON 段合成一句数字范围', () => {
+    it('端口写全三段，不把服务器端口与 RCON 段合成一句数字范围', () => {
       render(<DangerZonePanel {...baseProps()} />)
-      // RCON 段与实例段不连续，写成「25567 到 35575」会把中间的空段误说成实例端口
+      // RCON 段与服务器段不连续，写成「25567 到 35575」会把中间的空段误说成服务器端口
       expect(screen.getByText(new RegExp(String(RCON_PORT_START)))).toBeInTheDocument()
       expect(screen.queryByText(new RegExp(`${GAME_PORT_START} 到 ${RCON_PORT_START}`))).toBeNull()
     })
@@ -403,7 +403,7 @@ describe('删除完成后的收尾', () => {
   it('清理按钮一次清掉本项目写入的全部浏览器键', async () => {
     await renderGone()
     for (const key of BROWSER_KEYS) localStorage.setItem(key, 'x')
-    // 断线游标按实例分键，裸键本身不写
+    // 断线游标按服务器分键，裸键本身不写
     localStorage.setItem('mcs-ws-last-event-i-1', '42')
 
     fireEvent.click(screen.getByRole('button', { name: /清除本浏览器数据/ }))

@@ -30,7 +30,7 @@ test.describe('文件页', () => {
     // （并行 worker 冷启动下偶发），先等外壳再断内容
     await expect(page.locator('#main-content')).toBeVisible({ timeout: 30_000 })
     // 导航只有面包屑 + 上级按钮，不存在目录树
-    await expect(page.getByRole('button', { name: '展开 实例根目录' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '展开 服务器根目录' })).toHaveCount(0)
     // 左栏文件列表（根目录 5 项）
     await expect(page.getByText('server.properties')).toBeVisible()
     await expect(page.getByText('whitelist.json')).toBeVisible()

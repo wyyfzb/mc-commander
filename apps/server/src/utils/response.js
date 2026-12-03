@@ -29,6 +29,11 @@ export const ErrorCodes = {
     status: 409,
   },
   INSTANCE_RUNNING: { code: 40003, message: 'Instance is running', status: 409 },
+  WORLD_LEVEL_DAT_OLD_MISSING: {
+    code: 40924,
+    message: '没有可回退的上一代存档（level.dat_old 不存在）',
+    status: 409,
+  },
   INSTANCE_ID_CONFLICT: { code: 40919, message: '实例标识已被占用，请重新部署', status: 409 },
   DEPLOY_PORTS_EXHAUSTED: { code: 40920, message: '可用游戏端口已用尽', status: 409 },
 

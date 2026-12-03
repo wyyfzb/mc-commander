@@ -9,7 +9,7 @@ import { create } from 'zustand'
  * 与开始（started）由分发器显式清除，避免上一轮的陈旧百分比留在界面上。
  */
 interface WorldUpgradeProgressState {
-  /** 按实例 ID 存最近一次进度（**百分数** 0-100：分发器已把协议的 0..1 分数换算过来） */
+  /** 按服务器 ID 存最近一次进度（**百分数** 0-100：分发器已把协议的 0..1 分数换算过来） */
   progress: Record<string, number>
 }
 

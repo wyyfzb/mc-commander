@@ -261,46 +261,6 @@ export const instanceEulaRequestBodySchema = z.object({
   }),
 })
 
-/**
- * 推送通道（MSMP）状态与开关。
- *
- * 为什么要有这个专用端点而不是把 `management-server-*` 加进 properties 白名单：
- * 这三项**必须一起写**——只写 `enabled=true` 而 TLS 保持默认 true（keystore 默认为空）
- * 会让服务器**再也起不来**（实测 `TLS is enabled but keystore is not configured`）。
- * 通用 PUT 是「逐键提交」的语义，天然表达不了这个原子约束。
- */
-export const pushChannelStateSchema = z.object({
-  /** 当前是否已开启（读磁盘的 management-server-enabled） */
-  enabled: z.boolean(),
-  /** 是否启用了 TLS（读磁盘；面板开启时会确保它与 keystore 的组合不会让服务器起不来） */
-  tlsEnabled: z.boolean(),
-  /** 当前绑定的主机（MC 默认 localhost＝仅本机；非本机时界面应提示暴露面） */
-  host: z.string(),
-  /** 当前端口（0＝由服务端随机分配，实际端口见启动播报行） */
-  port: z.number(),
-  /** secret 是否已配置且合法（40 位字母数字）；不返回内容——它是凭据 */
-  secretConfigured: z.boolean(),
-})
-
-/** POST /instances/:id/push-channel 请求体 */
-export const pushChannelRequestBodySchema = z.object({
-  enabled: z.boolean({
-    error: () => 'enabled must be a boolean',
-  }),
-})
-
-export const pushChannelToggleResponseSchema = z.object({
-  enabled: z.boolean(),
-  /** 服务器正在运行时需重启才生效（MSMP 只在启动时读取） */
-  restartRequired: z.boolean(),
-  /** 本次是否新生成了 secret（仅用于给用户一句如实说明，不回传内容） */
-  secretGenerated: z.boolean(),
-})
-
-export type PushChannelState = z.infer<typeof pushChannelStateSchema>
-export type PushChannelRequestBody = z.infer<typeof pushChannelRequestBodySchema>
-export type PushChannelToggleResponse = z.infer<typeof pushChannelToggleResponseSchema>
-
 export type InstanceSettingsRequestBody = z.infer<typeof instanceSettingsRequestBodySchema>
 export type InstanceStartRequestBody = z.infer<typeof instanceStartRequestBodySchema>
 export type InstanceCommandRequestBody = z.infer<typeof instanceCommandRequestBodySchema>
@@ -471,3 +431,83 @@ export const reachabilitySchema = z.object({
   state: z.enum(['reachable', 'blocked', 'not_listening', 'no_public_address']).nullable(),
 })
 export type Reachability = z.infer<typeof reachabilitySchema>
+
+/**
+ * Server List Ping（SLP）探测结果。
+ *
+ * 这是**一次主动探测**，不是实例状态的缓存：`state` 只描述这一次连接的结果，
+ * 失败原因分开报（refused/timeout/invalid），因为对应的下一步动作不同——
+ * 端口没开、网络被拦、对面不是 MC 服务端不能混成一句「探测失败」。
+ */
+export const serverPingSchema = z.object({
+  state: z.enum(['ok', 'refused', 'timeout', 'invalid', 'not_running']),
+  latencyMs: z.number().int().nonnegative().nullable(),
+  version: z
+    .object({
+      name: z.string(),
+      protocol: z.number().int(),
+    })
+    .nullable(),
+  players: z
+    .object({
+      online: z.number().int(),
+      max: z.number().int(),
+      sample: z.array(z.object({ id: z.string(), name: z.string() })),
+    })
+    .nullable(),
+  /** 已去除 § 格式码；服务器未提供时为空串 */
+  motd: z.string(),
+  checkedAt: z.string(),
+  /** 失败时的可读原因；成功时不出现 */
+  error: z.string().optional(),
+})
+export type ServerPing = z.infer<typeof serverPingSchema>
+
+/**
+ * 线程转储（SIGQUIT / Ctrl-Break）的结果。
+ *
+ * 三态分开：`collected` 拿到了完整转储；`requested` 信号已发出但日志里没等到输出
+ * （服务端可能卡死、或平台控制台不接收该信号）；`unsupported` 连信号都没发出去
+ * （找不到 PID / 平台不允许）。把后两态伪装成「已生成」会让用户拿不到任何东西。
+ */
+export const threadDumpSchema = z.object({
+  state: z.enum(['collected', 'requested', 'unsupported']),
+  pid: z.number().int().positive().nullable(),
+  lines: z.array(z.string()),
+  checkedAt: z.string(),
+  /** 未 collected 时的可读原因 */
+  message: z.string().optional(),
+})
+export type ThreadDump = z.infer<typeof threadDumpSchema>
+
+/**
+ * 归档日志搜索（logs/*.log.gz）。
+ *
+ * `q` 最小 2 字符：单字符会在整份归档里命中几乎每一行，既慢又没有信息量。
+ * `limit` 是**命中行数**上限，不是扫描文件数——扫描文件数由服务端另设硬顶。
+ */
+export const logSearchQuerySchema = z.object({
+  q: z.string().trim().min(2).max(200),
+  limit: z.coerce.number().int().min(1).max(200).catch(50),
+})
+
+export const logSearchMatchSchema = z.object({
+  /** 归档文件名（如 2026-12-01-1.log.gz），不含目录 */
+  file: z.string(),
+  /** 文件内行号（从 1 起） */
+  line: z.number().int().positive(),
+  text: z.string(),
+})
+
+export const logSearchResponseSchema = z.object({
+  query: z.string(),
+  /** 实际扫描到的可读归档数；0 表示没有可读归档（目录为空 / 读不到 / 全部损坏），不是「搜索失败」 */
+  scannedFiles: z.number().int().nonnegative(),
+  matches: z.array(logSearchMatchSchema),
+  /** 命中数达到上限或扫描文件数达到硬顶时为 true */
+  truncated: z.boolean(),
+})
+
+export type LogSearchQuery = z.infer<typeof logSearchQuerySchema>
+export type LogSearchMatch = z.infer<typeof logSearchMatchSchema>
+export type LogSearchResponse = z.infer<typeof logSearchResponseSchema>

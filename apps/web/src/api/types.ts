@@ -27,13 +27,17 @@ export type {
   UpdateCheckResult,
 } from '@mc-commander/schemas'
 
-// ── 实例 ──
+// ── 服务器 ──
 export type {
   InstanceSummary,
   InstanceStatus,
   InstanceUpdatePayload,
+  ServerPing,
+  ThreadDump,
   OverviewData,
   LogEntry,
+  LogSearchMatch,
+  LogSearchResponse,
 } from '@mc-commander/schemas'
 export type { InstanceDeleteRequestBody, InstanceDeleteResponse } from '@mc-commander/schemas'
 export type {
@@ -98,18 +102,19 @@ export type {
 export type {
   WorldDimension,
   WorldInfo,
+  WorldRollbackInfo,
+  WorldRollbackRequestBody,
+  WorldRollbackResponse,
   ServerProperties,
   UpdatePropertiesResponse,
 } from '@mc-commander/schemas'
 
 // ── 游戏规则当前值 ──
-export type { GameruleEntry, GamerulesResponse } from '@mc-commander/schemas'
-
-// ── 推送通道（MSMP）──
 export type {
-  PushChannelState,
-  PushChannelRequestBody,
-  PushChannelToggleResponse,
+  GameruleEntry,
+  GamerulesResponse,
+  GameruleSetRequestBody,
+  GameruleSetResponse,
 } from '@mc-commander/schemas'
 
 // ── 文件 ──

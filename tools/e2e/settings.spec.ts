@@ -3,8 +3,8 @@ import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
 
 /**
- * 设置页 E2E（数据源：同目录 mock-server.mjs，实例数据为结构占位虚构内容）
- * 验收：子导航六页 / 连接表单保存 / 界面偏好 / 通知两组开关 / 推送与记录入口 / 关于子页
+ * 设置页 E2E（数据源：同目录 mock-server.mjs，服务器数据为结构占位虚构内容）
+ * 验收：子导航五页 / 连接表单保存 / 界面偏好 / 通知后果模型 + 外部推送子页 / 关于子页
  * 备份是侧栏一级页面，其 e2e 在 backups.spec.ts
  */
 
@@ -45,13 +45,13 @@ async function mockApiKeyChannel(page: Page, enabled: boolean) {
 }
 
 test.describe('设置页', () => {
-  test('子导航：六子页 + 默认重定向连接与外观', async ({ page }) => {
+  test('子导航：五子页 + 默认重定向连接与外观', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/settings')
     // /settings → 重定向 /settings/device
     await expect(page).toHaveURL(/\/settings\/device/)
-    // 六项：分组判据是「换设备跟不跟过来」，不是到达频率
-    for (const label of ['连接与外观', '登录与密码', '通知', '推送与记录', '数据与卸载', '关于']) {
+    // 五项：分组判据是「换设备跟不跟过来」，不是到达频率
+    for (const label of ['连接与外观', '登录与密码', '通知', '数据与卸载', '关于']) {
       await expect(page.getByRole('link', { name: label })).toBeVisible()
     }
     await expect(page.getByRole('link', { name: '连接与外观' })).toHaveAttribute(
@@ -310,7 +310,7 @@ test.describe('设置页', () => {
     await expect(panel.getByRole('button', { name: '重新生成只读凭据' })).toBeDisabled()
   })
 
-  /* 自动重启是实例级配置，写入口是 PUT /instances/:id，住实例设置弹窗（instances.spec 覆盖）。
+  /* 自动重启是服务器级配置，写入口是 PUT /instances/:id，住服务器设置弹窗（instances.spec 覆盖）。
      这里断言的正是「它不在这张卡上」——界面外观只剩本机偏好（主题/终端滚动/命令确认），
      三项都不落服务端。若哪天它又出现在这里，说明 scope 又漂了，这条会先红 */
   test('界面外观：只有本机偏好，自动重启不在此处', async ({ page }) => {
@@ -319,42 +319,39 @@ test.describe('设置页', () => {
     await expect(page.getByText('界面主题')).toBeVisible()
     await expect(page.getByText('终端自动滚动')).toBeVisible()
     await expect(page.getByText('命令执行二次确认')).toBeVisible()
-    // 实例级配置不在这张卡上：既没有标题也没有开关（开关在实例设置弹窗里）
+    // 服务器级配置不在这张卡上：既没有标题也没有开关（开关在服务器设置弹窗里）
     await expect(page.getByText('意外停止后自动重启')).toHaveCount(0)
     await expect(page.getByRole('switch', { name: '意外停止后自动重启' })).toHaveCount(0)
     await maybeShot(page, 'settings-device-dark.png')
   })
 
-  /* 推送与记录：只放入口卡，两个目标都是顶层路由的完整页面（各自带 PageHeader）。
-     嵌进设置子路由会两个页头 + 三层滚动，故这里断言「点过去确实换了页」 */
-  test('推送与记录：两张入口卡分别跳到 webhooks / audit', async ({ page }) => {
-    await setupConnection(page)
-    await page.goto('/settings/integration')
-    await expect(page.getByRole('heading', { name: '推送通知到外部' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: '谁做了什么' })).toBeVisible()
-    // 离开设置前先交代，避免用户以为跳走是出错
-    await expect(page.getByText('这是独立页面，点开会离开设置')).toHaveCount(2)
-
-    await page.getByRole('link', { name: '去配置推送' }).click()
-    await expect(page).toHaveURL(/\/webhooks/)
-
-    await page.goBack()
-    await page.getByRole('link', { name: '查看操作记录' }).click()
-    await expect(page).toHaveURL(/\/audit/)
-  })
-
-  test('通知设置：两组开关 + 修改即时保存', async ({ page }) => {
+  test('通知：站内提醒按后果选并显式保存', async ({ page }) => {
+    await page.request.post('/api/v1/mock/reset', { data: { only: 'preferences' } })
     await setupConnection(page)
     await page.goto('/settings/notifications')
-    // B21 通知矩阵改版：事件类型分组表 + 严重度列
-    await expect(page.getByText(/设置各类通知的站内推送/)).toBeVisible()
-    await expect(page.getByText('修改即时保存')).toBeVisible()
-    // 两组标题
-    await expect(page.getByText('游戏通知')).toBeVisible()
-    await expect(page.getByText('服务器通知')).toBeVisible()
-    // 单行开关切换
-    await page.getByRole('switch', { name: '聊天' }).click()
+
+    await expect(page.getByText(/关闭提醒不会删除记录/)).toBeVisible()
+    await expect(page.getByRole('radio', { name: /故障和告警/ })).toBeChecked()
+
+    await page.getByRole('radio', { name: /仅记录/ }).click()
+    const save = page.getByRole('button', { name: '保存提醒设置' })
+    await expect(save).toBeEnabled()
     await maybeShot(page, 'settings-notifications-dark.png')
+    await save.click()
+    await expect(page.getByRole('status')).toHaveText('站内提醒设置已保存。')
+    await expect(save).toBeDisabled()
+  })
+
+  test('通知：外部推送是同级真子页，入口只在设置里', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/settings/notifications')
+
+    await page.getByRole('link', { name: '外部推送' }).click()
+    await expect(page).toHaveURL(/\/settings\/notifications\/external$/)
+    await expect(
+      page.getByText('外部推送：通过 Webhook 将选定事件发送到外部通道。站内提醒设置不影响推送。'),
+    ).toBeVisible()
+    await expect(page.getByRole('button', { name: '新建 Webhook' })).toBeVisible()
   })
 
   test('关于：子页展示版本、链接与更新/运行环境', async ({ page }) => {

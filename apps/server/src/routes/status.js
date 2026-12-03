@@ -21,11 +21,15 @@ import {
   instanceSettingsRequestBodySchema,
   instanceStartRequestBodySchema,
   logEntriesSchema,
+  logSearchQuerySchema,
+  logSearchResponseSchema,
   crashArtifactHistoryQuerySchema,
   crashArtifactHistorySchema,
   crashArtifactQuerySchema,
   crashArtifactSchema,
   gamerulesResponseSchema,
+  gameruleSetRequestBodySchema,
+  gameruleSetResponseSchema,
   nullDataSchema,
   overviewDataSchema,
   panelErrorsQuerySchema,
@@ -35,6 +39,11 @@ import {
   updatePropertiesResponseSchema,
   worldInfoSchema,
   reachabilitySchema,
+  serverPingSchema,
+  threadDumpSchema,
+  worldRollbackInfoSchema,
+  worldRollbackRequestBodySchema,
+  worldRollbackResponseSchema,
 } from '@mc-commander/schemas';
 import { validateBody, validateQuery, validatedSuccess } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -306,6 +315,38 @@ export function createStatusRoutes(serverManager) {
       }
       const state = await instance.refreshReachability();
       res.json(validatedSuccess(reachabilitySchema, { state }, 'Reachability checked'));
+    }),
+  );
+
+  // POST /api/instances/:id/server-ping - 用 Server List Ping 读一次服务器自述
+  //
+  // 这是 RCON / MSMP 之外的官方降级探测：不要配置、不执行命令，只要游戏端口在监听。
+  // 只连实例自己的地址（见 probeServerList），路由不接受 host/port 参数——避免把
+  // 面板变成任意地址的端口探测入口。探测失败按可区分的 state 返回 200，不是 500：
+  // 「端口没开」是排障结论，不是服务端故障。
+  router.post(
+    '/instances/:id/server-ping',
+    asyncHandler(async (req, res) => {
+      const instance = serverManager.getInstance(req.params.id);
+      if (!instance) {
+        return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
+      }
+      res.json(validatedSuccess(serverPingSchema, await instance.probeServerList()));
+    }),
+  );
+
+  // POST /api/instances/:id/thread-dump - 让 JVM 把全部线程栈打到 stdout
+  //
+  // 这是服务器卡住时的排障入口：不需要 RCON/MSMP（服务端应用线程卡死时命令通道也救不了），
+  // 只要 JVM 还活着就能收 SIGQUIT/SIGBREAK。转储从日志链取回，前端直接展示。
+  router.post(
+    '/instances/:id/thread-dump',
+    asyncHandler(async (req, res) => {
+      const instance = serverManager.getInstance(req.params.id);
+      if (!instance) {
+        return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
+      }
+      res.json(validatedSuccess(threadDumpSchema, await instance.requestThreadDump()));
     }),
   );
 
@@ -627,6 +668,27 @@ export function createStatusRoutes(serverManager) {
     lines = Math.max(1, Math.min(lines, 1000));
     res.json(validatedSuccess(logEntriesSchema, instance.getLogs(lines)));
   });
+
+  // GET /api/instances/:id/log-search?q=...&limit=...
+  //
+  // 在归档日志（logs/*.log.gz）里找历史行；当前运行日志仍走上面的 /logs。
+  // 搜索只在本机解压与匹配，不上传任何内容；结果截断时 truncated=true。
+  router.get(
+    '/instances/:id/log-search',
+    validateQuery(logSearchQuerySchema),
+    asyncHandler(async (req, res) => {
+      const instance = serverManager.getInstance(req.params.id);
+      if (!instance) {
+        return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
+      }
+      res.json(
+        validatedSuccess(
+          logSearchResponseSchema,
+          instance.searchLogArchives(req.query.q, { limit: req.query.limit }),
+        ),
+      );
+    }),
+  );
 
   // GET /api/instances/:id/crash-report[?file=<产物文件名>]
   // 一份崩溃诊断产物（MC 崩溃报告或 JVM 崩溃日志）的解析结果；缺省取最新一份。
@@ -1028,6 +1090,43 @@ export function createStatusRoutes(serverManager) {
     }),
   );
 
+  // GET /api/instances/:id/world-rollback - 上一代存档（level.dat_old）回退可用性
+  // POST /api/instances/:id/world-rollback - 用 level.dat_old 覆盖 level.dat
+  //
+  // 只回退 level.dat 元数据（种子/难度/出生点等），不回退区块数据——界面上必须说清，
+  // 否则用户会把它当成「整包恢复」。回退只允许停机执行；请求体要求 confirm:true，
+  // 防止误调 API 直接覆盖。
+  router.get(
+    '/instances/:id/world-rollback',
+    asyncHandler(async (req, res) => {
+      const instance = serverManager.getInstance(req.params.id);
+      if (!instance) {
+        return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
+      }
+      res.json(validatedSuccess(worldRollbackInfoSchema, instance.getWorldRollbackInfo()));
+    }),
+  );
+
+  router.post(
+    '/instances/:id/world-rollback',
+    validateBody(worldRollbackRequestBodySchema),
+    asyncHandler(async (req, res) => {
+      const instance = serverManager.getInstance(req.params.id);
+      if (!instance) {
+        return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
+      }
+      const result = instance.restoreWorldLevelDatOld();
+      recordAudit({
+        instanceId: req.params.id,
+        action: AuditActions.INSTANCE_WORLD_ROLLBACK,
+        targetType: 'instance',
+        targetId: req.params.id,
+        detail: { safetyFile: result.safetyFile },
+      });
+      res.json(validatedSuccess(worldRollbackResponseSchema, result));
+    }),
+  );
+
   // GET /api/instances/:id/gamerules - 游戏规则当前值（名单与取值均由服务器自述）
   //
   // 独立端点而不并进 /world：世界信息是 30s 轮询的属性域，这里一次要串行读几十条游戏规则，
@@ -1043,6 +1142,27 @@ export function createStatusRoutes(serverManager) {
         return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
       }
       res.json(validatedSuccess(gamerulesResponseSchema, await instance._readGamerules()));
+    }),
+  );
+
+  // PUT /api/instances/:id/gamerules/:name - 写一条游戏规则
+  //
+  // 走服务端的类型化写入：MSMP `gamerules/update` 优先，取不到退回命令通道。
+  // 路由只收「规则名 + 字符串值」，不接收客户端传来的类型——类型必须来自服务器
+  // 自述的 `minecraft:gamerules`，否则 boolean 值会被当字符串发出去。
+  router.put(
+    '/instances/:id/gamerules/:name',
+    validateBody(gameruleSetRequestBodySchema),
+    asyncHandler(async (req, res) => {
+      const instance = serverManager.getInstance(req.params.id);
+      if (!instance) {
+        return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
+      }
+      if (!/^[A-Za-z0-9_]+$/.test(req.params.name)) {
+        throw new AppError(ErrorCodes.VALIDATION_ERROR, '规则名只能包含字母、数字与下划线');
+      }
+      const result = await instance.setGamerule(req.params.name, req.body.value);
+      res.json(validatedSuccess(gameruleSetResponseSchema, result));
     }),
   );
 

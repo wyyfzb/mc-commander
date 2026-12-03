@@ -145,7 +145,7 @@ test.describe('onboarding', () => {
     await page.goto('/onboarding')
     const steps = page.getByRole('list', { name: '连接成功后的三步' })
     await expect(steps.getByRole('listitem')).toHaveCount(3)
-    await expect(steps).toContainText('部署实例')
+    await expect(steps).toContainText('部署服务器')
     await expect(steps).toContainText('确认 RCON')
     await expect(steps).toContainText('加首位白名单')
     // 原四步口径的「邀请」全仓 0 处承载 → 已砍，页面不得出现

@@ -126,29 +126,36 @@ test.describe('冒烟', () => {
     await expect(page.getByText('MC Commander').first()).toBeVisible()
     /* 侧栏主序列全部要可达：只断言其中几项时，其余项被删掉照样绿，
        而用户看不到入口就不会知道那个页面还在 */
+    const primaryNav = page.getByRole('navigation', { name: '页面导航' })
     for (const label of [
       '仪表盘',
       '玩家',
       '世界',
       '文件',
-      '任务',
-      '备份',
       '插件',
-      '实例',
-      '全局总览',
+      '定时任务',
+      '备份',
+      '服务器',
+      '服务器总览',
     ]) {
-      await expect(page.getByRole('link', { name: new RegExp(label) })).toBeVisible()
+      // exact：按角色匹配名称默认是子串，「服务器」会同时命中「服务器总览」
+      await expect(primaryNav.getByRole('link', { name: label, exact: true })).toBeVisible()
     }
-    // 底部辅助区两项（帮助 / 设置）与主序列分开
-    for (const label of ['帮助', '设置']) {
-      await expect(page.getByRole('link', { name: new RegExp(label) })).toBeVisible()
+    // 分组按对象范围：当前服务器 / 全局
+    await expect(primaryNav.getByText('当前服务器', { exact: true })).toBeVisible()
+    await expect(primaryNav.getByText('全局', { exact: true })).toBeVisible()
+    // 底部辅助区（操作记录 / 帮助 / 设置）与主序列分开
+    const auxNav = page.getByRole('navigation', { name: '辅助导航' })
+    for (const label of ['操作记录', '帮助', '设置']) {
+      await expect(auxNav.getByRole('link', { name: label, exact: true })).toBeVisible()
     }
+    await expect(auxNav.getByRole('link', { name: '操作记录' })).toHaveAttribute('href', '/audit')
     await expect(page.getByRole('button', { name: /搜索或执行命令/ })).toBeVisible()
-    // 顶栏实例标识（mock 无 WS，状态点文案动态不稳，用实例名断言）。
-    // mock 的实例列表恰好一个 ⇒ 选择器降级为纯展示：实例名不该挂在可点的按钮上
-    // （mock 若增到多实例，这里会红——那正是「该恢复下拉」的信号，不是脆断言）
-    await expect(page.getByText('E2E 演示实例').first()).toBeVisible()
-    await expect(page.getByRole('button', { name: 'E2E 演示实例' })).toHaveCount(0)
+    // 顶栏服务器标识（mock 无 WS，状态点文案动态不稳，用服务器名断言）。
+    // mock 的服务器列表恰好一个 ⇒ 选择器降级为纯展示：服务器名不该挂在可点的按钮上
+    // （mock 若增到多服务器，这里会红——那正是「该恢复下拉」的信号，不是脆断言）
+    await expect(page.getByText('E2E 演示服务器').first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'E2E 演示服务器' })).toHaveCount(0)
   })
 
   test('导航跳转：点击侧栏玩家进入占位页', async ({ page }) => {
@@ -164,7 +171,7 @@ test.describe('冒烟', () => {
     await setupConnection(page)
     await page.goto('/')
     // lazy chunk 首次编译期间键盘事件可能被吞：先等页面就绪再按键
-    await expect(page.getByText('E2E 演示实例').first()).toBeVisible()
+    await expect(page.getByText('E2E 演示服务器').first()).toBeVisible()
     await page.keyboard.press('Control+k')
     await expect(page.getByPlaceholder('输入页面名称或命令…')).toBeVisible()
     await page.getByRole('option', { name: /世界/ }).click()

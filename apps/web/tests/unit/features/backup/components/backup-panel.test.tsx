@@ -1,6 +1,6 @@
 /**
  * BackupPanel 测试：
- * - 无实例空态 / 上次备份行（含无 completed 兜底）/ 列表行渲染（failed 徽章、tone 类抽查）
+ * - 无服务器空态 / 上次备份行（含无 completed 兜底）/ 列表行渲染（failed 徽章、tone 类抽查）
  * - 恢复确认与 toast / failed 行恢复禁用 / 任一行 restoring → 全列表恢复禁用
  * - 删除确认与 toast / 进行中（creating）行删除禁用
  * - 立即备份在途禁用 + 成功/失败 toast / 空态引导与「配置定时备份」跳转 /tasks
@@ -73,8 +73,8 @@ beforeEach(() => {
 })
 
 describe('BackupPanel 空态', () => {
-  /* 无实例空态不归本面板：页面在 instanceId 为空时直接渲染 InstanceRequiredState，
-     面板的 instanceId 已是非空类型，故这里只剩「有实例但列表为空」一态 */
+  /* 无服务器空态不归本面板：页面在 instanceId 为空时直接渲染 InstanceRequiredState，
+     面板的 instanceId 已是非空类型，故这里只剩「有服务器但列表为空」一态 */
   it('列表为空：引导文案 +「配置定时备份」跳转 /tasks', async () => {
     const user = userEvent.setup()
     server.use(http.get('*/api/v1/instances/:id/backups', () => okEnvelope([])))
@@ -146,7 +146,7 @@ describe('BackupPanel 上次备份与列表渲染', () => {
 })
 
 describe('BackupPanel 恢复', () => {
-  it('恢复危险确认（标题/影响说明/实例名输入）：不匹配禁用 → 输入匹配 → 确认 → 成功 toast', async () => {
+  it('恢复危险确认（标题/影响说明/服务器名输入）：不匹配禁用 → 输入匹配 → 确认 → 成功 toast', async () => {
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('手动备份')
@@ -157,16 +157,16 @@ describe('BackupPanel 恢复', () => {
     // 输入不匹配 → 确认禁用
     const confirmBtn = screen.getByRole('button', { name: '恢复到「手动备份」' })
     expect(confirmBtn).toBeDisabled()
-    await user.type(screen.getByLabelText(/输入实例名/), '错误实例名')
+    await user.type(screen.getByLabelText(/输入服务器名/), '错误服务器名')
     expect(confirmBtn).toBeDisabled()
-    // 输入匹配实例名（mock handlers 实例名「演示实例」）→ 启用
-    await user.clear(screen.getByLabelText(/输入实例名/))
-    await user.type(screen.getByLabelText(/输入实例名/), '演示实例')
+    // 输入匹配服务器名（mock handlers 服务器名「演示服务器」）→ 启用
+    await user.clear(screen.getByLabelText(/输入服务器名/))
+    await user.type(screen.getByLabelText(/输入服务器名/), '演示服务器')
     expect(confirmBtn).toBeEnabled()
     await user.click(confirmBtn)
     expect(await screen.findByText('恢复已开始，完成后请启动服务器生效')).toBeInTheDocument()
     // 显式断言请求体带确认串（服务端强制校验；只靠 mock 守卫则前端漏带时断言不承重）
-    expect(restoreMock.bodies[0]).toEqual({ confirmName: '演示实例' })
+    expect(restoreMock.bodies[0]).toEqual({ confirmName: '演示服务器' })
   })
 
   it('备份名为空（服务端允许）：按钮退到备份 id，不出现「恢复到「」」', async () => {
@@ -181,7 +181,7 @@ describe('BackupPanel 恢复', () => {
     expect(screen.queryByRole('button', { name: '恢复到「」' })).not.toBeInTheDocument()
   })
 
-  // 浏览器自动翻译会改写 label 与 placeholder：译后的字面与服务端按实例名 trim 全等
+  // 浏览器自动翻译会改写 label 与 placeholder：译后的字面与服务端按服务器名 trim 全等
   // 比对的确认串不匹配，恢复按钮会一直禁用
   it('确认串所在子树整体不可翻译（translate="no" + notranslate 覆盖 label 与输入框）', async () => {
     const user = userEvent.setup()
@@ -189,8 +189,8 @@ describe('BackupPanel 恢复', () => {
     await screen.findByText('手动备份')
     await user.click(screen.getByRole('button', { name: '手动备份 恢复' }))
 
-    const input = screen.getByLabelText(/输入实例名/)
-    const label = screen.getByText('输入实例名「演示实例」以确认')
+    const input = screen.getByLabelText(/输入服务器名/)
+    const label = screen.getByText('输入服务器名「演示服务器」以确认')
     for (const node of [input, label]) {
       const guard = node.closest('[translate="no"]')
       expect(guard).not.toBeNull()
@@ -199,12 +199,12 @@ describe('BackupPanel 恢复', () => {
     expect(input.closest('[translate="no"]')).toBe(label.closest('[translate="no"]'))
     // 不得用 lang="zxx" 冒充：那会把中文标成「无语言内容」，屏幕阅读器丢掉中文发音规则
     expect(input.closest('[lang]')).toBeNull()
-    // 按钮点名备份对象：同实例多条快照时，通用动词读不出回滚到哪一条
+    // 按钮点名备份对象：同服务器多条快照时，通用动词读不出回滚到哪一条
     expect(screen.getByRole('button', { name: '恢复到「手动备份」' })).toBeInTheDocument()
   })
 
-  it('无名称实例：确认目标退到备份名（实例名确认会空转），标签与请求体同步', async () => {
-    // 面板的实例名来自实例列表：空名实例（升级前旧值）要连列表一起换
+  it('无名称服务器：确认目标退到备份名（服务器名确认会空转），标签与请求体同步', async () => {
+    // 面板的服务器名来自服务器列表：空名服务器（升级前旧值）要连列表一起换
     server.use(
       http.get('*/api/v1/instances', () =>
         HttpResponse.json({
@@ -222,7 +222,7 @@ describe('BackupPanel 恢复', () => {
     await screen.findByText('手动备份')
     await user.click(screen.getByRole('button', { name: '手动备份 恢复' }))
 
-    // 实例没有名称 → 确认目标换成备份名，空输入不再构成确认
+    // 服务器没有名称 → 确认目标换成备份名，空输入不再构成确认
     expect(screen.getByText('输入备份名「手动备份」以确认')).toBeInTheDocument()
     const confirmBtn = screen.getByRole('button', { name: '恢复到「手动备份」' })
     expect(confirmBtn).toBeDisabled()
@@ -242,13 +242,13 @@ describe('BackupPanel 恢复', () => {
     expect(screen.getByRole('button', { name: '手动备份 恢复' })).toBeEnabled()
   })
 
-  // 升级前库里可能存着带首尾空白的实例名：两侧都归一化才可能确认得上。
+  // 升级前库里可能存着带首尾空白的服务器名：两侧都归一化才可能确认得上。
   // 服务端按 trim 后全等比对（见 POST /backups/:id/restore），前端按原样比对会让
   // 按钮永久禁用（有备份却恢复不了）
-  it('实例名带尾空格（升级前旧值）：输入界面所见名字即可确认恢复', async () => {
+  it('服务器名带尾空格（升级前旧值）：输入界面所见名字即可确认恢复', async () => {
     server.use(
       http.get('*/api/v1/instances', () =>
-        okEnvelope([{ id: 'demo', name: '演示实例 ', isRunning: true, playerCount: 0 }]),
+        okEnvelope([{ id: 'demo', name: '演示服务器 ', isRunning: true, playerCount: 0 }]),
       ),
     )
     const user = userEvent.setup()
@@ -258,7 +258,7 @@ describe('BackupPanel 恢复', () => {
 
     const confirmBtn = screen.getByRole('button', { name: '恢复到「手动备份」' })
     expect(confirmBtn).toBeDisabled()
-    await user.type(screen.getByLabelText(/输入实例名/), '演示实例')
+    await user.type(screen.getByLabelText(/输入服务器名/), '演示服务器')
 
     expect(confirmBtn).toBeEnabled()
     await user.click(confirmBtn)
@@ -638,7 +638,7 @@ describe('BackupPanel 下载', () => {
 
 /**
  * 归档快照挂载：
- * 卸载实例会保留快照目录但删掉备份表记录——这些「磁盘上有、索引里没有」的快照
+ * 卸载服务器会保留快照目录但删掉备份表记录——这些「磁盘上有、索引里没有」的快照
  * 若不在 UI 暴露就完全不可见。本组锁定：有可挂载项才出区块、挂载走二次确认、成功后据实提示、
  * 空清单不出区块（不显示一个永远空的入口）。
  */

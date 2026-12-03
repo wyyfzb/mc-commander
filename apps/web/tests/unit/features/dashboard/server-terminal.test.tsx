@@ -36,7 +36,7 @@ const xtermStub = vi.hoisted(() => {
       fireResults: (r: { resultIndex: number; resultCount: number }) => void
     }[],
     resultCb: null as ResultCb | null,
-    /** Terminal 实例（单渲染一个） */
+    /** Terminal 服务器（单渲染一个） */
     terminals: [] as unknown[],
     /** 渲染事件序列：write/clear 依序记录（JVM 切换全量重写断言用） */
     events: [] as TermEvent[],
@@ -153,7 +153,7 @@ describe('ServerTerminal', () => {
     expect(useTerminalStore.getState().buffer).toHaveLength(0)
   })
 
-  it('实例切换同步清空 xterm——占位不再浮在旧实例日志上（重叠回归）', async () => {
+  it('服务器切换同步清空 xterm——占位不再浮在旧服务器日志上（重叠回归）', async () => {
     renderTerminal()
     await waitFor(() => expect(useTerminalStore.getState().buffer.length).toBeGreaterThan(0))
     const clearCountBefore = xtermStub.events.filter((e) => e.op === 'clear').length
@@ -360,13 +360,13 @@ describe('ServerTerminal JVM 眼睛切换（复现修复）', () => {
     expect(rewrittenBack.some((t) => t.includes('restricted method'))).toBe(false)
   })
 
-  it('停止态且缓冲非空 → 显示「实例已停止」状态条；运行中不显示（DOM 状态条随运行态显隐，不再写画布残留）', async () => {
+  it('停止态且缓冲非空 → 显示「服务器已停止」状态条；运行中不显示（DOM 状态条随运行态显隐，不再写画布残留）', async () => {
     useServerStore.setState({ status: { isRunning: false } as never })
     useTerminalStore.setState({
       buffer: [{ text: '[19:37:44] Stopping server', level: 'info', jvmWarning: false }],
     } as never)
     renderTerminal()
-    expect(screen.getByRole('status').textContent).toContain('实例已停止')
+    expect(screen.getByRole('status').textContent).toContain('服务器已停止')
 
     // 翻转为运行中 → 状态条随显隐消失（标记若写进 xterm 画布就无法擦除，刷新竞态下会残留停止标记）
     useServerStore.setState({ status: { isRunning: true } as never })

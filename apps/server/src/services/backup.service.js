@@ -1203,6 +1203,7 @@ export class BackupService {
           this.serverManager.emit('instance:restoreCancelled', {
             instanceId,
             backupId,
+            rollbackFailed,
             content: rollbackFailed
               ? '恢复已取消，但原数据回滚失败，请检查实例目录或残留的 pre_restore 目录'
               : '恢复已取消，原实例数据已还原',

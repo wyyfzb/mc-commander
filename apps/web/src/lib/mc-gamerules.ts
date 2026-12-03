@@ -729,7 +729,7 @@ export function buildGameruleSetCommand(ruleName: string, value: string): string
 
 // ── 数值型规则的取值区间与值校验 ─────────────────────────
 //
-// 区间数据**全部实测自服务端**（官方 server.jar，本机一次性实例），不是文档抄录；
+// 区间数据**全部实测自服务端**（官方 server.jar，本机一次性服务器），不是文档抄录；
 // 1.21.11 与 26.3 两次独立取样逐条一致（11 条 × min-1/min/max/max+1 共 44 次下发全同）：
 //   gamerule random_tick_speed -1              → Integer must not be less than 0: found -1
 //   gamerule random_tick_speed 0               → 放行

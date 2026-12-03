@@ -1,13 +1,14 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
+import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
-import { NOTIFICATION_TYPE_META, type NotificationType } from '@/lib/notifications'
-import { useNotificationPreferenceStore } from '@/stores/notification-preferences'
-import { useNotificationStore } from '@/stores/notifications'
+import type { NotificationItem, NotificationTypeId } from '@mc-commander/schemas'
+import { NOTIFICATION_TYPE_META } from '@/lib/notifications'
 
 /**
- * 通知中心 → toast 播报（游戏内事件即时反馈）
- * - 仅 game 分类：server 类常规跃迁沿用「只入通知中心」策略，避免运维噪音打断操作
- * - 双重限流：同类型节流 + 全局窗口上限，聊天/团灭密集时不刷屏（通知中心仍完整留存）
+ * 服务端事实 → toast（只播报 remind=true 的条目）。
+ *
+ * 提醒策略由服务端在写入时按用户偏好落定，前端不再维护第二套「哪些类型该弹」的开关。
+ * 这里只消费收件箱新增的那几条事实，按类型/全局窗口抑制刷屏。
  */
 
 /** 同类型节流窗口：同一类型在该窗口内最多播报一次 */
@@ -16,43 +17,58 @@ export const THROTTLE_PER_TYPE_MS = 2000
 export const GLOBAL_WINDOW_MS = 5000
 export const GLOBAL_MAX_PER_WINDOW = 4
 
+type ReminderListener = (items: NotificationItem[]) => void
+
+const reminderListeners = new Set<ReminderListener>()
+
+/** WS 失效帧拉起的新事实交给实时层（只包含当次新增的 remind 条目） */
+export function emitRemindedNotifications(items: NotificationItem[]): void {
+  if (items.length === 0) return
+  for (const listener of reminderListeners) listener(items)
+}
+
 export function useNotificationToasts() {
-  const latest = useNotificationStore((s) => s.items[0])
-  const lastIdRef = useRef<string | undefined>(undefined)
-  const primedRef = useRef(false)
-  const typeStampsRef = useRef(new Map<NotificationType, number>())
-  const windowStampsRef = useRef<number[]>([])
+  const navigate = useNavigate()
 
   useEffect(() => {
-    // 首帧同步：无论有无历史条目都只记录游标，避免刷新后把持久化历史追溯弹一遍
-    if (!primedRef.current) {
-      primedRef.current = true
-      if (latest) lastIdRef.current = latest.id
-      return
+    const typeStamps = new Map<NotificationTypeId, number>()
+    let windowStamps: number[] = []
+
+    const listener: ReminderListener = (items) => {
+      for (const item of items) {
+        if (!item.remind) continue
+        const meta = NOTIFICATION_TYPE_META[item.type]
+        const now = Date.now()
+        if (now - (typeStamps.get(item.type) ?? 0) < THROTTLE_PER_TYPE_MS) continue
+        const recent = windowStamps.filter((t) => now - t < GLOBAL_WINDOW_MS)
+        if (recent.length >= GLOBAL_MAX_PER_WINDOW) {
+          windowStamps = recent
+          continue
+        }
+        windowStamps = [...recent, now]
+        typeStamps.set(item.type, now)
+
+        const options = {
+          description: meta.label,
+          ...(item.instanceId
+            ? {
+                action: {
+                  label: '查看服务器',
+                  onClick: () =>
+                    navigate(`/instances?focus=${encodeURIComponent(item.instanceId!)}`),
+                },
+              }
+            : {}),
+        }
+        if (item.severity === 'critical') toast.error(item.title, options)
+        else if (item.severity === 'warning') toast.warning(item.title, options)
+        else toast(item.title, options)
+      }
     }
-    if (!latest) return
-    if (latest.id === lastIdRef.current) return
-    lastIdRef.current = latest.id
 
-    const meta = NOTIFICATION_TYPE_META[latest.type]
-    if (meta.category !== 'game') return
-    if (!useNotificationPreferenceStore.getState().isEnabled(latest.type)) return
-
-    const now = Date.now()
-    if (now - (typeStampsRef.current.get(latest.type) ?? 0) < THROTTLE_PER_TYPE_MS) return
-    const recent = windowStampsRef.current.filter((t) => now - t < GLOBAL_WINDOW_MS)
-    if (recent.length >= GLOBAL_MAX_PER_WINDOW) {
-      windowStampsRef.current = recent
-      return
+    reminderListeners.add(listener)
+    return () => {
+      reminderListeners.delete(listener)
     }
-    windowStampsRef.current = [...recent, now]
-    typeStampsRef.current.set(latest.type, now)
-
-    // 聚合命中的重复事件带 count，标注次数避免「只播报了一次」的错觉
-    const text = latest.count > 1 ? `${latest.content}（×${latest.count}）` : latest.content
-    const options = { description: meta.label }
-    if (meta.severity === 'severe') toast.error(text, options)
-    else if (meta.severity === 'warning') toast.warning(text, options)
-    else toast(text, options)
-  }, [latest])
+  }, [navigate])
 }

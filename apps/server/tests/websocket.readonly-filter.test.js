@@ -402,6 +402,8 @@ describe('只读角色的 WS 事件过滤', () => {
       WSEvents.UPGRADE_COMPLETE,
       WSEvents.UPGRADE_FAILED,
       WSEvents.UPGRADE_CANCELLED,
+      // 收件箱变化信号（admin-only）：只读没有 REST 读权限，收到也只会空转
+      WSEvents.NOTIFICATIONS_CHANGED,
       WSEvents.ERROR,
       // MC 世界格式升级进度（MSMP 通知面一期）。归类到「拦下」而不是白名单，理由：
       // 它伴随服务端版本变更出现，是**管理员动作的余波**（与 upgradeProgress 同类语境），
@@ -424,5 +426,37 @@ describe('只读角色的 WS 事件过滤', () => {
         );
       }
     });
+  });
+
+  // 收件箱失效帧：admin 收得到、只读收不到，且不带 eventId（不能推进实例游标）
+  it('notificationsChanged：admin 收到无游标无正文的失效帧', () => {
+    const admin = connect(ADMIN_KEY);
+    admin.send.mockClear();
+
+    wsApi.broadcastNotificationsChanged();
+
+    const frames = admin.send.mock.calls.map(([raw]) => JSON.parse(raw));
+    const frame = frames.find((m) => m.type === 'notificationsChanged');
+    expect(frame).toBeTruthy();
+    expect(frame.eventId).toBeUndefined();
+    expect(frame.instanceId).toBeUndefined();
+    // 只带原因（客户端据此决定是否补播提醒），正文与计数仍只走 REST
+    expect(frame.data).toEqual({ reason: 'new' });
+
+    admin.send.mockClear();
+    wsApi.broadcastNotificationsChanged('read');
+    const readFrame = admin.send.mock.calls
+      .map(([raw]) => JSON.parse(raw))
+      .find((m) => m.type === 'notificationsChanged');
+    expect(readFrame.data).toEqual({ reason: 'read' });
+  });
+
+  it('notificationsChanged：只读连接收不到该帧', () => {
+    const readonly = connect(READONLY_KEY);
+    readonly.send.mockClear();
+
+    wsApi.broadcastNotificationsChanged();
+
+    expect(receivedTypes(readonly)).not.toContain('notificationsChanged');
   });
 });

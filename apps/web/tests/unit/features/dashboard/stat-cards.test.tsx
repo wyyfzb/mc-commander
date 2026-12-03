@@ -89,8 +89,8 @@ describe('BigStatCards 资源卡', () => {
     expect(card!.className).not.toContain('p-4')
   })
 
-  it('整机数据未到：CPU/内存显示「暂无数据」，不拿实例口径（进程 RSS / 整机总量）顶替', () => {
-    // 实例状态在（status 有 memoryUsage=3.2 / cpuUsage），但 /system-stats 尚未送达
+  it('整机数据未到：CPU/内存显示「暂无数据」，不拿服务器口径（进程 RSS / 整机总量）顶替', () => {
+    // 服务器状态在（status 有 memoryUsage=3.2 / cpuUsage），但 /system-stats 尚未送达
     useServerStore.setState({ systemStats: null })
     render(<BigStatCards />)
 
@@ -184,7 +184,7 @@ describe('PlayersCard（右栏可点行）', () => {
     expect(screen.getByText('暂无玩家在线')).toBeInTheDocument()
   })
 
-  it('无玩家 + 停止 → 「实例已停止，暂无玩家数据」', () => {
+  it('无玩家 + 停止 → 「服务器已停止，暂无玩家数据」', () => {
     setState({
       ...mockInstanceStatus,
       isRunning: false,
@@ -197,7 +197,7 @@ describe('PlayersCard（右栏可点行）', () => {
       awakePlayerNames: [],
     })
     renderCard()
-    expect(screen.getByText('实例已停止，暂无玩家数据')).toBeInTheDocument()
+    expect(screen.getByText('服务器已停止，暂无玩家数据')).toBeInTheDocument()
   })
 
   it('已有在线人数但明细缺失时，不从 RCON 配置推断无人在线或强制用户启用 RCON', () => {
@@ -225,11 +225,11 @@ describe('PlayersCard（右栏可点行）', () => {
     },
   )
 
-  it('已切换实例但快照仍来自上一实例时不显示该快照', () => {
-    useServerStore.setState({ instanceId: '另一个实例' })
+  it('已切换服务器但快照仍来自上一服务器时不显示该快照', () => {
+    useServerStore.setState({ instanceId: '另一个服务器' })
     renderCard()
     expect(screen.getByText('尚未确认在线玩家')).toBeInTheDocument()
-    expect(screen.queryByText('实例已停止，暂无玩家数据')).not.toBeInTheDocument()
+    expect(screen.queryByText('服务器已停止，暂无玩家数据')).not.toBeInTheDocument()
     expect(screen.queryByText('OP 1/3')).not.toBeInTheDocument()
   })
 })

@@ -183,7 +183,7 @@ export function MonacoEditorPane({
   /**
    * 编辑器挂载后注册 Ctrl+S（覆盖浏览器「保存网页」默认行为）。
    * 卸载移除语义：addCommand 仅返回命令 ID（string|null），无公开移除 API；
-   * 动态键盘绑定作用域随编辑器实例——组件卸载时 @monaco-editor/react 销毁编辑器，
+   * 动态键盘绑定作用域随编辑器服务器——组件卸载时 @monaco-editor/react 销毁编辑器，
    * 绑定随之移除，无悬挂命令
    */
   const handleMount = (
@@ -237,7 +237,7 @@ export function MonacoEditorPane({
           {/* 生效方式标识（与属性面板同一口径）：文件级修改一律需重启；热改项指回属性面板 */}
           {fileNameOf(path).toLowerCase() === 'server.properties' && (
             <InfoHint label="生效方式说明">
-              该文件保存后需重启实例生效；热改属性可在世界页「服务器属性」面板即时生效
+              该文件保存后需重启服务器生效；热改属性可在世界页「服务器属性」面板即时生效
             </InfoHint>
           )}
         </div>

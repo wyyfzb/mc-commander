@@ -83,7 +83,7 @@ const RETIRED_PROPERTY_KEYS: ReadonlyMap<
   ['spawn-npcs', { since: '1.21.2', to: null }],
 ])
 
-/** 该键被服务端弃用后由谁接管（名字已按实例版本解析） */
+/** 该键被服务端弃用后由谁接管（名字已按服务器版本解析） */
 interface RetiredProperty {
   since: string
   /** 有接替项、且能在该版本的规则表里查到名字时给出名字 */
@@ -108,7 +108,7 @@ function successorRuleName(
 }
 
 /**
- * 该键在当前实例版本下是否已被服务端弃用。**版本未知时不下结论**（宁可不说，不瞎说）——
+ * 该键在当前服务器版本下是否已被服务端弃用。**版本未知时不下结论**（宁可不说，不瞎说）——
  * 与顶栏刷新语义同一取舍：详情未到时只说连接档位，不替服务器断言。
  */
 function retiredPropertyOf(name: string, mcVersion: string | undefined): RetiredProperty | null {
@@ -149,7 +149,7 @@ interface PropertiesPanelProps {
   isRunning?: boolean
   /** 重启回调（Dialog 内「立即重启」按钮触发；由页面层注入重启 mutation） */
   onRestart?: () => Promise<void>
-  /** 实例的 MC 版本：判定哪些属性键已被该版本的服务端弃用；未取到时不作版本断言 */
+  /** 服务器的 MC 版本：判定哪些属性键已被该版本的服务端弃用；未取到时不作版本断言 */
   mcVersion?: string
 }
 
@@ -269,7 +269,7 @@ export function PropertiesPanel({
     const submitted = editedRef.current
     try {
       const payload = buildPropertiesPayload(submitted, snapshot)
-      // 已迁出的键服务端不再读取：实例状态还没返回、行尚未被锁的窗口期里用户可能改过它们，
+      // 已迁出的键服务端不再读取：服务器状态还没返回、行尚未被锁的窗口期里用户可能改过它们，
       // 下发只会拿到 200 却什么也没发生——按「不生效的键不下发」滤掉
       for (const key of Object.keys(payload)) {
         if (retiredPropertyOf(key, mcVersion)) delete payload[key]
@@ -321,7 +321,7 @@ export function PropertiesPanel({
         <span className="text-mcs-sm font-semibold text-mcs-text-default">服务器属性</span>
         <span className="text-mcs-2xs text-mcs-text-muted">server.properties</span>
         <InfoHint label="生效方式说明">
-          除标记「即时生效」的属性外，其余可写属性改动后需重启实例生效
+          除标记「即时生效」的属性外，其余可写属性改动后需重启服务器生效
         </InfoHint>
         {!isEditing ? (
           <Button
@@ -561,7 +561,7 @@ function PropertyRow({
             onValueChange={onChange}
             disabled={!isEditing || locked}
           >
-            <SelectTrigger className="h-7 w-40 text-mcs-xs" aria-label={`${def.label} 选项`}>
+            <SelectTrigger size="sm" className="w-40 text-mcs-xs" aria-label={`${def.label} 选项`}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

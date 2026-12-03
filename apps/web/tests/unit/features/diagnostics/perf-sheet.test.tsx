@@ -93,7 +93,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** 拦 fetch 并给出 perf 端点的响应；其它请求（实例状态）回一份可解析的最小体 */
+/** 拦 fetch 并给出 perf 端点的响应；其它请求（服务器状态）回一份可解析的最小体 */
 function stubPerfFetch(
   handler: (init?: RequestInit) => Response,
   status: typeof mockInstanceStatus = mockInstanceStatus,
@@ -120,7 +120,7 @@ function stubPerfFetch(
   return fetchMock
 }
 
-/** 实例状态端点回 500：Sheet 读不到运行态，但 perf 端点仍可调 */
+/** 服务器状态端点回 500：Sheet 读不到运行态，但 perf 端点仍可调 */
 function stubStatusFailure() {
   const fetchMock = vi.fn((url: string | URL) => {
     const u = String(url)
@@ -201,7 +201,7 @@ describe('AlertBanner：按告警类型决定是否给性能入口', () => {
     expect(screen.getByRole('button', { name: '查是否性能导致' })).toBeInTheDocument()
   })
 
-  it('点入口把当前实例 id 写进 store（不是别的实例）', async () => {
+  it('点入口把当前服务器 id 写进 store（不是别的服务器）', async () => {
     renderBanner(['lowTps'])
     await userEvent.click(screen.getByRole('button', { name: '查是否性能导致' }))
     expect(useUiStore.getState().perfSheetInstanceId).toBe('demo')
@@ -269,7 +269,7 @@ describe('PerfSheet：态覆盖', () => {
     expect(screen.queryByRole('button', { name: /重试/ })).not.toBeInTheDocument()
   })
 
-  it('实例未运行 → 采集按钮禁用，并说明原因', async () => {
+  it('服务器未运行 → 采集按钮禁用，并说明原因', async () => {
     stubPerfFetch(() => okResponse(makeSnapshot()), {
       ...mockInstanceStatus,
       isRunning: false,
@@ -282,7 +282,7 @@ describe('PerfSheet：态覆盖', () => {
     render(<PerfSheet />)
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
-    // 运行态来自实例状态查询，需等它落定后横幅才出现
+    // 运行态来自服务器状态查询，需等它落定后横幅才出现
     expect(await screen.findByText(/服务器未在运行/)).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: /取一次快照/ })).toBeDisabled()
   })
@@ -294,15 +294,15 @@ describe('PerfSheet：态覆盖', () => {
     useUiStore.setState({ perfSheetInstanceId: 'demo' })
     render(<PerfSheet />)
 
-    expect(await screen.findByText(/读不到实例运行状态/)).toBeInTheDocument()
+    expect(await screen.findByText(/读不到服务器运行状态/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /取一次快照/ })).toBeEnabled()
     // 反向锚点：「已停止」是另一条事实，读失败时不得说成它
     expect(screen.queryByText(/服务器未在运行/)).not.toBeInTheDocument()
   })
 
-  /* 采集会往 debug/ 写文件：文件页与实例详情的磁盘占用读同一份数据。
+  /* 采集会往 debug/ 写文件：文件页与服务器详情的磁盘占用读同一份数据。
      不失效就会把「采集前的旧值」当成采集后的结果展示 */
-  it('采集成功 → 失效发起采集那台实例的详情（不是当前选中实例）', async () => {
+  it('采集成功 → 失效发起采集那台服务器的详情（不是当前选中服务器）', async () => {
     const fetchMock = stubPerfFetch(() => okResponse(makeSnapshot()))
     useServerStore.setState({ status: mockInstanceStatus, instanceId: 'instance-b' })
     useUiStore.setState({ perfSheetInstanceId: 'instance-a' })
@@ -311,7 +311,7 @@ describe('PerfSheet：态覆盖', () => {
     await userEvent.click(await screen.findByRole('button', { name: /取一次快照/ }))
     await screen.findByText(/没发现瓶颈/)
 
-    // 失效会触发详情重取：看实例状态端点被再打一次，且打的是 A
+    // 失效会触发详情重取：看服务器状态端点被再打一次，且打的是 A
     await waitFor(() => {
       const statusCalls = fetchMock.mock.calls
         .map((c) => String(c[0]))
@@ -321,7 +321,7 @@ describe('PerfSheet：态覆盖', () => {
     })
   })
 
-  it('关闭 Sheet 把 store 里的实例 id 清掉', async () => {
+  it('关闭 Sheet 把 store 里的服务器 id 清掉', async () => {
     stubPerfFetch(() => okResponse(makeSnapshot()))
     useUiStore.setState({ perfSheetInstanceId: 'demo' })
     render(<PerfSheet />)
@@ -332,7 +332,7 @@ describe('PerfSheet：态覆盖', () => {
   })
 })
 
-describe('多实例：诊断目标跟随入口而非当前选中实例', () => {
+describe('多服务器：诊断目标跟随入口而非当前选中服务器', () => {
   it('从 A 的入口打开时请求打的是 A（当前选中是 B）', async () => {
     const fetchMock = stubPerfFetch(() => okResponse(makeSnapshot()))
     useServerStore.setState({ status: mockInstanceStatus, instanceId: 'instance-b' })
@@ -349,7 +349,7 @@ describe('多实例：诊断目标跟随入口而非当前选中实例', () => {
   })
 })
 
-describe('换实例必须清掉上一台的结果', () => {
+describe('换服务器必须清掉上一台的结果', () => {
   /* 这个组件在 AppShell 里只挂一次，mutation 的 data 不随 store 里的 instanceId 变化而清空。
      不清的话，B 的标题下会显示 A 的结论，而「下载产物」用当前 instanceId 拼路径 ⇒
      请求打到 B 上 A 的路径。断言必须落在「同一挂载内换 id」上：重挂载会重建 mutation，

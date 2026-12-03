@@ -2,40 +2,36 @@
  * 部署进度兜底与重复部署门控 E2E
  * 数据源：同目录 mock-server.mjs（结构占位虚构数据）
  * - 刷新页面：兜底快照（GET /instances/deploy/status）恢复在途进度，不回落步骤①
- * - 服务端在途：实例页「部署新实例」入口禁用（消除刷新后的重复发起部署）
+ * - 服务端在途：服务器页「部署新服务器」入口禁用（消除刷新后的重复发起部署）
  * - 断线提示：实时通道断开后写明进度刷新方式，并明确不得重新发起部署
- * 时序确定性：断线场景先等实时通道连上（顶栏「已连接」）再断开，
- * 否则横幅判定（曾连接过 + 当前断开）不成立
- * 空态收敛（部署完成/死快照超时）不在此复现：真实浏览器里要等满全局 10s
- * 新鲜期（main.tsx staleTime）才可能重取快照，或等 WS 断线后的 30s 轮询，
- * 该路径由 deploy-status-fallback.test.tsx 用假时钟精确覆盖
+ * - 旁观服务器页：实时进度禁用部署入口，complete 到达即解除门控
  */
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page, type WebSocketRoute } from '@playwright/test'
 
-/** 注入连接配置 + mock 部署在途场景（假 key，mock 不校验；严禁真实服务器信息） */
-async function setupInFlightDeploy(page: Page) {
-  await page.addInitScript(() => {
+const RECOVERY_WS_GROUP = 'deploy-fallback'
+
+/** 注入虚构连接配置，按需启用服务端在途快照。 */
+async function setupDeployPage(page: Page, wsGroup: string, inFlight = false) {
+  await page.addInitScript((recoverInFlight) => {
     localStorage.setItem(
       'mcs-connection',
       JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
     )
-    localStorage.setItem('mcs-deploy-mock', 'in-flight')
-  })
-  // WS 连接分组：断线用例会调 mock 的 drop-ws，按分组只断本用例的连接。
-  // 不带分组会断掉共享 mock 进程里的全部连接（连接普查实测：会连带掐掉并行 spec 的
-  // 实时通道）
-  await page.setExtraHTTPHeaders({ 'x-mock-ws-group': 'deploy-fallback' })
+    if (recoverInFlight) localStorage.setItem('mcs-deploy-mock', 'in-flight')
+  }, inFlight)
+  // WS 握手按组隔离，共享 mock 的断线和广播不会波及其他 spec。
+  await page.setExtraHTTPHeaders({ 'x-mock-ws-group': wsGroup })
 }
 
 test.describe('部署进度兜底', () => {
-  test('刷新页面恢复在途进度，且实例页禁止重复部署', async ({ page }) => {
-    await setupInFlightDeploy(page)
+  test('刷新页面恢复在途进度，且服务器页禁止重复部署', async ({ page }) => {
+    await setupDeployPage(page, RECOVERY_WS_GROUP, true)
     await page.goto('/instances?tab=deploy')
 
     // 兜底快照恢复进度视图：不回落步骤①
     await expect(page.getByRole('progressbar')).toBeVisible()
     await expect(page.getByRole('button', { name: '下一步' })).toHaveCount(0)
-    await expect(page.getByText(/有实例正在部署/)).toBeVisible()
+    await expect(page.getByText(/有服务器正在部署/)).toBeVisible()
 
     // 回列表：入口按钮禁用（点击不打开向导，无二次部署入口）
     await page.goto('/instances')
@@ -46,8 +42,53 @@ test.describe('部署进度兜底', () => {
     await expect(page.getByRole('button', { name: '下一步' })).toHaveCount(0)
   })
 
+  test('旁观服务器页随实时进度门控部署入口，收到 complete 后立即放行', async ({ page }) => {
+    await setupDeployPage(page, 'deploy-fallback-observer')
+    // 不让 HTTP 快照代为更新门控：这个页面只能从实时进度得知部署开始和结束。
+    await page.route(
+      (url) => url.pathname === '/api/v1/instances/deploy/status',
+      (route) => route.fulfill({ status: 503 }),
+    )
+    let socket: WebSocketRoute | undefined
+    await page.routeWebSocket('/ws', (route) => {
+      route.connectToServer()
+      socket = route
+    })
+    const pushProgress = (stage: 'starting' | 'complete', percent: number) => {
+      if (!socket) throw new Error('未捕获服务器页的实时连接')
+      socket.send(
+        JSON.stringify({
+          type: 'deployProgress',
+          data: {
+            instanceId: 'paper-observed',
+            instanceName: '旁观部署服',
+            stage,
+            percent,
+            transferred: 0,
+            total: 0,
+          },
+          timestamp: Date.now(),
+        }),
+      )
+    }
+
+    await page.goto('/instances')
+    await expect(page.getByRole('banner').getByText('已连接')).toBeVisible()
+    const deploy = page.getByRole('button', { name: '部署新服务器', exact: true })
+    await expect(deploy).toBeEnabled()
+
+    const progressBanner = page.getByText(/有服务器正在部署/)
+    pushProgress('starting', 0)
+    await expect(page.getByText('有服务器正在部署：「旁观部署服」正在启动服务器…')).toBeVisible()
+    await expect(page.getByRole('button', { name: '已有部署在进行中' })).toBeDisabled()
+
+    pushProgress('complete', 1)
+    await expect(progressBanner).toHaveCount(0)
+    await expect(deploy).toBeEnabled()
+  })
+
   test('断线提示：实时通道断开 + 服务端在途 → 写明进度刷新方式且不得重复发起', async ({ page }) => {
-    await setupInFlightDeploy(page)
+    await setupDeployPage(page, RECOVERY_WS_GROUP, true)
     await page.goto('/instances')
     await expect(page.getByRole('banner').getByText('已连接')).toBeVisible()
 
@@ -58,7 +99,7 @@ test.describe('部署进度兜底', () => {
     // 但 page.request 的 APIRequestContext 不继承它——不显式传就会断到「无分组」那一组
     const dropRes = await page.request.post(
       new URL('/api/v1/instances/deploy/drop-ws', page.url()).toString(),
-      { headers: { 'x-mock-ws-group': 'deploy-fallback' } },
+      { headers: { 'x-mock-ws-group': RECOVERY_WS_GROUP } },
     )
     // 先把「一条都没断」的失败钉在调用点（否则只能等下面三条 UI 断言，失败信息指向模糊）
     expect(((await dropRes.json()) as { data: { dropped: number } }).data.dropped).toBeGreaterThan(
@@ -66,20 +107,20 @@ test.describe('部署进度兜底', () => {
     )
 
     await expect(page.getByText('WebSocket 已断开').first()).toBeVisible()
-    await expect(page.getByText(/请勿重新发起部署（会重复创建实例）/)).toBeVisible()
+    await expect(page.getByText(/请勿重新发起部署（会重复创建服务器）/)).toBeVisible()
     // 文案可兑现：进度仍由服务端兜底刷新（不是「已冻结」），间隔只声明一次
     await expect(page.getByText(/进度经服务端刷新/)).toBeVisible()
     await expect(page.getByText(/每 30 秒/)).toHaveCount(1)
   })
 
-  test('恢复态可取消在途部署：请求按实例 id 精确匹配，终态切「已取消」而非「失败」', async ({
+  test('恢复态可取消在途部署：请求按服务器 id 精确匹配，终态切「已取消」而非「失败」', async ({
     page,
   }) => {
-    await setupInFlightDeploy(page)
+    await setupDeployPage(page, RECOVERY_WS_GROUP, true)
     await page.goto('/instances?tab=deploy')
     await expect(page.getByRole('progressbar')).toBeVisible()
 
-    // 请求体断言：取消必须点名实例 id（服务端按 id 匹配注册表，不做「取消当前那个」的推断）
+    // 请求体断言：取消必须点名服务器 id（服务端按 id 匹配注册表，不做「取消当前那个」的推断）
     const cancelBodies: unknown[] = []
     page.on('request', (req) => {
       if (req.url().endsWith('/api/v1/instances/deploy/cancel'))
@@ -91,7 +132,7 @@ test.describe('部署进度兜底', () => {
     await page.getByRole('button', { name: '中断并清理' }).click()
 
     // mock 按真实链路补发 cancelled 终态事件 → 视图收敛到已取消（不是失败视图）
-    await expect(page.getByText('部署已取消，未完成的实例目录已清理。')).toBeVisible()
+    await expect(page.getByText('部署已取消，未完成的服务器目录已清理。')).toBeVisible()
     await expect(page.getByText(/部署失败/)).toHaveCount(0)
     expect(cancelBodies).toEqual([{ instanceId: 'paper-a1b2c3d4' }])
   })

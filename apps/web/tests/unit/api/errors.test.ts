@@ -3,7 +3,7 @@ import { ErrorCode, getFriendlyErrorMessage } from '@/api/errors'
 
 describe('错误码映射（对照服务端 ErrorCodes 契约）', () => {
   it('本地化文案按错误码返回', () => {
-    expect(getFriendlyErrorMessage(ErrorCode.INSTANCE_NOT_FOUND)).toBe('服务器实例不存在')
+    expect(getFriendlyErrorMessage(ErrorCode.INSTANCE_NOT_FOUND)).toBe('服务器不存在')
     expect(getFriendlyErrorMessage(ErrorCode.BACKUP_IN_PROGRESS)).toBe('已有备份任务进行中')
     expect(getFriendlyErrorMessage(ErrorCode.RATE_LIMITED)).toBe('请求过于频繁，请稍后再试')
   })
@@ -58,13 +58,13 @@ describe('错误码映射（对照服务端 ErrorCodes 契约）', () => {
     expect(ErrorCode.BACKUP_RESTORE_CONFIRM_REQUIRED).toBe(40017)
     expect(ErrorCode.INSTANCE_DELETE_UNNAMED).toBe(40916)
     expect(getFriendlyErrorMessage(ErrorCode.BACKUP_RESTORE_CONFIRM_REQUIRED)).toBe(
-      '需输入该备份所属实例的名称以确认恢复',
+      '需输入该备份所属服务器的名称以确认恢复',
     )
-    expect(getFriendlyErrorMessage(ErrorCode.INSTANCE_DELETE_UNNAMED)).toContain('该实例无名称')
+    expect(getFriendlyErrorMessage(ErrorCode.INSTANCE_DELETE_UNNAMED)).toContain('该服务器无名称')
   })
 
   it('INSTANCE_RUNNING 有本地化文案', () => {
-    expect(getFriendlyErrorMessage(ErrorCode.INSTANCE_RUNNING)).toBe('实例正在运行')
+    expect(getFriendlyErrorMessage(ErrorCode.INSTANCE_RUNNING)).toBe('服务器正在运行')
   })
 
   it('401 定向文案：未提供凭据（40107）与凭据无效（40101）分开', () => {
@@ -121,6 +121,6 @@ describe('错误码映射（对照服务端 ErrorCodes 契约）', () => {
       getFriendlyErrorMessage(ErrorCode.INSTANCE_NOT_FOUND, undefined, [
         { path: 'id', message: 'Required' },
       ]),
-    ).toBe('服务器实例不存在')
+    ).toBe('服务器不存在')
   })
 })

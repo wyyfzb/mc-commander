@@ -1,7 +1,7 @@
 /**
- * instance-hue —— 实例固定色相标识（非语义 identity 色族）
+ * instance-hue —— 服务器固定色相标识（非语义 identity 色族）
  *
- * 只回答「是哪个实例」：由实例 id 稳定哈希落 6 槽之一（同一 id 恒得同一槽，不落库——
+ * 只回答「是哪个服务器」：由服务器 id 稳定哈希落 6 槽之一（同一 id 恒得同一槽，不落库——
  * instances 表无 color 列，跨端不涉及）。
  * 禁用范围：不表达状态与语义（那是 tone.ts 的职责）；本文件是该色族的唯一声明源。
  *
@@ -22,7 +22,7 @@ const FNV_PRIME = 0x01000193
  *
  * 选型约束（三条都是实测出来的，改哈希前必须重新验证）：
  * - 纯整数运算（Math.imul 保证 32 位回绕跨环境一致）、零依赖、无随机源 → 同一 id 恒得同一槽；
- * - **不能只用 FNV-1a 裸输出**：真实实例名是「同前缀 + 序号」形态（s1 / s2 / server-1），
+ * - **不能只用 FNV-1a 裸输出**：真实服务器名是「同前缀 + 序号」形态（s1 / s2 / server-1），
  *   裸 FNV 的高位对这类 id 有系统性偏置（6000 个样本卡方 104-143，5 自由度临界值 11.07）；
  *   补一轮 fmix32 后各 id 形态家族卡方落在 1.4-7.5；
  * - 取**高位**（乘移）而非 `% 6`：乘移不引入模偏置，且不依赖低位质量。
@@ -40,7 +40,7 @@ function avalanche32(hash: number): number {
   return h >>> 0
 }
 
-/** 实例 id → 槽位（1..6）。空串、任意 Unicode 都返回合法槽位，不抛异常 */
+/** 服务器 id → 槽位（1..6）。空串、任意 Unicode 都返回合法槽位，不抛异常 */
 export function instanceHueSlot(id: string): InstanceHueSlot {
   let hash = FNV_OFFSET_BASIS
   for (let i = 0; i < id.length; i++) {
@@ -64,7 +64,7 @@ const INSTANCE_HUE_FILL_CLASSES: Record<InstanceHueSlot, string> = {
   6: 'bg-mcs-identity-6',
 }
 
-/** 实例 id → 色点/色条类名（消费点唯一入口） */
+/** 服务器 id → 色点/色条类名（消费点唯一入口） */
 export function instanceHueFillClass(id: string): string {
   return INSTANCE_HUE_FILL_CLASSES[instanceHueSlot(id)]
 }

@@ -29,7 +29,7 @@ export function itemAvailabilityError(item: MinecraftItem, mcVersion: string): s
   if (!mcVersion) return null
   const need = requiredVersionFor(item.id)
   if (need === null || isItemAvailableIn(item.id, mcVersion)) return null
-  return `「${item.name}」需要 MC ${need}+，当前实例是 ${mcVersion}`
+  return `「${item.name}」需要 MC ${need}+，当前服务器是 ${mcVersion}`
 }
 
 /** 该发放项能否生成命令；不能时给出给用户看的原因 */

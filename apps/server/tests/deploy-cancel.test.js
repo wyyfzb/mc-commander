@@ -1,8 +1,8 @@
 /**
  * 部署取消（长任务取消能力）服务端行为面：
  * - 取消端点受理语义：无在途 → 409 40906；instanceId 不匹配 → 409 且不动在途任务
- * - 取消落点各异（下载中 / 首启中）都收敛到同一终态：cancelled 进度事件 +
- *   实例目录清理 + 注册表清空 + 未完成情形下的 DB 行回滚 + 部署 POST 回 409 40915
+ * - 下载或 Forge 安装时取消：cancelled 终态、清空注册表、部署 POST 回 409 40915。
+ *   安装器未确认退出时保留目录，不发布恢复记录。
  * - 幂等：重复取消第二次 409；取消后注册表已释放可再次发起部署（不被 DEPLOY_IN_PROGRESS 拦）
  * 数据全部为虚构占位（1.2.3.4 / 演示实例）
  */
@@ -14,7 +14,7 @@ import request from 'supertest';
 
 const testState = vi.hoisted(() => ({
   serversDir: null,
-  spawnBehavior: 'exit0',
+  onInstallerSpawn: null,
   latestBuild: {},
 }));
 
@@ -59,19 +59,14 @@ vi.mock('child_process', async (importOriginal) => {
   return {
     ...actual,
     spawnSync: vi.fn(),
-    spawn: vi.fn(() => {
+    spawn: vi.fn((_command, args) => {
+      if (!args.includes('--installServer')) throw new Error('仅预期创建 Forge 安装器进程');
       const proc = new events.EventEmitter();
       proc.stdout = new events.EventEmitter();
       proc.stderr = new events.EventEmitter();
       proc.pid = 42424;
-      proc.kill = vi.fn(() => {
-        queueMicrotask(() => proc.emit('exit', null, 'SIGKILL'));
-        return true;
-      });
-      if (testState.spawnBehavior === 'exit0') {
-        queueMicrotask(() => proc.emit('exit', 0));
-      }
-      // 'hang'：不发射任何事件（用于停在工作中的阶段等待取消）
+      proc.kill = vi.fn(() => true);
+      testState.onInstallerSpawn?.(proc);
       return proc;
     }),
   };
@@ -104,6 +99,9 @@ vi.mock('../src/utils/http-client.js', async () => {
         return Promise.resolve(
           art ? { downloads: { server: { url: art.url, sha1: art.hash } } } : { downloads: {} },
         );
+      }
+      if (u.includes('promotions_slim.json')) {
+        return Promise.resolve({ promos: { '1.21.4-recommended': '51.0.0' } });
       }
       return Promise.resolve({});
     }),
@@ -213,7 +211,7 @@ const DEPLOY_BODY = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  testState.spawnBehavior = 'exit0';
+  testState.onInstallerSpawn = null;
   // 夹具接缝 testState.latestBuild：由合成层喂给 vanilla 的 Piston 详情（摘要即 sha1）
   testState.latestBuild = {
     downloads: {
@@ -229,6 +227,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 afterAll(async () => {
@@ -301,26 +300,56 @@ describe('取消在途部署', () => {
     expect(streamOpts?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it('首启期间不发布恢复记录，取消后清除部署目录', async () => {
-    testState.spawnBehavior = 'hang';
+  it.each([
+    ['已确认退出', true],
+    ['未确认退出', false],
+  ])('取消 Forge 安装（%s）：不发布恢复记录，按退出确认清理目录', async (_label, exited) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.spyOn(process, 'kill').mockReturnValue(true);
+    const { promise: installing, resolve: onSpawn } = Promise.withResolvers();
+    testState.onInstallerSpawn = onSpawn;
     const { app, manager } = buildApp();
-    const deploying = startDeploy(app, { ...DEPLOY_BODY, eula: true });
-    const id = await waitFor(() => deployId(manager));
-    await waitFor(() => stages(manager).includes('first_launch'));
-    const wroteDb = InstanceModel.create.mock.calls.length > 0;
-    const wroteJson = fs.existsSync(`${testState.serversDir}/${id}/instance.json`);
+    const deploying = startDeploy(app, { ...DEPLOY_BODY, type: 'forge', eula: true });
+    const installer = await Promise.race([
+      installing,
+      deploying.then(() => {
+        throw new Error('部署未启动 Forge 安装器');
+      }),
+    ]);
+    const id = deployId(manager);
+    const instanceDir = `${testState.serversDir}/${id}`;
 
-    await request(app).post('/api/instances/deploy/cancel').send({ instanceId: id });
+    const cancel = await request(app).post('/api/instances/deploy/cancel').send({ instanceId: id });
+    const pendingExit = {
+      stage: manager.activeDeploys.get(id)?.stage,
+      directoryExists: fs.existsSync(instanceDir),
+      wroteJson: fs.existsSync(`${instanceDir}/instance.json`),
+      wroteDb: InstanceModel.create.mock.calls.length > 0,
+    };
+    if (exited) installer.emit('exit', null, 'SIGKILL');
+    else await vi.advanceTimersByTimeAsync(5000);
     const res = await deploying;
 
+    expect(cancel.status).toBe(200);
+    expect(cancel.body.data).toEqual({ instanceId: id, cancelled: true });
+    expect(installer.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(pendingExit).toEqual({
+      stage: 'forge_install',
+      directoryExists: true,
+      wroteJson: false,
+      wroteDb: false,
+    });
     expect(res.status).toBe(409);
     expect(res.body.code).toBe(40915);
-    httpState.manifestPromise = null;
-    expect(stages(manager)).toContain('cancelled');
-    expect({ wroteDb, wroteJson }).toEqual({ wroteDb: false, wroteJson: false });
+    expect(stages(manager).at(-1)).toBe('cancelled');
+    expect(manager.activeDeploys.has(id)).toBe(false);
+    expect(InstanceModel.create).not.toHaveBeenCalled();
     expect(InstanceModel.delete).not.toHaveBeenCalled();
-    expect(fs.existsSync(`${testState.serversDir}/${id}`)).toBe(false);
+    expect(manager.createInstance).not.toHaveBeenCalled();
+    expect(fs.existsSync(`${instanceDir}/instance.json`)).toBe(false);
+    expect(fs.existsSync(instanceDir)).toBe(!exited);
+    if (exited) expect(res.body.details?.cleanup).toBeUndefined();
+    else expect(res.body.details?.cleanup).toContain('未确认进程退出（Forge 安装器）');
   });
 
   it('上游版本查询窗口内取消：无在途 IO 可中断时靠 await 边界拦下（不下载/不建目录/不入库）', async () => {

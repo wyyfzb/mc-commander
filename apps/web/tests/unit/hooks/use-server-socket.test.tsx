@@ -1,25 +1,44 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { useServerStore } from '@/stores/server'
 import { useServerSocket, getSocketSingleton } from '@/hooks/use-server-socket'
+import { useNotificationToasts } from '@/hooks/use-notification-toasts'
 import { useConnectionStore } from '@/stores/connection'
 import { useAuthStore, type StoredSession } from '@/stores/auth'
-import { useNotificationStore } from '@/stores/notifications'
+import { useHealthAlertStore } from '@/stores/health-alerts'
 import { useRestartPendingStore } from '@/stores/restart-pending'
 import { useDeployStore } from '@/stores/deploy'
 import { useBackupProgressStore, clearBackupProgress } from '@/stores/backup-progress'
 import { useWorldUpgradeProgressStore } from '@/stores/world-upgrade-progress'
 import { queryKeys } from '@/api/queries'
 import type { WebSocketLike, WebSocketCtor } from '@/api/ws'
+import type { NotificationItem } from '@mc-commander/schemas'
+
+const apiGetNotificationsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/api/notifications', () => ({
+  apiGetNotifications: apiGetNotificationsMock,
+}))
+
+// sonner 的默认调用（info 档 toast）也要能断言：实时层对玩家事件走的是 toast(...)
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), {
+    error: vi.fn(),
+    warning: vi.fn(),
+    success: vi.fn(),
+    info: vi.fn(),
+    dismiss: vi.fn(),
+  }),
+}))
 
 /**
  * WS 单例治理hook 层测试：
  * - 凭据变更（换 token）→ 旧连接 close、新连接首帧 auth 携带新凭据
  * - 登出（session 清空）→ 单例关闭置空、重连定时器清空
- * - 实例切换/effect 重跑 → connect 幂等不产生双 WebSocket
+ * - 服务器切换/effect 重跑 → connect 幂等不产生双 WebSocket
  * - 断线补齐游标（lastEventId）存 localStorage，重建后订阅仍携带
  *
  * 首帧鉴权：open 后客户端发 {type:'auth', ...}，服务端回
@@ -114,6 +133,8 @@ async function flushMicrotasks() {
 describe('useServerSocket（WS 单例治理）', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
+    apiGetNotificationsMock.mockReset()
+    apiGetNotificationsMock.mockResolvedValue({ items: [], unreadCount: 0, hasMore: false })
     localStorage.clear()
     vi.stubGlobal('WebSocket', FakeCtor)
     // 清理跨测试遗留的单例：无凭据跑一次 hook 触发「关闭置空」分支
@@ -253,7 +274,7 @@ describe('useServerSocket（WS 单例治理）', () => {
     expect(sentAuth(FakeWebSocket.instances[0]!)).toMatchObject({ type: 'auth', apiKey: 'k1' })
   })
 
-  it('effect 重跑（实例切换）不产生双 WebSocket：connect 幂等复用同一连接', async () => {
+  it('effect 重跑（服务器切换）不产生双 WebSocket：connect 幂等复用同一连接', async () => {
     useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
     useAuthStore.setState({ session: null })
     // 世界格式升级进度是模块级瞬态 store：不清会把上一条用例的百分比漏给下一条
@@ -273,49 +294,12 @@ describe('useServerSocket（WS 单例治理）', () => {
       { type: 'subscribe', instanceId: 'i-1' },
     ])
 
-    // 实例切换：订阅更新，连接复用（无第二次构造）
+    // 服务器切换：订阅更新，连接复用（无第二次构造）
     rerender({ id: 'i-2' })
     await flushMicrotasks()
     expect(FakeWebSocket.instances.length).toBe(1)
     const subs = sentSubscribe(FakeWebSocket.instances[0]!)
     expect(subs.some((m) => m.instanceId === 'i-2')).toBe(true)
-  })
-
-  it('worldUpgrade 会经 hook 分发到通知层（漏 case 会静默丢弃，是死接线）', async () => {
-    // 这条专治「加了事件类型与映射、却忘了在 switch 里放行」：hook 的 switch 带
-    // `default: break`，未列的 type 会被静默丢掉——前面 playerChat 就这样断过全链路。
-    useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
-    useAuthStore.setState({ session: makeSession('token-world') })
-
-    renderHook(() => useServerSocket('i-1'), { wrapper: createWrapper() })
-    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1))
-    const ws = FakeWebSocket.instances[0]!
-    act(() => {
-      openAndAuth(ws)
-    })
-    await flushMicrotasks()
-
-    act(() => {
-      ws.receive({
-        type: 'worldUpgrade',
-        instanceId: 'i-1',
-        data: { state: 'started', progress: null },
-      })
-    })
-    expect(useNotificationStore.getState().items[0]?.type).toBe('worldUpgradeStart')
-
-    act(() => {
-      ws.receive({
-        type: 'worldUpgrade',
-        instanceId: 'i-1',
-        data: { state: 'progress', progress: null },
-      })
-    })
-    // progress 刻意不产生条目（1 条/秒），但**不能因此把整个事件丢掉**
-    expect(useNotificationStore.getState().items.some((n) => n.type === 'worldUpgradeStart')).toBe(
-      true,
-    )
-    expect(useNotificationStore.getState().items.length).toBe(1)
   })
 
   it('worldUpgrade 的进度落进瞬态 store 而非通知条目，终态把它清掉', async () => {
@@ -345,7 +329,6 @@ describe('useServerSocket（WS 单例治理）', () => {
     })
     // 换算成百分数落进进度条的数据源（直灌原值会让条恒在 1% 以下、标签恒 0%）
     expect(useWorldUpgradeProgressStore.getState().progress['i-1']).toBeCloseTo(37)
-    expect(useNotificationStore.getState().items[0]?.type).toBe('worldUpgradeStart')
 
     act(() => {
       ws.receive({
@@ -354,9 +337,8 @@ describe('useServerSocket（WS 单例治理）', () => {
         data: { state: 'finished', progress: null },
       })
     })
-    // 终态：进度清掉（否则界面上会留着一条不动的百分比），终态通知照常入中心
+    // 终态：进度清掉（否则界面上会留着一条不动的百分比）
     expect(useWorldUpgradeProgressStore.getState().progress['i-1']).toBeUndefined()
-    expect(useNotificationStore.getState().items[0]?.type).toBe('worldUpgradeComplete')
   })
 
   it('状态快照带回在途的世界格式升级：0..1 分数换算成百分数落进进度数据源', async () => {
@@ -545,7 +527,6 @@ describe('useServerSocket（WS 单例治理）', () => {
       expect.anything(),
     )
     expect(useWorldUpgradeProgressStore.getState().progress['i-1']).toBeUndefined()
-    expect(useNotificationStore.getState().items.length).toBeGreaterThan(0)
   })
 
   it.each([
@@ -605,9 +586,6 @@ describe('useServerSocket（WS 单例治理）', () => {
       ws1.receive({ type: 'playerJoin', eventId: 42, instanceId: 'i-1', data: {} })
     })
 
-    // 同一信封的 eventId 也随条目录下（跨标签合并的身份）：分发点手写会漏，接线收敛在一处
-    expect(useNotificationStore.getState().items[0]?.eventKey).toBe('evt-42-0')
-
     // 凭据变更重建
     act(() => {
       useAuthStore.setState({ session: makeSession('token-new') })
@@ -628,13 +606,15 @@ describe('useServerSocket（WS 单例治理）', () => {
 describe('useServerSocket（备份进度与取消接线）', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
+    apiGetNotificationsMock.mockReset()
+    apiGetNotificationsMock.mockResolvedValue({ items: [], unreadCount: 0, hasMore: false })
     localStorage.clear()
     vi.stubGlobal('WebSocket', FakeCtor)
     useConnectionStore.setState({ baseUrl: '', apiKey: '', status: 'unconfigured' })
     useAuthStore.setState({ session: null })
     // 世界格式升级进度是模块级瞬态 store：不清会把上一条用例的百分比漏给下一条
     useWorldUpgradeProgressStore.setState({ progress: {} })
-    useNotificationStore.setState({ items: [], unreadCount: 0, activeAlerts: new Set() })
+    useHealthAlertStore.setState({ activeAlerts: new Set() })
     clearBackupProgress('i-1')
     const { unmount } = renderHook(() => useServerSocket(null), { wrapper: createWrapper() })
     unmount()
@@ -647,9 +627,9 @@ describe('useServerSocket（备份进度与取消接线）', () => {
   })
 
   /** 建立已连接的 socket（与上方 describe 同实现；各自作用域内维护） */
-  async function connectReady(instanceId: string) {
+  async function connectReady(instanceId: string, wrapper = createWrapper()) {
     useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
-    renderHook(() => useServerSocket(instanceId), { wrapper: createWrapper() })
+    renderHook(() => useServerSocket(instanceId), { wrapper })
     await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1))
     const ws = FakeWebSocket.instances[0]!
     act(() => {
@@ -673,7 +653,6 @@ describe('useServerSocket（备份进度与取消接线）', () => {
       backupId: 7,
       percent: 41.2,
     })
-    expect(useNotificationStore.getState().items.length).toBe(0)
   })
 
   it('backupStart 清除上一次的进度条目（终态在别处错过时，新操作不得显示陈旧百分比）', async () => {
@@ -687,11 +666,13 @@ describe('useServerSocket（备份进度与取消接线）', () => {
     expect(useBackupProgressStore.getState().progress['i-1']).toBeUndefined()
   })
 
-  it('终态 backupCancelled 清除进度并入通知中心（跨标签/断线补齐可见取消结局）', async () => {
+  it('终态 backupCancelled 清除进度并直接失效备份列表', async () => {
     useBackupProgressStore.setState({
       progress: { 'i-1': { kind: 'create', backupId: 7, percent: 50 } },
     })
-    const ws = await connectReady('i-1')
+    const wrapper = createWrapper()
+    wrapper.qc.setQueryData(queryKeys.backups('i-1'), [])
+    const ws = await connectReady('i-1', wrapper)
     act(() => {
       ws.receive({
         type: 'backupCancelled',
@@ -700,15 +681,32 @@ describe('useServerSocket（备份进度与取消接线）', () => {
       })
     })
     expect(useBackupProgressStore.getState().progress['i-1']).toBeUndefined()
-    const items = useNotificationStore.getState().items
-    expect(items[0]?.type).toBe('backupCancelled')
-    expect(items[0]?.content).toBe('备份已取消')
+    expect(wrapper.qc.getQueryState(queryKeys.backups('i-1'))?.isInvalidated).toBe(true)
+  })
+  it('终态 backupFailed 清除进度并失效备份列表（全局失败分支不得吞掉它）', async () => {
+    useBackupProgressStore.setState({
+      progress: { 'i-1': { kind: 'create', backupId: 7, percent: 71 } },
+    })
+    const wrapper = createWrapper()
+    wrapper.qc.setQueryData(queryKeys.backups('i-1'), [])
+    const ws = await connectReady('i-1', wrapper)
+    act(() => {
+      ws.receive({
+        type: 'backupFailed',
+        instanceId: 'i-1',
+        data: { backupId: 7, error: '磁盘空间不足' },
+      })
+    })
+    expect(useBackupProgressStore.getState().progress['i-1']).toBeUndefined()
+    expect(wrapper.qc.getQueryState(queryKeys.backups('i-1'))?.isInvalidated).toBe(true)
   })
 })
 
 describe('useServerSocket（状态跃迁通知接线）', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
+    apiGetNotificationsMock.mockReset()
+    apiGetNotificationsMock.mockResolvedValue({ items: [], unreadCount: 0, hasMore: false })
     localStorage.clear()
     vi.stubGlobal('WebSocket', FakeCtor)
     useConnectionStore.setState({ baseUrl: '', apiKey: '', status: 'unconfigured' })
@@ -716,7 +714,7 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     // 世界格式升级进度是模块级瞬态 store：不清会把上一条用例的百分比漏给下一条
     useWorldUpgradeProgressStore.setState({ progress: {} })
     // notifications store 为全局单例：清内存态防跨用例残留（items/告警状态机）
-    useNotificationStore.setState({ items: [], unreadCount: 0, activeAlerts: new Set() })
+    useHealthAlertStore.setState({ activeAlerts: new Set() })
     const { unmount } = renderHook(() => useServerSocket(null), { wrapper: createWrapper() })
     unmount()
   })
@@ -740,45 +738,9 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     return ws
   }
 
-  it('started/stopped 跃迁入通知中心（回归：仅 crash/熔断接线会漏掉它）', async () => {
-    const ws = await connectReady('i-1')
-
-    act(() => {
-      ws.receive({ type: 'statusEvent', instanceId: 'i-1', data: { event: 'started' } })
-    })
-    const afterStart = useNotificationStore.getState().items
-    expect(afterStart[0]?.type).toBe('serverStart')
-    expect(afterStart[0]?.content).toBe('服务器正在启动')
-    expect(afterStart[0]?.instanceId).toBe('i-1')
-
-    act(() => {
-      ws.receive({ type: 'statusEvent', instanceId: 'i-1', data: { event: 'stopped' } })
-    })
-    const afterStop = useNotificationStore.getState().items
-    expect(afterStop[0]?.type).toBe('serverStop')
-    expect(afterStop[0]?.content).toBe('服务器已停止')
-    // 持久化同步写入（通知面板数据源）
-    expect(localStorage.getItem('mcs-notifications')).not.toBeNull()
-  })
-
-  it('非当前实例的常规跃迁不入通知中心（维持 的 critical-only 取舍）', async () => {
-    const ws = await connectReady('i-1')
-
-    act(() => {
-      ws.receive({ type: 'statusEvent', instanceId: 'i-other', data: { event: 'started' } })
-    })
-    expect(useNotificationStore.getState().items.length).toBe(0)
-
-    act(() => {
-      ws.receive({ type: 'statusEvent', instanceId: 'i-other', data: { event: 'crash' } })
-    })
-    const items = useNotificationStore.getState().items
-    expect(items[0]?.type).toBe('serverCrash')
-  })
-
-  it('非当前实例的 started 也消费它的「待重启」标记（卡片逐台置位，清除不该按当前实例丢弃）', async () => {
-    /* 前端只订阅当前实例，但「待重启」会为任意实例置位（从他人卡片进设置改东西）：
-       那条事实的归属是**那台实例**，与用户在看哪一台无关。 */
+  it('非当前服务器的 started 也消费它的「待重启」标记（卡片逐台置位，清除不该按当前服务器丢弃）', async () => {
+    /* 前端只订阅当前服务器，但「待重启」会为任意服务器置位（从他人卡片进设置改东西）：
+       那条事实的归属是**那台服务器**，与用户在看哪一台无关。 */
     useRestartPendingStore.setState({ pending: { 'i-other': Date.now() } })
     const ws = await connectReady('i-1')
 
@@ -787,11 +749,9 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     })
 
     expect(useRestartPendingStore.getState().pending['i-other']).toBeUndefined()
-    // 通知口径不变：非当前实例的常规跃迁仍不入通知中心（见下一条用例）
-    expect(useNotificationStore.getState().items.length).toBe(0)
   })
 
-  it('自动重启期间只保留事件记录，暂停时以实例为键弹出告警', async () => {
+  it('崩溃与熔断不再由状态帧直接弹窗，状态仍照常应用', async () => {
     const showError = vi.spyOn(toast, 'error')
     const ws = await connectReady('i-1')
     const crash = {
@@ -802,28 +762,15 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     act(() => {
       ws.receive(crash)
       ws.receive(crash)
-    })
-    expect(showError).not.toHaveBeenCalled()
-    expect(useNotificationStore.getState().items.map((n) => n.type)).toEqual([
-      'serverCrash',
-      'serverCrash',
-    ])
-    act(() => {
       ws.receive({ type: 'statusEvent', instanceId: 'i-1', data: { event: 'circuit_breaker' } })
       ws.receive({ type: 'statusEvent', instanceId: 'i-other', data: { event: 'circuit_breaker' } })
     })
-    expect(showError).toHaveBeenCalledExactlyOnceWith(
-      '实例「i-1」服务器反复退出，已暂停自动启动。',
-      expect.objectContaining({ id: 'auto-start-paused:i-1', duration: Infinity }),
-    )
-    expect(useNotificationStore.getState().items[0]).toMatchObject({
-      type: 'circuitBreaker',
-      instanceId: 'i-other',
-      content: '服务器反复退出，已暂停自动启动。',
-    })
+    // 提醒统一由服务端事实（remind）决定，状态帧只更新状态，避免双报与绕过偏好
+    expect(showError).not.toHaveBeenCalled()
+    expect(useServerStore.getState().lastStatusEvent?.event).toBe('circuit_breaker')
   })
 
-  it('自动启动恢复事件刷新对应实例和列表，清除暂停提示', async () => {
+  it('自动启动恢复事件刷新对应服务器和列表，不再直接弹窗', async () => {
     const dismiss = vi.spyOn(toast, 'dismiss')
     const showSuccess = vi.spyOn(toast, 'success')
     const wrapper = createWrapper()
@@ -852,11 +799,11 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     })
     expect(qc.getQueryState(queryKeys.instance('i-1'))?.isInvalidated).toBe(true)
     expect(useServerStore.getState().lastStatusEvent?.event).toBe('auto_start_resumed')
-    expect(dismiss).toHaveBeenCalledWith('auto-start-paused:i-1')
-    expect(showSuccess).toHaveBeenCalledWith('实例「i-1」服务器已稳定运行。')
+    expect(dismiss).not.toHaveBeenCalled()
+    expect(showSuccess).not.toHaveBeenCalled()
   })
 
-  it('status 跃迁同步失效当前实例详情 query（isRunning 源头；只刷列表会让停止状态条滞后到 30s 轮询）', async () => {
+  it('status 跃迁同步失效当前服务器详情 query（isRunning 源头；只刷列表会让停止状态条滞后到 30s 轮询）', async () => {
     useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
     const wrapper = createWrapper()
     const { qc } = wrapper
@@ -924,10 +871,7 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
       })
     })
 
-    const items = useNotificationStore.getState().items
-    expect(items).toHaveLength(1)
-    expect(items[0]?.type).toBe('criticalDisk')
-    expect(items[0]?.content).toContain('磁盘空间严重不足')
+    expect(useHealthAlertStore.getState().activeAlerts.has('criticalDisk')).toBe(true)
   })
 
   it('systemStatsUpdate 缺阈值 → 不生成磁盘告警（不退回前端自带数字）', async () => {
@@ -950,7 +894,7 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
       })
     })
 
-    expect(useNotificationStore.getState().items).toHaveLength(0)
+    expect(useHealthAlertStore.getState().activeAlerts.size).toBe(0)
   })
 
   it('systemStatsUpdate 的整机内存越阈值 → highMemory（读数与阈值同源）', async () => {
@@ -963,12 +907,8 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
       })
     })
 
-    const items = useNotificationStore.getState().items
-    expect(items).toHaveLength(1)
-    expect(items[0]?.type).toBe('highMemory')
-    // 阈值来自载荷（90）而非前端兜底（80）：93.4 < 90 才是「不该告警」；
-    // 若错用前端 80，同一读数同样告警，故这里用「低于前端兜底、高于服务端阈值」的读数
-    expect(items[0]?.content).toContain('93.4%')
+    // 93.4 > 服务端阈值 90：进入告警态
+    expect(useHealthAlertStore.getState().activeAlerts.has('highMemory')).toBe(true)
   })
 
   it('服务端阈值高于读数 → 不告警（证明用的是载荷阈值而非前端兜底 80）', async () => {
@@ -981,9 +921,8 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
       })
     })
 
-    // 85 > 前端兜底 80 却 < 服务端 90 ⇒ 无告警。这一条正是「阈值走契约」的判据：
-    // 若前端拿自己的 80 判，这里会错误地产生一条 highMemory
-    expect(useNotificationStore.getState().items).toHaveLength(0)
+    // 85 > 前端兜底 80 却 < 服务端 90 ⇒ 不告警。若前端拿自己的 80 判，这里会误报
+    expect(useHealthAlertStore.getState().activeAlerts.has('highMemory')).toBe(false)
   })
 
   it('systemStatsUpdate 缺 memoryAlert → 不生成内存告警（不退回前端自带数字）', async () => {
@@ -993,7 +932,7 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
       ws.receive({ type: 'systemStatsUpdate', data: { totalMemory: 16, memoryPercent: 99 } })
     })
 
-    expect(useNotificationStore.getState().items).toHaveLength(0)
+    expect(useHealthAlertStore.getState().activeAlerts.has('highMemory')).toBe(false)
   })
 
   it('整机内存总量缺失不发恢复通知，有效的 0% 读数才解除告警', async () => {
@@ -1008,12 +947,10 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     }
     receiveMemory(16, 95)
     receiveMemory(0, 0)
-    expect(useNotificationStore.getState().activeAlerts.has('highMemory')).toBe(true)
-    expect(useNotificationStore.getState().items).toHaveLength(1)
+    expect(useHealthAlertStore.getState().activeAlerts.has('highMemory')).toBe(true)
 
     receiveMemory(16, 0)
-    expect(useNotificationStore.getState().activeAlerts.has('highMemory')).toBe(false)
-    expect(useNotificationStore.getState().items).toHaveLength(2)
+    expect(useHealthAlertStore.getState().activeAlerts.has('highMemory')).toBe(false)
   })
 
   it('整机内存与磁盘可同时告警（两条链路同源下发，互不吞并）', async () => {
@@ -1032,14 +969,278 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
       })
     })
 
-    const types = useNotificationStore
-      .getState()
-      .items.map((i) => i.type)
-      .sort()
-    expect(types).toEqual(['criticalDisk', 'highMemory'])
+    const alerts = useHealthAlertStore.getState().activeAlerts
+    expect(alerts.has('criticalDisk')).toBe(true)
+    expect(alerts.has('highMemory')).toBe(true)
   })
 
-  it('deployProgress 透传 instanceId（取消部署要按实例 id 精确匹配服务端注册表）', async () => {
+  it('notificationsChanged 只失效收件箱根键（不带正文/计数）', async () => {
+    const wrapper = createWrapper()
+    const scopeKey = queryKeys.notifications('测试面板')
+    wrapper.qc.setQueryData(scopeKey, { items: [], unreadCount: 0, hasMore: false })
+    const ws = await connectReady('i-1', wrapper)
+
+    act(() => {
+      ws.receive({ type: 'notificationsChanged', data: { reason: 'new' } })
+    })
+
+    // 客户端把高频失效合并到最多 1 次/秒
+    await waitFor(() => expect(wrapper.qc.getQueryState(scopeKey)?.isInvalidated).toBe(true))
+  })
+
+  it('首次连接即失效收件箱（补取断线/离线期间写入的事实）', async () => {
+    const wrapper = createWrapper()
+    const scopeKey = queryKeys.notifications('测试面板')
+    wrapper.qc.setQueryData(scopeKey, { items: [], unreadCount: 0, hasMore: false })
+
+    await connectReady('i-1', wrapper)
+
+    expect(wrapper.qc.getQueryState(scopeKey)?.isInvalidated).toBe(true)
+  })
+
+  it('失效帧后播报新增 remind 事实；首连只建立水位不补弹', async () => {
+    const makeFact = (id: number, title: string): NotificationItem => ({
+      id,
+      instanceId: 'i-1',
+      category: 'health',
+      type: 'serverCrash',
+      severity: 'critical',
+      title,
+      body: null,
+      groupKey: 'i-1:crash',
+      remind: true,
+      anomaly: true,
+      correlationId: null,
+      actor: 'system',
+      occurredAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+      readAt: null,
+    })
+    const history = makeFact(99, '历史事故（不该补弹）')
+    const fresh = makeFact(100, '新事故')
+    let items = [history]
+    apiGetNotificationsMock.mockImplementation(async () => ({
+      items,
+      unreadCount: items.length,
+      unreadRecords: items.length,
+      hasMore: false,
+    }))
+    const showError = vi.spyOn(toast, 'error')
+    useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
+
+    const base = createWrapper()
+    const wrapper = function Wrapper({ children }: { children: ReactNode }) {
+      return (
+        <QueryClientProvider client={base.qc}>
+          <MemoryRouter>{children}</MemoryRouter>
+        </QueryClientProvider>
+      )
+    }
+    renderHook(
+      () => {
+        useServerSocket('i-1')
+        useNotificationToasts()
+      },
+      { wrapper },
+    )
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1))
+    const ws = FakeWebSocket.instances[0]!
+    act(() => {
+      openAndAuth(ws)
+    })
+    await flushMicrotasks()
+    // 首连基线：收件箱里已有的历史事故不补弹
+    await waitFor(() => expect(apiGetNotificationsMock).toHaveBeenCalled())
+    expect(showError).not.toHaveBeenCalled()
+
+    items = [fresh, history]
+    act(() => {
+      ws.receive({ type: 'notificationsChanged', data: { reason: 'new' } })
+    })
+
+    await waitFor(() =>
+      expect(showError).toHaveBeenCalledWith(
+        '新事故',
+        expect.objectContaining({ action: expect.objectContaining({ label: '查看服务器' }) }),
+      ),
+    )
+    expect(showError).not.toHaveBeenCalledWith('历史事故（不该补弹）', expect.anything())
+  })
+
+  it('reason=read 的失效帧只重取列表，不补播提醒', async () => {
+    const items: NotificationItem[] = []
+    apiGetNotificationsMock.mockImplementation(async () => ({
+      items,
+      unreadCount: 0,
+      unreadRecords: 0,
+      hasMore: false,
+    }))
+    const wrapper = createWrapper()
+    const scopeKey = queryKeys.notifications('测试面板')
+    wrapper.qc.setQueryData(scopeKey, {
+      items: [],
+      unreadCount: 0,
+      unreadRecords: 0,
+      hasMore: false,
+    })
+    const ws = await connectReady('i-1', wrapper)
+    await waitFor(() => expect(apiGetNotificationsMock).toHaveBeenCalled())
+    const callsAfterBaseline = apiGetNotificationsMock.mock.calls.length
+
+    act(() => {
+      ws.receive({ type: 'notificationsChanged', data: { reason: 'read' } })
+    })
+
+    await waitFor(() => expect(wrapper.qc.getQueryState(scopeKey)?.isInvalidated).toBe(true))
+    // 等过一个合并窗口，读状态变化不应触发提醒事实的补取
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    expect(apiGetNotificationsMock.mock.calls.length).toBe(callsAfterBaseline)
+  })
+
+  it('重连后重建提醒水位并立即失效收件箱，断线期间的事实不补弹', async () => {
+    const fact = (id: number, title: string): NotificationItem => ({
+      id,
+      instanceId: 'i-1',
+      category: 'health',
+      type: 'serverCrash',
+      severity: 'critical',
+      title,
+      body: null,
+      groupKey: 'i-1:crash',
+      remind: true,
+      anomaly: true,
+      correlationId: null,
+      actor: 'system',
+      occurredAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+      readAt: null,
+    })
+    const history = fact(99, '历史事故')
+    let items = [history]
+    apiGetNotificationsMock.mockImplementation(async () => ({
+      items,
+      unreadCount: items.length,
+      unreadRecords: items.length,
+      hasMore: false,
+    }))
+    const showError = vi.spyOn(toast, 'error')
+    useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
+    const base = createWrapper()
+    const wrapper = function Wrapper({ children }: { children: ReactNode }) {
+      return (
+        <QueryClientProvider client={base.qc}>
+          <MemoryRouter>{children}</MemoryRouter>
+        </QueryClientProvider>
+      )
+    }
+    renderHook(
+      () => {
+        useServerSocket('i-1')
+        useNotificationToasts()
+      },
+      { wrapper },
+    )
+    await flushMicrotasks()
+    const first = FakeWebSocket.instances[0]!
+    act(() => {
+      openAndAuth(first)
+    })
+    await flushMicrotasks()
+    expect(apiGetNotificationsMock).toHaveBeenCalledTimes(1)
+    expect(showError).not.toHaveBeenCalled()
+
+    const scopeKey = queryKeys.notifications('测试面板')
+    base.qc.setQueryData(scopeKey, { items: [], unreadCount: 0, unreadRecords: 0, hasMore: false })
+    // 断线期间写入一条事故：重连只把它留在收件箱里，不补弹
+    items = [fact(100, '断线期间事故'), history]
+    act(() => {
+      first.onclose?.({ code: 1006, reason: '' })
+    })
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(2), { timeout: 5000 })
+    act(() => {
+      openAndAuth(FakeWebSocket.instances[1]!)
+    })
+    await flushMicrotasks()
+
+    // 重连：立即失效（离线写入不必等下一次信号），并重建水位（第二次取数）
+    await waitFor(() => {
+      expect(base.qc.getQueryState(scopeKey)?.isInvalidated).toBe(true)
+      expect(apiGetNotificationsMock).toHaveBeenCalledTimes(2)
+    })
+    expect(showError).not.toHaveBeenCalled()
+
+    // 下一次失效帧只播连接恢复后的新增事实
+    items = [fact(101, '恢复后事故'), ...items]
+    act(() => {
+      FakeWebSocket.instances[1]!.receive({
+        type: 'notificationsChanged',
+        data: { reason: 'new' },
+      })
+    })
+    await waitFor(() => expect(showError).toHaveBeenCalledWith('恢复后事故', expect.anything()))
+    expect(showError).not.toHaveBeenCalledWith('断线期间事故', expect.anything())
+  })
+
+  it('取数在途时到达的失效帧不会丢：本轮结束后补取一次', async () => {
+    const fact = (id: number, title: string): NotificationItem => ({
+      id,
+      instanceId: 'i-1',
+      category: 'health',
+      type: 'serverCrash',
+      severity: 'critical',
+      title,
+      body: null,
+      groupKey: 'i-1:crash',
+      remind: true,
+      anomaly: true,
+      correlationId: null,
+      actor: 'system',
+      occurredAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+      readAt: null,
+    })
+    const history = fact(99, '历史事故')
+    const slow = fact(100, '慢响应事故')
+    const slowGate: { release?: () => void } = {}
+    let call = 0
+    apiGetNotificationsMock.mockImplementation(async () => {
+      call += 1
+      if (call === 2) {
+        await new Promise<void>((resolve) => {
+          slowGate.release = resolve
+        })
+      }
+      const items = call >= 2 ? [slow, history] : [history]
+      return { items, unreadCount: items.length, unreadRecords: items.length, hasMore: false }
+    })
+    useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
+    const wrapper = createWrapper()
+    renderHook(() => useServerSocket('i-1'), { wrapper })
+    await flushMicrotasks()
+    const ws = FakeWebSocket.instances[0]!
+    act(() => {
+      openAndAuth(ws)
+    })
+    await flushMicrotasks()
+    expect(call).toBe(1)
+
+    act(() => {
+      ws.receive({ type: 'notificationsChanged', data: { reason: 'new' } })
+    })
+    await waitFor(() => expect(call).toBe(2), { timeout: 3000 })
+
+    // 在途期间再来一帧：不能因为 busy 就丢掉
+    act(() => {
+      ws.receive({ type: 'notificationsChanged', data: { reason: 'new' } })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    expect(call).toBe(2)
+
+    slowGate.release?.()
+    await waitFor(() => expect(call).toBe(3), { timeout: 3000 })
+  })
+
+  it('deployProgress 透传 instanceId（取消部署要按服务器 id 精确匹配服务端注册表）', async () => {
     const ws = await connectReady('i-1')
 
     act(() => {
@@ -1051,7 +1252,7 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
           transferred: 2,
           total: 10,
           instanceId: 'paper-abc1',
-          instanceName: '演示实例',
+          instanceName: '演示服务器',
         },
       })
     })
@@ -1059,39 +1260,9 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     expect(useDeployStore.getState().progress?.instanceId).toBe('paper-abc1')
   })
 
-  it('deployCancelled 终态事件入通知中心，并收敛部署中视图', async () => {
-    const ws = await connectReady('i-1')
-    act(() => {
-      useDeployStore.getState().applyDeployProgress({
-        stage: 'download',
-        percent: 0.2,
-        transferred: 2,
-        total: 10,
-        instanceId: 'paper-abc1',
-        instanceName: '演示实例',
-      })
-    })
-
-    act(() => {
-      ws.receive({
-        type: 'deployCancelled',
-        data: { stage: 'cancelled', instanceId: 'paper-abc1', instanceName: '演示实例' },
-      })
-    })
-
-    // 通知中心可见（用户离开向导后的唯一得知通道）
-    const items = useNotificationStore.getState().items
-    expect(items[0]?.type).toBe('deployCancelled')
-    expect(items[0]?.content).toBe('实例「演示实例」部署已取消')
-  })
-
   it('名单变化：只失效重取，不落通知条目（面板自己的操作不该在通知中心出现两条）', async () => {
     useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
     useAuthStore.setState({ session: makeSession('token-1') })
-
-    // 在渲染前换成探针：hook 在 render 时捕获 action 引用，之后再换就测不到了
-    const dispatchSpy = vi.fn()
-    useNotificationStore.setState({ dispatchWsEvent: dispatchSpy as never })
 
     const wrapper = createWrapper()
     // 先在缓存里放两个名单类查询（列表 + 封禁记录），否则「失效」无对象可标
@@ -1121,7 +1292,5 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     expect(wrapper.qc.getQueryState([...queryKeys.players('i-1'), 'bans'])?.isInvalidated).toBe(
       true,
     )
-    // 不落条目：面板自身封禁已给过反馈，这里再落一条就是双报
-    expect(dispatchSpy).not.toHaveBeenCalled()
   })
 })

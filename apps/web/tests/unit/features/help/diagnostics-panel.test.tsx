@@ -3,7 +3,7 @@
  *
  * 承重点有三条：
  * ① **判据本身**（`buildChecks` 是纯函数）：熔断/未运行/RCON/推送面/磁盘/内存/崩溃/面板错误
- *    每项的结论必须与输入一致——尤其「实例没跑时 RCON 不算问题」「面板日志读不到时不谎称
+ *    每项的结论必须与输入一致——尤其「服务器没跑时 RCON 不算问题」「面板日志读不到时不谎称
  *    『面板没有出错』」这两条，写反了会让用户去追一个不存在的问题。
  * ② **真实取数路径**：崩溃历史（`/instances/:id/crash-reports`）是前端须消费的既有契约，
  *    端点漏配只在穿过网络层时才暴露。
@@ -34,7 +34,7 @@ import {
 } from '@/features/help/diagnostics-panel'
 import type { InstanceStatus, PanelErrors, SystemStats } from '@/api/types'
 
-// 判据用例用仓库既有的实例状态夹具（手搓一份会随契约漂移），下面按需覆盖字段
+// 判据用例用仓库既有的服务器状态夹具（手搓一份会随契约漂移），下面按需覆盖字段
 const copyText = vi.fn(async (_text: string) => true)
 vi.mock('@/lib/clipboard', () => ({ copyText: (text: string) => copyText(text) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -68,11 +68,11 @@ function checkOf(checks: ReturnType<typeof buildChecks>, key: string) {
 }
 
 describe('buildChecks：判据', () => {
-  it('未选择实例时，三项实例相关的都判为「未知」而不是正常', () => {
+  it('未选择服务器时，三项服务器相关的都判为「未知」而不是正常', () => {
     const checks = buildChecks(NO_INSTANCE_ARGS)
     for (const key of ['instance', 'rcon', 'msmp', 'crash']) {
       expect(checkOf(checks, key).tone).toBe('unknown')
-      expect(checkOf(checks, key).verdict).toBe('未选择实例')
+      expect(checkOf(checks, key).verdict).toBe('未选择服务器')
     }
   })
 
@@ -84,7 +84,7 @@ describe('buildChecks：判据', () => {
       checkingStartupStability: false,
       tone: 'bad',
       verdict: '服务器反复退出，已暂停自动启动。',
-      next: '先到下方崩溃历史查看末尾日志，再去实例页手动启动。',
+      next: '先到下方崩溃历史查看末尾日志，再去服务器页手动启动。',
     },
     {
       state: '试启未就绪',
@@ -132,7 +132,8 @@ describe('buildChecks：判据', () => {
         tone,
         verdict,
         basis: `连续意外退出 4 次。${next}确认稳定后，面板会解除对自动启动的暂时限制，不会更改启动设置。`,
-        action: { label: '去实例页', to: '/instances?focus=inst-1' },
+        action: { label: '去服务器页', to: '/instances?focus=inst-1' },
+        secondaryAction: { label: '回退上一代存档', to: '/backups?rollback=1&instance=inst-1' },
       })
     },
   )
@@ -171,7 +172,7 @@ describe('buildChecks：判据', () => {
     expect(rcon).toMatchObject({ tone: 'unknown', verdict: '已配置，连通性未验证' })
   })
 
-  it('实例未运行时，RCON 判为「无需连通」而不是问题（否则每台停着的实例都挂一条警告）', () => {
+  it('服务器未运行时，RCON 判为「无需连通」而不是问题（否则每台停着的服务器都挂一条警告）', () => {
     const checks = buildChecks({
       instanceId: 'inst-1',
       status: {
@@ -183,8 +184,37 @@ describe('buildChecks：判据', () => {
     })
     expect(checkOf(checks, 'rcon').tone).toBe('unknown')
     expect(checkOf(checks, 'rcon').verdict).toContain('无需连通')
-    // 而「实例未运行」本身仍要提醒
+    // 而「服务器未运行」本身仍要提醒
     expect(checkOf(checks, 'instance').tone).toBe('warn')
+  })
+
+  it('停机且有崩溃史时给出「回退上一代存档」出口；没崩过不给（回退会丢进度）', () => {
+    const crashed = buildChecks({
+      instanceId: 'inst-1',
+      status: {
+        ...STATUS,
+        isRunning: false,
+        startupState: 'stopped',
+        circuitBreakerTripped: false,
+        consecutiveCrashes: 3,
+      },
+    })
+    expect(checkOf(crashed, 'instance').secondaryAction).toEqual({
+      label: '回退上一代存档',
+      to: '/backups?rollback=1&instance=demo',
+    })
+
+    const clean = buildChecks({
+      instanceId: 'inst-1',
+      status: {
+        ...STATUS,
+        isRunning: false,
+        startupState: 'stopped',
+        circuitBreakerTripped: false,
+        consecutiveCrashes: 0,
+      },
+    })
+    expect(checkOf(clean, 'instance').secondaryAction).toBeUndefined()
   })
 
   it('已就绪但 RCON 配置不可用：提醒检查配置，不诊断连接失败', () => {
@@ -222,14 +252,14 @@ describe('buildChecks：判据', () => {
     })
   })
 
-  it('推送面：实例停止时不判断新版本的推送状态', () => {
+  it('推送面：服务器停止时不判断新版本的推送状态', () => {
     const checks = buildChecks({
       instanceId: 'inst-1',
       status: { ...STATUS, mcVersion: '26.3', startupState: 'stopped', isRunning: false },
     })
     expect(checkOf(checks, 'msmp')).toMatchObject({
       tone: 'unknown',
-      verdict: '实例未运行，无需连通',
+      verdict: '服务器未运行，无需连通',
     })
   })
 
@@ -384,7 +414,7 @@ describe('buildChecks：判据', () => {
     const check = checkOf(buildChecks({ instanceId: 'inst-1', errors: mockPanelErrors }), 'panel')
     expect(check.tone).toBe('warn')
     expect(check.verdict).toBe('记录 2 条')
-    expect(check.basis).toContain('升级实例失败')
+    expect(check.basis).toContain('升级服务器失败')
     expect(check.basis).not.toContain('\n')
   })
 })
@@ -392,7 +422,7 @@ describe('buildChecks：判据', () => {
 describe('自检卡：摘要聚合与层级', () => {
   const server = setupServer(...handlers)
   const renderPanel = () => {
-    // 每个用例一份新 client：共享实例会把上一个用例的失败态与缓存带进下一个（实测踩过）
+    // 每个用例一份新 client：共享服务器会把上一个用例的失败态与缓存带进下一个（实测踩过）
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     return render(
       <MemoryRouter>
@@ -412,7 +442,7 @@ describe('自检卡：摘要聚合与层级', () => {
   afterEach(() => server.close())
 
   it('有「读不到」的项时不得说「全部正常」（摘要按最差项聚合）', async () => {
-    // 三条数据源全失败：面板错误日志、资源统计、实例状态都判不出来
+    // 三条数据源全失败：面板错误日志、资源统计、服务器状态都判不出来
     server.use(
       http.get('*/api/v1/system-errors*', () => HttpResponse.error()),
       http.get('*/api/v1/system-stats*', () => HttpResponse.error()),
@@ -446,7 +476,7 @@ describe('panelErrorsCopyText：复制载荷', () => {
     const text = panelErrorsCopyText(mockPanelErrors, '0.9.9')
     expect(text).toContain('面板版本：0.9.9')
     expect(text).toContain('/srv/panel/data/logs/error.log')
-    expect(text).toContain('[2026-10-05T07:20:11.000Z] [ERROR] 升级实例失败')
+    expect(text).toContain('[2026-10-05T07:20:11.000Z] [ERROR] 升级服务器失败')
   })
 
   it('超长正文留截断痕，且尾部说明不被长正文挤掉', () => {
@@ -463,7 +493,7 @@ describe('panelErrorsCopyText：复制载荷', () => {
 })
 
 describe('selfCheckCopyText：自检结果复制载荷', () => {
-  it('逐条带结论与依据，并写明实例与时间（接收方要能自己判断）', () => {
+  it('逐条带结论与依据，并写明服务器与时间（接收方要能自己判断）', () => {
     const checks = buildChecks({
       instanceId: 'inst-1',
       status: STATUS,
@@ -476,11 +506,11 @@ describe('selfCheckCopyText：自检结果复制载荷', () => {
       nowMs: NOW,
       panelVersion: '0.9.9',
     })
-    expect(text).toContain('实例：生存服（MC 1.21.4）')
+    expect(text).toContain('服务器：生存服（MC 1.21.4）')
     // 面板版本要带上：接收方据此定位「这行为属于哪一版」
     expect(text).toContain('面板版本：0.9.9')
     expect(text).toContain('2026-10-08T10:00:00.000Z')
-    expect(text).toContain('- 实例运行：已就绪｜已运行 2h 0m')
+    expect(text).toContain('- 服务器运行：已就绪｜已运行 2h 0m')
     // 依据必须一起带上：只给结论，维护者无从判断
     // 每项一行、结论与依据用「｜」分隔（依据的具体文案由 buildChecks 的用例各自锁）
     expect(text).toMatch(/- 磁盘余量：已用 14\.2%｜.+/)
@@ -493,7 +523,7 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
   const server = setupServer(...handlers)
 
   function renderPanel() {
-    // 每个用例一份新 client：共享实例会把上一个用例的失败态与缓存带进下一个（实测踩过）
+    // 每个用例一份新 client：共享服务器会把上一个用例的失败态与缓存带进下一个（实测踩过）
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     return render(
       <MemoryRouter>
@@ -529,7 +559,7 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
     expect(within(history).getByText(/JVM 崩溃日志/)).toBeInTheDocument()
   })
 
-  it('从非当前实例的链接进入时，自检、历史、报告和末尾日志均读取目标实例', async () => {
+  it('从非当前服务器的链接进入时，自检、历史、报告和末尾日志均读取目标服务器', async () => {
     const user = userEvent.setup()
     const requests: string[] = []
     const envelope = (data: unknown) =>
@@ -583,7 +613,7 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
     )
     expect(await screen.findByRole('heading', { name: '自检 · 虚构乙服' })).toBeVisible()
     expect(screen.getByText(/连续意外退出 7 次/)).toBeVisible()
-    expect(screen.getByRole('link', { name: '去实例页' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: '去服务器页' })).toHaveAttribute(
       'href',
       '/instances?focus=beta',
     )
@@ -593,7 +623,7 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
     expect(history.getByText('只显示最近 1 份（共 3 份）')).toBeVisible()
     expect(history.getByText('历史报告不一定对应触发保护的退出。')).toBeVisible()
     await user.click(screen.getByRole('button', { name: '查看末尾日志' }))
-    const dialog = await screen.findByRole('dialog', { name: '实例末尾日志' })
+    const dialog = await screen.findByRole('dialog', { name: '服务器末尾日志' })
     expect(await within(dialog).findByText('乙服的末尾日志')).toBeVisible()
     expect(requests.sort()).toEqual(['历史 beta', '报告 beta', '状态 beta', '状态 beta'].sort())
     expect(useServerStore.getState().instanceId).toBe('inst-1')
@@ -603,7 +633,7 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
   it('面板错误列表渲染条目与级别，并给出日志路径', async () => {
     renderPanel()
     const errors = card('panel-errors')
-    expect(await within(errors).findByText(/升级实例失败/)).toBeInTheDocument()
+    expect(await within(errors).findByText(/升级服务器失败/)).toBeInTheDocument()
     // 两条夹具都是 ERROR 级别 ⇒ 用 getAllByText（断言「每条都有自己的级别药丸」）
     expect(within(errors).getAllByText('ERROR')).toHaveLength(2)
     expect(within(errors).getByText(/日志文件：/)).toBeInTheDocument()
@@ -645,7 +675,7 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
     expect(copyText).toHaveBeenCalledTimes(1)
     const text = copyText.mock.calls[0]![0]
     expect(text).toContain('MC_Commander 自检结果')
-    expect(text).toContain('- 实例运行：')
+    expect(text).toContain('- 服务器运行：')
     // 版本取构建期常量（与「关于」页同一来源），不再依赖更新检查是否成功
     expect(text).toContain(`面板版本：${__APP_VERSION__}`)
   })
@@ -693,7 +723,7 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
     // 自检那一项同一口径（空≠从未发生）：它属「正常」项，默认折在「其余 N 项正常」里
     await userEvent.click(screen.getByRole('button', { name: /其余 \d+ 项正常/ }))
     expect(screen.getAllByText('没有读到崩溃记录').length).toBe(2)
-    // 枚举失败与「从未崩溃过」在接口上同形 ⇒ 不能断言「实例目录里没有产物」
-    expect(screen.queryByText(/实例目录里没有/)).toBeNull()
+    // 枚举失败与「从未崩溃过」在接口上同形 ⇒ 不能断言「服务器目录里没有产物」
+    expect(screen.queryByText(/服务器目录里没有/)).toBeNull()
   })
 })

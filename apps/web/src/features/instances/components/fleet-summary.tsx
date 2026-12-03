@@ -1,12 +1,12 @@
 /**
- * FleetSummary —— 总览页头部的整机与实例账（四张数据卡）
+ * FleetSummary —— 总览页头部的整机与服务器账（四张数据卡）
  *
- * 每张卡只承担一个数字，且都配一句「这个数字意味着什么」：多实例用户在这里判的不是
+ * 每张卡只承担一个数字，且都配一句「这个数字意味着什么」：多服务器用户在这里判的不是
  * 「数值多大」，而是「还装得下吗 / 有没有满」。故内存卡给的是**可分配余量**而不是使用率
  * ——使用率是此刻快照，余量才是能据以决定的那个量。
  *
  * 整机口径与进程口径不混用：这里全部取整机（`/overview` 与 `system-stats` 同源），
- * 实例的 RSS/-Xmx 只在清单里逐台出现。混用会得出「进程内存 / 整机总量」这类失真比例。
+ * 服务器的 RSS/-Xmx 只在清单里逐台出现。混用会得出「进程内存 / 整机总量」这类失真比例。
  */
 import { Card, CardHeader, CardTitle } from '@/components/mcs/card'
 import { CountBadge } from '@/components/mcs/count-badge'
@@ -79,14 +79,15 @@ export function FleetSummary({ rows, overview, listUnavailable }: FleetSummaryPr
   ].filter(Boolean)
   const readyHint =
     rows.length === 0
-      ? '暂无实例'
+      ? '暂无服务器'
       : otherStates.length > 0
         ? otherStates.join(' · ')
-        : '全部实例均已就绪'
-  const playersHint = counts.ready > 0 ? `仅统计 ${counts.ready} 台已就绪实例` : '暂无已就绪实例'
+        : '全部服务器均已就绪'
+  const playersHint =
+    counts.ready > 0 ? `仅统计 ${counts.ready} 台已就绪服务器` : '暂无已就绪服务器'
 
   /* 内存账：可分配 = 整机总量 − 系统保留，已分配按 -Xmx 合计（不是 RSS）。
-     总量读不到时不给余量数字——算不出来还说「已分完」会让人照着去卸载实例 */
+     总量读不到时不给余量数字——算不出来还说「已分完」会让人照着去卸载服务器 */
   const totalMemGB = overview?.systemMemoryTotal ?? null
   const allocatableGB = hasHostMemoryTotal(totalMemGB) ? allocatableMemoryGB(totalMemGB) : null
   const memoryPercent = readHostMemoryPercent(totalMemGB, overview?.systemMemoryPercent)
@@ -101,27 +102,27 @@ export function FleetSummary({ rows, overview, listUnavailable }: FleetSummaryPr
 
   return (
     /* 栅格按容器宽切档：最窄档即两列，@5xl(1024) 才四列。
-       最窄档不给单列：四卡竖排实测在 375 视口吃掉约 45% 屏高，把「一眼看清全部实例」这件事
+       最窄档不给单列：四卡竖排实测在 375 视口吃掉约 45% 屏高，把「一眼看清全部服务器」这件事
        本身挤到首屏之下——上半屏全是数字、清单要滚动才看得见。两列时每卡最窄约 165px，
        18px 档的主数值（「10.0 GB」约 70px）装得下，说明行折两行仍属元数据排版；
        四列要 @5xl 才给，否则每卡 159px 放不住「已分配 12 GB，可分配 14 GB」这句 */
     <div className="grid shrink-0 grid-cols-2 gap-3 @5xl:grid-cols-4">
       <MetricCard
-        label="已就绪实例"
+        label="已就绪服务器"
         value={`${counts.ready}`}
-        hint={listUnavailable ? '实例清单暂不可用' : readyHint}
+        hint={listUnavailable ? '服务器清单暂不可用' : readyHint}
         isLoading={listUnavailable}
       />
       <MetricCard
         label="在线玩家"
         value={counts.ready > 0 || counts.stopped === rows.length ? `${players}` : '—'}
-        hint={listUnavailable ? '实例清单暂不可用' : playersHint}
+        hint={listUnavailable ? '服务器清单暂不可用' : playersHint}
         isLoading={listUnavailable}
       />
       <MetricCard
         label="可分配内存余量"
         value={remainingGB != null ? `${remainingGB.toFixed(1)} GB` : '—'}
-        hint={listUnavailable ? '实例清单暂不可用' : memoryHint}
+        hint={listUnavailable ? '服务器清单暂不可用' : memoryHint}
         isLoading={listUnavailable}
       />
       <MetricCard

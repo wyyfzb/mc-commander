@@ -1,9 +1,9 @@
 /**
- * 实例页部署进行中横幅测试：
- * - deployStore 部署中（deploying + progress）→ 横幅显示实例名 + 阶段标签（刷新后 WS 补发恢复的最小可见标识）
+ * 服务器页部署进行中横幅测试：
+ * - deployStore 部署中（deploying + progress）→ 横幅显示服务器名 + 阶段标签（刷新后 WS 补发恢复的最小可见标识）
  * - 无进行中部署 → 横幅不渲染；部署终态 → 横幅收敛（deploying 为 false）
- * - 下载阶段带百分比；非下载阶段（forge_install/first_launch）不带误导性 0%
- * MSW 拦截实例列表（结构占位虚构数据，严禁真实服务器信息）
+ * - 下载阶段带百分比；安装阶段不显示 0%
+ * MSW 拦截服务器列表（结构占位虚构数据，严禁真实服务器信息）
  */
 import { describe, it, expect, beforeEach, afterAll, beforeAll } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
@@ -57,7 +57,7 @@ beforeEach(() => {
 })
 
 describe('InstancesPage 部署进行中横幅', () => {
-  it('部署中：横幅显示实例名 + 阶段标签（恢复态可见标识）', () => {
+  it('部署中：横幅显示服务器名 + 阶段标签（恢复态可见标识）', () => {
     act(() => {
       useDeployStore.setState({
         deploying: true,
@@ -74,7 +74,7 @@ describe('InstancesPage 部署进行中横幅', () => {
     })
     renderPage()
 
-    expect(screen.getByText('有实例正在部署：「Forge 服」正在安装 Forge…')).toBeInTheDocument()
+    expect(screen.getByText('有服务器正在部署：「Forge 服」正在安装 Forge…')).toBeInTheDocument()
   })
 
   it('下载阶段：横幅带百分比后缀', () => {
@@ -95,7 +95,7 @@ describe('InstancesPage 部署进行中横幅', () => {
     renderPage()
 
     expect(
-      screen.getByText('有实例正在部署：「生存服」正在下载服务端核心…（45%）'),
+      screen.getByText('有服务器正在部署：「生存服」正在下载服务端核心…（45%）'),
     ).toBeInTheDocument()
   })
 
@@ -117,13 +117,13 @@ describe('InstancesPage 部署进行中横幅', () => {
     })
     renderPage()
 
-    expect(screen.getByText('有实例正在部署：「新版服」正在准备 Java 25…')).toBeInTheDocument()
+    expect(screen.getByText('有服务器正在部署：「新版服」正在准备 Java 25…')).toBeInTheDocument()
   })
 
   it('无进行中部署：横幅不渲染', () => {
     renderPage()
 
-    expect(screen.queryByText(/有实例正在部署/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/有服务器正在部署/)).not.toBeInTheDocument()
   })
 
   it('部署终态收敛：deploying 为 false 时不渲染横幅', () => {
@@ -136,6 +136,6 @@ describe('InstancesPage 部署进行中横幅', () => {
     })
     renderPage()
 
-    expect(screen.queryByText(/有实例正在部署/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/有服务器正在部署/)).not.toBeInTheDocument()
   })
 })

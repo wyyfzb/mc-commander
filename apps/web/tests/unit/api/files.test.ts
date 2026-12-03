@@ -117,7 +117,7 @@ const server = setupServer(
       },
     }),
   ),
-  // 错误传播专用实例（正常用例不可见，仅错误用例命中）
+  // 错误传播专用服务器（正常用例不可见，仅错误用例命中）
   http.get('*/api/v1/instances/inst-err/files', () =>
     HttpResponse.json(
       { status: 'error', code: 40402, message: 'instance not found', details: null, timestamp: '' },

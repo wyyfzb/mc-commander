@@ -4,7 +4,7 @@
  * - 进度事件由 use-server-socket 分派（deployProgress case）
  * - WS 断线/刷新页面时由 use-deploy-status-fallback 查询服务端快照补位
  *   （applyDeployStatus），避免回落步骤①与重复发起部署
- * - 卸载（uninstallingId）为实例卡片按钮态，与部署无关
+ * - 卸载（uninstallingId）为服务器卡片按钮态，与部署无关
  */
 import { create } from 'zustand'
 import type { DeployProgress, DeployStatusResponse } from '@/api/types'
@@ -16,9 +16,6 @@ export const DEPLOY_STAGE_LABELS: Record<string, string> = {
   prepare_java: '正在准备 Java 运行时…',
   download_complete: '下载完成，正在准备…',
   forge_install: '正在安装 Forge…',
-  first_launch: '首次启动生成配置…',
-  // 自动启动要等 JVM 起来（实测约 2 分钟），期间没有别的进度来源，
-  // 不给这条文案时界面会静默到 complete，看起来像卡死
   starting: '正在启动服务器…',
   complete: '部署完成',
   error: '部署失败',
@@ -38,14 +35,14 @@ interface DeployState {
   progress: DeployProgress | null
   /** 部署中标记（POST 请求在途 / WS 事件 / 兜底快照报告在途） */
   deploying: boolean
-  /** 最近一次部署结果（成功实例 id / 失败错误信息 / 已取消） */
+  /** 最近一次部署结果（成功服务器 id / 失败错误信息 / 已取消） */
   lastResult: DeployResultState | null
   /**
    * 服务端在途部署门控（true = 禁止再次发起部署）。与 deploying 分开：
    * deploying 还含本页 POST 的乐观置位（startDeploy），门控只认服务端真值。
    * 两个通道（WS deployProgress / 兜底快照）都必须写入本字段：只由快照单通道写会让
    * WS 报完终态、横幅消失后入口仍禁用，反向则漏掉仅由 WS 观察到的在途部署。
-   * 故它是布尔而非实例归属对象：实例归属另存于 progress.instanceId
+   * 故它是布尔而非服务器归属对象：服务器归属另存于 progress.instanceId
    * （取消部署需要它做服务端精确匹配）。
    */
   deployInFlight: boolean
@@ -132,7 +129,7 @@ export const useDeployStore = create<DeployState>()((set) => ({
     }),
   startDeploy: () => set({ progress: null, deploying: true, lastResult: null, cancelling: false }),
   // 本页自己发起的部署已结束（POST 有响应）：清在途标记——服务端快照可能仍是
-  // 最后一条在途记录，留着会一直禁用「部署新实例」（兜底查询的下一次真值到来前）。
+  // 最后一条在途记录，留着会一直禁用「部署新服务器」（兜底查询的下一次真值到来前）。
   // 取消回声（TASK_CANCELLED）走 cancelled 分支：进度的终态事件可能已把视图
   // 切到「已取消」，此处不能把它覆盖成失败
   finishDeploy: (result) =>

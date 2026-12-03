@@ -1,13 +1,13 @@
 /**
- * UpgradeDialog 测试（实例版本升级）：
- * - 渲染：类型三卡（默认选中实例当前类型）+ 警示条 + 版本下拉（当前版本禁选）
+ * UpgradeDialog 测试（服务器版本升级）：
+ * - 渲染：类型三卡（默认选中服务器当前类型）+ 警示条 + 版本下拉（当前版本禁选）
  * - 类型与当前不同：显示「会更换服务端」提示，按钮文案随之变为「转换成 X 并升级」
  * - 交互：类型切换重置版本选择；版本选中后开始升级 POST 202 受理
  * - 受理失败：alert 友好文案（错误码 50000）
  * - WS 进度注入：applyUpgradeProgress → 进度条 + 中文 stage 标签 + 45%
- * - 终态：成功块（completed）/ 回滚块（rolled_back）/ 中性块（cancelled）→ 关闭即清空该实例进度
+ * - 终态：成功块（completed）/ 回滚块（rolled_back）/ 中性块（cancelled）→ 关闭即清空该服务器进度
  * - 升级中：关闭禁用 + Escape 不触发关闭；唯一可用出口是「取消升级」（确认后调服务端）
- * mock 数据为结构占位虚构（虚构实例/版本），严禁真实服务器信息
+ * mock 数据为结构占位虚构（虚构服务器/版本），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, beforeAll, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -137,7 +137,7 @@ describe('UpgradeDialog', () => {
     expect(screen.getByRole('button', { name: '转换成 Paper 并升级' })).toBeDisabled()
   })
 
-  it('默认选中实例当前类型（Paper 实例不会被默认改成 Vanilla）', () => {
+  it('默认选中服务器当前类型（Paper 服务器不会被默认改成 Vanilla）', () => {
     const paper: InstanceStatus = { ...alpha, id: 'beta', name: '虚构乙服', modLoader: 'paper' }
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -219,7 +219,7 @@ describe('UpgradeDialog', () => {
     expect(screen.getByText('30%')).toBeInTheDocument()
   })
 
-  it('终态（completed）：成功块 + 关闭按钮 + 关闭清空该实例进度', async () => {
+  it('终态（completed）：成功块 + 关闭按钮 + 关闭清空该服务器进度', async () => {
     const { onOpenChange } = renderDialog()
     act(() => {
       applyUpgradeProgress({
@@ -461,7 +461,7 @@ describe('UpgradeDialog', () => {
         <UpgradeDialog instance={fabricInstance} open onOpenChange={vi.fn()} />
       </QueryClientProvider>,
     )
-    // 默认选中实例当前类型，且不误报「会更换服务端」
+    // 默认选中服务器当前类型，且不误报「会更换服务端」
     expect(screen.getByRole('radio', { name: 'Fabric' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByText(/这会更换服务端/)).not.toBeInTheDocument()
     expect(screen.getByText('Loader 版本')).toBeInTheDocument()
@@ -539,7 +539,7 @@ describe('UpgradeDialog', () => {
     const group = screen.getByRole('radiogroup', { name: '服务端类型' })
     const radios = within(group).getAllByRole('radio')
     // 类型枚举与契约包同源（5 型）：选项数量本身就是要锁的事实——
-    // 只写 3 型会让 Fabric/Forge 实例在升级弹窗里根本选不到自己的类型
+    // 只写 3 型会让 Fabric/Forge 服务器在升级弹窗里根本选不到自己的类型
     expect(radios).toHaveLength(5)
     const [vanilla, paper, , , purpur] = radios
     expect(vanilla).toHaveAttribute('aria-checked', 'true')

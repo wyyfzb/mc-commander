@@ -6,7 +6,7 @@
  *   —— 上传队列/冲突确认/拖放逻辑在 use-plugin-upload.ts
  * - 详情面板：行点击打开 Sheet——完整元数据 + 文件信息（plugin-detail-sheet.tsx）
  * - 批量操作：行复选框多选 → 批量启用/禁用/删除（顺序执行，逐项提示，汇总结果）
- * - 启停 = jar ↔ jar.disabled 重命名（服务端原子执行），重启实例后生效
+ * - 启停 = jar ↔ jar.disabled 重命名（服务端原子执行），重启服务器后生效
  *
  * 拆分结构：
  * - components/plugin-row.tsx        单行插件卡片
@@ -57,7 +57,7 @@ import { UploadProgressBar } from './components/upload-progress-bar'
 export function PluginsPage() {
   const instanceId = useServerStore((s) => s.instanceId)
 
-  /** 装载目标由服务端按实例类型给出：插件页与模组页是同一个页面的两种形态 */
+  /** 装载目标由服务端按服务器类型给出：插件页与模组页是同一个页面的两种形态 */
   const profileQuery = useMarketProfile(instanceId)
   const profilePending = profileQuery.isPending && profileQuery.fetchStatus !== 'idle'
   const kind = profileQuery.data?.kind ?? 'plugin'
@@ -131,9 +131,9 @@ export function PluginsPage() {
 
   const enabledCount = useMemo(() => plugins.filter((p) => p.enabled).length, [plugins])
 
-  // 插件列表变化（实例切换/上传/删除后失效重取）→ 更新检测结果同步失效
+  // 插件列表变化（服务器切换/上传/删除后失效重取）→ 更新检测结果同步失效
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- 实例切换时重置检测结果（重置 on 属性变化惯用法），派生渲染重写会扩大改动面
+    // oxlint-disable-next-line react/set-state-in-effect -- 服务器切换时重置检测结果（重置 on 属性变化惯用法），派生渲染重写会扩大改动面
     setUpdateMap(new Map())
   }, [instanceId])
 
@@ -152,7 +152,7 @@ export function PluginsPage() {
     [plugins, selected],
   )
 
-  // 无实例门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
+  // 无服务器门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
   if (!instanceId) {
     return <InstanceRequiredState />
   }
@@ -164,7 +164,7 @@ export function PluginsPage() {
       <div
         className="@container flex h-full min-h-0 flex-col gap-4 p-4"
         data-testid="market-profile-skeleton"
-        aria-label="识别实例装载目标中"
+        aria-label="识别服务器装载目标中"
       >
         <Skeleton className="h-9 w-48" />
         <div className="space-y-2">
@@ -224,12 +224,14 @@ export function PluginsPage() {
     }
   }
 
-  /** 单插件启停：成功 toast 强调"重启实例后生效"（Bukkit 插件仅启动时加载） */
+  /** 单插件启停：成功 toast 强调"重启服务器后生效"（Bukkit 插件仅启动时加载） */
   const handleToggle = async (plugin: PluginInfo, enabled: boolean) => {
     try {
       await toggleMutation.mutateAsync({ file: plugin.file, enabled })
       toast.success(
-        enabled ? `已启用 ${plugin.name}，重启实例后生效` : `已禁用 ${plugin.name}，重启实例后生效`,
+        enabled
+          ? `已启用 ${plugin.name}，重启服务器后生效`
+          : `已禁用 ${plugin.name}，重启服务器后生效`,
       )
     } catch (e) {
       toast.error(`操作失败：${getFriendlyErrorText(e)}`)
@@ -267,7 +269,7 @@ export function PluginsPage() {
       }
     }
     setSelected(new Set())
-    const summary = `批量${enabled ? '启用' : '禁用'}完成：成功 ${ok} 个${fail > 0 ? `，失败 ${fail} 个` : ''}，重启实例后生效`
+    const summary = `批量${enabled ? '启用' : '禁用'}完成：成功 ${ok} 个${fail > 0 ? `，失败 ${fail} 个` : ''}，重启服务器后生效`
     if (fail > 0) {
       toast.warning(summary, {
         description: failures.map((f) => `• ${f.target}：${f.error}`).join('\n'),
@@ -517,9 +519,9 @@ export function PluginsPage() {
             title={`暂无${text.noun}`}
             hint={
               <>
-                将{text.noun} jar 拖入本页或点击「上传{text.noun}」，放入实例{' '}
+                将{text.noun} jar 拖入本页或点击「上传{text.noun}」，放入服务器{' '}
                 <code className="text-mcs-text-muted">{text.emptyDir}/</code>{' '}
-                目录，首次启动实例后会生成该目录
+                目录，首次启动服务器后会生成该目录
               </>
             }
             action={{ label: `上传${text.noun}`, onClick: () => fileInputRef.current?.click() }}

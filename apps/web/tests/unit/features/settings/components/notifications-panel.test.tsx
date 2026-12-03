@@ -1,180 +1,202 @@
 /**
- * NotificationsPanel 测试（通知子页）：
- * 两组渲染/行数与类型顺序/默认全开/单行切换落 store 并写面板偏好/组级批量开关/偏好拉回后回显
- * mock 数据为虚构占位（类型 label 来自公开领域数据，无真实服务器/玩家信息）。
+ * NotificationsPanel 测试（通知 → 站内提醒）：
+ * 三档后果选项 / 显式保存载荷 / 高级区按服务器数量披露 / 失败不谎报成功
+ * mock 数据为虚构占位（服务器名为 Steve 服，无真实服务器信息）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { NotificationsPanel } from '@/features/settings/components/notifications-panel'
 import {
-  NOTIFICATION_TYPE_META,
-  NOTIFICATION_TYPE_ORDER,
-  type NotificationCategory,
-  type NotificationType,
-} from '@/lib/notifications'
-import { useNotificationPreferenceStore } from '@/stores/notification-preferences'
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  useNotificationPreferenceStore,
+} from '@/stores/notification-preferences'
 import { usePanelPreferencesStore } from '@/stores/panel-preferences'
 
-/** 按分类取类型（保持 NOTIFICATION_TYPE_ORDER 声明序） */
-function typesOf(category: NotificationCategory): NotificationType[] {
-  return NOTIFICATION_TYPE_ORDER.filter((t) => NOTIFICATION_TYPE_META[t].category === category)
+const useInstancesMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/api/queries', () => ({
+  useInstances: useInstancesMock,
+}))
+
+function renderPanel() {
+  return render(<NotificationsPanel />)
 }
 
 beforeEach(() => {
-  useNotificationPreferenceStore.setState({ prefs: {} })
+  useNotificationPreferenceStore.setState({ prefs: DEFAULT_NOTIFICATION_PREFERENCES })
   usePanelPreferencesStore.setState({ remote: {}, saving: false })
+  useInstancesMock.mockReturnValue({
+    data: [{ id: 'inst-1', name: 'Steve 服' }],
+  })
+  vi.restoreAllMocks()
 })
 
 describe('NotificationsPanel', () => {
-  it('渲染顶部描述 + 实时保存提示 + 两组卡片（游戏通知/服务器通知）', () => {
-    render(<NotificationsPanel />)
-    expect(screen.getByText('设置各类通知的站内推送（严重度仅作展示分级）。')).toBeInTheDocument()
-    expect(screen.getByText('修改即时保存')).toBeInTheDocument()
-    expect(screen.getByTestId('notification-group-game')).toBeInTheDocument()
-    expect(screen.getByTestId('notification-group-server')).toBeInTheDocument()
-    // Web 类型体系无 management 组，不渲染
-    expect(screen.getAllByTestId(/^notification-group-/)).toHaveLength(2)
-    expect(screen.queryByTestId('notification-group-management')).not.toBeInTheDocument()
+  it('展示后果说明与三档选项，默认「故障和告警」', () => {
+    renderPanel()
+    expect(screen.getByText(/选择哪些后台事件需要提醒。关闭提醒不会删除记录。/)).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /故障和告警/ })).toBeChecked()
+    expect(screen.getByRole('radio', { name: /仅故障/ })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: /仅记录/ })).not.toBeChecked()
+    // 未改动前不能保存
+    expect(screen.getByRole('button', { name: '保存提醒设置' })).toBeDisabled()
   })
 
-  it('组内行数与类型顺序与 NOTIFICATION_TYPE_ORDER 一致（game 7 行 / server 31 行，磁盘两档与世界格式升级三档入列后）', () => {
-    render(<NotificationsPanel />)
-    const gameTypes = typesOf('game')
-    const serverTypes = typesOf('server')
-    expect(gameTypes.length).toBe(7)
-    expect(serverTypes.length).toBe(31)
-
-    const gameGroup = screen.getByTestId('notification-group-game')
-    const serverGroup = screen.getByTestId('notification-group-server')
-    // 组内第一个 switch 为组级批量开关，其余按顺序为类型行开关
-    const gameRowNames = within(gameGroup)
-      .getAllByRole('switch')
-      .slice(1)
-      .map((s) => s.getAttribute('aria-label'))
-    expect(gameRowNames).toEqual(gameTypes.map((t) => `${NOTIFICATION_TYPE_META[t].label} 开关`))
-    const serverRowNames = within(serverGroup)
-      .getAllByRole('switch')
-      .slice(1)
-      .map((s) => s.getAttribute('aria-label'))
-    expect(serverRowNames).toEqual(
-      serverTypes.map((t) => `${NOTIFICATION_TYPE_META[t].label} 开关`),
-    )
-    // 组内行数 = 类型数 + 1 个组级开关
-    expect(within(gameGroup).getAllByRole('switch')).toHaveLength(gameTypes.length + 1)
-    expect(within(serverGroup).getAllByRole('switch')).toHaveLength(serverTypes.length + 1)
-  })
-
-  it('默认全开：全部行开关与组级开关均为 checked', () => {
-    render(<NotificationsPanel />)
-    const switches = screen.getAllByRole('switch')
-    expect(switches.length).toBe(NOTIFICATION_TYPE_ORDER.length + 2)
-    for (const s of switches) {
-      expect(s).toHaveAttribute('data-state', 'checked')
-    }
-  })
-
-  it('单行切换：关闭「聊天」落 store 并写面板偏好，组级开关保持 checked（半开态显示开，P4 配置可预期）', async () => {
+  it('选择「仅记录」后保存：提交完整快照并给出已保存回执', async () => {
     const saveSpy = vi
       .spyOn(usePanelPreferencesStore.getState(), 'save')
       .mockResolvedValue(undefined)
     const user = userEvent.setup()
-    render(<NotificationsPanel />)
-    await user.click(screen.getByRole('switch', { name: '聊天 开关' }))
+    renderPanel()
 
-    // store 状态：chat 关闭、其他不受影响
-    expect(useNotificationPreferenceStore.getState().isEnabled('chat')).toBe(false)
-    expect(useNotificationPreferenceStore.getState().isEnabled('join')).toBe(true)
-    // UI 回显
-    expect(screen.getByRole('switch', { name: '聊天 开关' })).toHaveAttribute(
-      'data-state',
-      'unchecked',
-    )
-    // 落盘：仅写非默认（false）项，且写的是服务端偏好（换设备一致）。
-    // 实际请求由偏好 store 单测覆盖，这里只断言交给它的载荷形状
-    expect(saveSpy).toHaveBeenCalledWith({ notificationPreferences: { chat: { toast: false } } })
-    // 组级 checked 语义：至少一项开启 → checked，并带半开提示
-    const gameGroupSwitch = screen.getByRole('switch', { name: '游戏通知 开关' })
-    expect(gameGroupSwitch).toHaveAttribute('data-state', 'checked')
-    expect(gameGroupSwitch).toHaveAttribute('title', '组内部分类型已关闭，点击将全部开启')
-    expect(screen.getByRole('switch', { name: '服务器通知 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
-    )
+    await user.click(screen.getByRole('radio', { name: /仅记录/ }))
+    const save = screen.getByRole('button', { name: '保存提醒设置' })
+    expect(save).toBeEnabled()
+    await user.click(save)
+
+    expect(saveSpy).toHaveBeenCalledWith({
+      notificationPreferences: {
+        level: 'record-only',
+        scope: null,
+        playerPresence: 'record',
+      },
+    })
+    expect(await screen.findByRole('status')).toHaveTextContent('站内提醒设置已保存。')
   })
 
-  it('组级批量开关：关闭「游戏通知」→ 组内全部关闭，server 组不受影响', async () => {
+  it('保存失败不谎报成功，给出可核对的错误', async () => {
+    vi.spyOn(usePanelPreferencesStore.getState(), 'save').mockRejectedValue(new Error('offline'))
     const user = userEvent.setup()
-    render(<NotificationsPanel />)
-    await user.click(screen.getByRole('switch', { name: '游戏通知 开关' }))
+    renderPanel()
 
-    const store = useNotificationPreferenceStore.getState()
-    for (const t of typesOf('game')) expect(store.isEnabled(t)).toBe(false)
-    for (const t of typesOf('server')) expect(store.isEnabled(t)).toBe(true)
-    // UI 回显：组内行开关全部关闭，server 组保持全开
-    const gameGroup = screen.getByTestId('notification-group-game')
-    for (const s of within(gameGroup).getAllByRole('switch').slice(1)) {
-      expect(s).toHaveAttribute('data-state', 'unchecked')
-    }
-    expect(screen.getByRole('switch', { name: '服务器通知 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
+    await user.click(screen.getByRole('radio', { name: /仅故障/ }))
+    await user.click(screen.getByRole('button', { name: '保存提醒设置' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '无法确认设置是否已保存。请重试或重新加载核对。',
     )
+    expect(screen.queryByText('站内提醒设置已保存。')).not.toBeInTheDocument()
   })
 
-  it('组级批量开关：半开态点击 → 全部关闭；再点击 → 全部开启', async () => {
+  it('高级区默认收起；单一服务器不显示服务器范围', async () => {
     const user = userEvent.setup()
-    render(<NotificationsPanel />)
-    // 先关一行 → 组级保持 checked（半开态）
-    await user.click(screen.getByRole('switch', { name: '死亡 开关' }))
-    expect(screen.getByRole('switch', { name: '游戏通知 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
+    renderPanel()
+
+    expect(screen.queryByText('提醒服务器')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /高级提醒设置/ }))
+    expect(screen.getByText('玩家上下线')).toBeInTheDocument()
+    expect(screen.queryByText('提醒服务器')).not.toBeInTheDocument()
+  })
+
+  it('多服务器时高级区出现服务器范围，保存带上所选服务器', async () => {
+    useInstancesMock.mockReturnValue({
+      data: [
+        { id: 'inst-1', name: 'Steve 服' },
+        { id: 'inst-2', name: 'Alex 服' },
+      ],
+    })
+    useNotificationPreferenceStore.getState().replaceAll({
+      level: 'faults-and-alerts',
+      scope: 'inst-2',
+      playerPresence: 'record',
+    })
+    const saveSpy = vi
+      .spyOn(usePanelPreferencesStore.getState(), 'save')
+      .mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    renderPanel()
+
+    await user.click(screen.getByRole('button', { name: /高级提醒设置/ }))
+    expect(screen.getByText('提醒服务器')).toBeInTheDocument()
+    expect(screen.getByText('Alex 服')).toBeInTheDocument()
+
+    // 改提醒级别后保存：范围必须原样带上，不能被默认值覆盖
+    await user.click(screen.getByRole('radio', { name: /仅故障/ }))
+    await user.click(screen.getByRole('button', { name: '保存提醒设置' }))
+    expect(saveSpy).toHaveBeenCalledWith({
+      notificationPreferences: {
+        level: 'faults-only',
+        scope: 'inst-2',
+        playerPresence: 'record',
+      },
+    })
+  })
+
+  it('服务端偏好未加载完成前不可编辑与保存（避免用默认值覆盖服务端快照）', () => {
+    usePanelPreferencesStore.setState({ remote: null, saving: false })
+    renderPanel()
+
+    expect(screen.getByRole('radio', { name: /故障和告警/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存提醒设置' })).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('正在读取服务端偏好……')
+  })
+
+  it('范围指向已删除的服务器：提示并将保存归一化为「所有服务器」', async () => {
+    useInstancesMock.mockReturnValue({
+      data: [
+        { id: 'inst-1', name: 'Steve 服' },
+        { id: 'inst-2', name: 'Alex 服' },
+      ],
+    })
+    useNotificationPreferenceStore.getState().replaceAll({
+      level: 'faults-and-alerts',
+      scope: 'deleted-server',
+      playerPresence: 'record',
+    })
+    const saveSpy = vi
+      .spyOn(usePanelPreferencesStore.getState(), 'save')
+      .mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    renderPanel()
+
+    await user.click(screen.getByRole('button', { name: /高级提醒设置/ }))
+    expect(screen.getByText(/原先选定的服务器已不存在/)).toBeInTheDocument()
+    // 失效范围本身即视为待保存，否则用户没有入口把它改回来
+    const save = screen.getByRole('button', { name: '保存提醒设置' })
+    expect(save).toBeEnabled()
+    await user.click(save)
+    expect(saveSpy).toHaveBeenCalledWith({
+      notificationPreferences: {
+        level: 'faults-and-alerts',
+        scope: null,
+        playerPresence: 'record',
+      },
+    })
+  })
+
+  it('保存期间锁定控件，成功后才给出回执', async () => {
+    let release: (() => void) | null = null
+    vi.spyOn(usePanelPreferencesStore.getState(), 'save').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
     )
-    // 组级点击 → 全部关闭（标准 header checkbox 语义）
-    await user.click(screen.getByRole('switch', { name: '游戏通知 开关' }))
-    for (const t of typesOf('game')) {
-      expect(useNotificationPreferenceStore.getState().isEnabled(t)).toBe(false)
-    }
-    expect(screen.getByRole('switch', { name: '游戏通知 开关' })).toHaveAttribute(
-      'data-state',
-      'unchecked',
-    )
-    // 再点击 → 全部开启
-    await user.click(screen.getByRole('switch', { name: '游戏通知 开关' }))
-    for (const t of typesOf('game')) {
-      expect(useNotificationPreferenceStore.getState().isEnabled(t)).toBe(true)
-    }
-    expect(screen.getByRole('switch', { name: '游戏通知 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
+    const user = userEvent.setup()
+    renderPanel()
+
+    await user.click(screen.getByRole('radio', { name: /仅记录/ }))
+    await user.click(screen.getByRole('button', { name: '保存提醒设置' }))
+
+    expect(screen.getByRole('radio', { name: /仅记录/ })).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('')
+    release!()
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('站内提醒设置已保存。'),
     )
   })
 
-  it('偏好拉回后回显：服务端有 chat 关闭 → 回显关闭，其余默认开', () => {
-    useNotificationPreferenceStore.getState().replaceAll({ chat: { toast: false } })
+  it('服务端偏好后到：未编辑时回显服务端值', async () => {
+    renderPanel()
+    expect(screen.getByRole('radio', { name: /故障和告警/ })).toBeChecked()
 
-    render(<NotificationsPanel />)
-    expect(screen.getByRole('switch', { name: '聊天 开关' })).toHaveAttribute(
-      'data-state',
-      'unchecked',
-    )
-    expect(screen.getByRole('switch', { name: '进入 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
-    )
-    expect(screen.getByRole('switch', { name: '启动 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
-    )
-    // 部分关闭 → 组级保持 checked（半开态显示开），server 组全开 → checked
-    expect(screen.getByRole('switch', { name: '游戏通知 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
-    )
-    expect(screen.getByRole('switch', { name: '服务器通知 开关' })).toHaveAttribute(
-      'data-state',
-      'checked',
-    )
+    useNotificationPreferenceStore.getState().replaceAll({
+      level: 'record-only',
+      scope: null,
+      playerPresence: 'toast',
+    })
+
+    await waitFor(() => expect(screen.getByRole('radio', { name: /仅记录/ })).toBeChecked())
   })
 })

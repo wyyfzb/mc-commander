@@ -27,6 +27,49 @@ async function setupConnection(page: Page) {
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': 'dashboard' })
 }
 
+/** 收件箱桩：抽屉/徽标的数据源是 REST，页面级用例用自己的事实集，不依赖 mock 全局态 */
+async function mockInbox(page: Page, items: Array<Record<string, unknown>>) {
+  await page.route('**/api/v1/notifications**', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
+    await route.fulfill({
+      json: {
+        status: 'ok',
+        code: 0,
+        message: 'Success',
+        data: {
+          items,
+          unreadCount: items.filter((n) => n.remind && !n.readAt).length,
+          unreadRecords: items.filter((n) => !n.readAt).length,
+          hasMore: false,
+        },
+        timestamp: new Date().toISOString(),
+      },
+    })
+  })
+}
+
+function inboxFact(overrides: Record<string, unknown>) {
+  const ts = new Date().toISOString()
+  return {
+    id: 901,
+    instanceId: null,
+    category: 'ops',
+    type: 'serverCrash',
+    severity: 'critical',
+    title: 'E2E 虚构通知',
+    body: null,
+    groupKey: 'e2e:ops',
+    remind: true,
+    anomaly: true,
+    correlationId: null,
+    actor: 'system',
+    occurredAt: ts,
+    createdAt: ts,
+    readAt: null,
+    ...overrides,
+  }
+}
+
 test.describe('仪表盘', () => {
   for (const startupState of ['starting', 'unknown'] as const) {
     test(`排障自检按 ${startupState} 判定，不把 RCON 配置当成已连通`, async ({ page }) => {
@@ -74,7 +117,7 @@ test.describe('仪表盘', () => {
     for (const title of [
       '在线玩家',
       '资源使用',
-      '实例信息',
+      '服务器信息',
       'MC 时钟 · 世界控制',
       '最近备份',
       '公告发送',
@@ -208,12 +251,12 @@ test.describe('仪表盘', () => {
     await setupConnection(page)
     await page.goto('/dashboard')
     const input = page.getByLabel('服务器命令输入')
-    // 就绪门（冷启动竞态）：命令发送要求「实例已选中 + 运行中」，两者未就绪时
+    // 就绪门（冷启动竞态）：命令发送要求「服务器已选中 + 运行中」，两者未就绪时
     // use-send-command 的守卫会静默丢弃（无 toast 无请求），表现为「等不到 /command」超时。
-    // 顶栏出现实例名即 instanceId 已落定（单实例降级分支要求 list[0].id === instanceId），
+    // 顶栏出现服务器名即 instanceId 已落定（单服务器降级分支要求 list[0].id === instanceId），
     // 输入框可用即 isRunning 为真
     await expect(input).toBeEnabled({ timeout: 10_000 })
-    await expect(page.getByRole('banner').getByText('E2E 演示实例').first()).toBeVisible()
+    await expect(page.getByRole('banner').getByText('E2E 演示服务器').first()).toBeVisible()
     const cmdReq = page.waitForRequest(
       (r) =>
         r.url().includes('/command') && String(r.postDataJSON()?.command).includes('say hello'),
@@ -251,7 +294,7 @@ test.describe('仪表盘', () => {
     await setupConnection(page)
     await page.goto('/dashboard')
     const input = page.getByLabel('服务器命令输入')
-    // 就绪门：输入框在实例运行态就绪前是 disabled，冷启动下直接 fill 会
+    // 就绪门：输入框在服务器运行态就绪前是 disabled，冷启动下直接 fill 会
     // 一直等到用例超时（实测 30s 仍 disabled），先等可用再操作
     await expect(input).toBeEnabled({ timeout: 15_000 })
     await input.fill('/ga')
@@ -260,32 +303,21 @@ test.describe('仪表盘', () => {
 
   test('通知抽屉：铃铛打开空态', async ({ page }) => {
     await setupConnection(page)
+    await mockInbox(page, [])
     await page.goto('/dashboard')
     await page.getByRole('button', { name: /通知/ }).click()
     await expect(page.getByRole('heading', { name: '通知' })).toBeVisible()
-    await expect(page.getByRole('button', { name: /全部已读/ })).toBeDisabled()
+    await expect(page.getByRole('button', { name: /标记筛选为已读/ })).toBeDisabled()
   })
 
-  test('通知抽屉：带实例的条目把实例色相点放在独立左列，不与 info 文字同排', async ({ page }) => {
+  test('通知抽屉：带服务器的条目把服务器色相点放在独立左列，不与 info 文字同排', async ({
+    page,
+  }) => {
     await setupConnection(page)
-    // 预置一条带 instanceId 的通知（store 从 localStorage 恢复；数据全虚构）
-    await page.addInitScript(() => {
-      localStorage.setItem(
-        'mcs-notifications',
-        JSON.stringify([
-          {
-            id: 'e2e-n-1',
-            type: 'serverCrash',
-            category: 'server',
-            content: 'E2E 虚构通知：服务器意外退出',
-            timestamp: Date.now(),
-            count: 1,
-            read: false,
-            instanceId: 'e2e-demo',
-          },
-        ]),
-      )
-    })
+    // 服务端事实自带 instanceId；色相槽位由服务器 id 派生，数据全虚构
+    await mockInbox(page, [
+      inboxFact({ id: 902, instanceId: 'e2e-demo', title: 'E2E 虚构通知：服务器意外退出' }),
+    ])
     await page.goto('/dashboard')
     await page.getByRole('button', { name: /通知/ }).click()
     await expect(page.getByRole('heading', { name: '通知' })).toBeVisible()
@@ -294,10 +326,10 @@ test.describe('仪表盘', () => {
     const entry = page.getByRole('button', { name: /E2E 虚构通知/ })
     await expect(entry).toBeVisible()
     const dot = entry.locator('[data-instance-hue]')
-    // 字面量槽位：e2e-demo → slot 2（与顶栏/实例卡同源）
+    // 字面量槽位：e2e-demo → slot 2（与顶栏/服务器卡同源）
     await expect(dot).toHaveClass(/bg-mcs-identity-2/)
-    // 色点必须在独立左列，不在「查看实例」那一行内（那行整体是 info 语义色）
-    await expect(entry.getByText('查看实例').locator('[data-instance-hue]')).toHaveCount(0)
+    // 色点必须在独立左列，不在「查看服务器」那一行内（那行整体是 info 语义色）
+    await expect(entry.getByText('查看服务器').locator('[data-instance-hue]')).toHaveCount(0)
     // 几何证据：① 色点在气泡内、贴左缘；② 色点整体位于 info 行**上方**（不同排）。
     // 左缘上界只是**粗检**：实测色点偏移在本机 13px、并行负载下 20px（字体度量漂移），
     // 而真实回归形态量到的是 13–29px——别指望这个上界兜回归，承载语义的是下面
@@ -306,16 +338,18 @@ test.describe('仪表盘', () => {
     const LEFT_COLUMN_MAX_OFFSET_PX = 32
     const dotBox = (await dot.boundingBox())!
     const entryBox = (await entry.boundingBox())!
-    const hintBox = (await entry.getByText('查看实例').boundingBox())!
+    const hintBox = (await entry.getByText('查看服务器').boundingBox())!
     expect(dotBox.x).toBeGreaterThanOrEqual(entryBox.x)
     expect(dotBox.x - entryBox.x).toBeLessThan(LEFT_COLUMN_MAX_OFFSET_PX)
     expect(dotBox.y + dotBox.height).toBeLessThanOrEqual(hintBox.y)
+    await page.waitForTimeout(300) // 入场动画落定后再截（半透明中间态不是产品样式）
     await maybeShot(page, 'notification-drawer-instance-dark.png')
     // 亮色下同一槽位（审查点：slot5/slot2 在亮色里最贴近语义色）
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: /切换到亮色主题/ }).click()
     await page.getByRole('button', { name: /通知/ }).click()
     await expect(entry.locator('[data-instance-hue]')).toHaveClass(/bg-mcs-identity-2/)
+    await page.waitForTimeout(300)
     await maybeShot(page, 'notification-drawer-instance-light.png')
   })
 
@@ -406,7 +440,7 @@ test.describe('仪表盘', () => {
     await page.goto('/dashboard')
     // mock server 提供 /ws 端点（握手鉴权 + 订阅快照）→ 状态点应为已连接
     await expect(page.getByText('已连接').first()).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByText('E2E 演示实例').first()).toBeVisible()
+    await expect(page.getByText('E2E 演示服务器').first()).toBeVisible()
   })
 
   test('系统资源查询失败：横幅可见，重试后恢复（真实终端子树下的失败渲染路径）', async ({
@@ -457,6 +491,8 @@ test.describe('仪表盘', () => {
 
     await page.getByRole('button', { name: /通知/ }).click()
     await expect(page.getByRole('heading', { name: '通知' })).toBeVisible()
+    // 抽屉有入场动画：不等它落定就截图，会拍到半透明中间态（看起来像没有实底）
+    await page.waitForTimeout(300)
     await maybeShot(page, 'notification-drawer-dark.png')
     await page.keyboard.press('Escape')
 
@@ -513,7 +549,7 @@ test.describe('仪表盘', () => {
     await page.setViewportSize({ width: 375, height: 812 })
     await page.goto('/dashboard')
 
-    // 窄屏下崩溃指引条整条不渲染（见另一组用例），改从实例卡的操作菜单进入
+    // 窄屏下崩溃指引条整条不渲染（见另一组用例），改从服务器卡的操作菜单进入
     await page.goto('/instances')
     await page
       .getByRole('button', { name: /操作菜单/ })

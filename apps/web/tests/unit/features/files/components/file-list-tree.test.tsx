@@ -342,7 +342,7 @@ describe('FileList', () => {
       }),
     )
     const view = renderWithClient(<FileList {...baseFileListProps} dir="/" />)
-    expect(await screen.findByText('该实例根目录下没有文件')).toBeInTheDocument()
+    expect(await screen.findByText('该服务器根目录下没有文件')).toBeInTheDocument()
     // 切到子目录：重挂载组件但保留 QueryClient 包装
     view.rerender(<FileList {...baseFileListProps} dir="/world" />)
     expect(await screen.findByText('此文件夹为空')).toBeInTheDocument()

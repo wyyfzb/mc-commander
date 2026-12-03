@@ -92,7 +92,7 @@ const server = setupServer(
   http.delete('*/api/v1/tasks/7', () => ok(null)),
   http.post('*/api/v1/tasks/7/run', () => ok(null)),
   http.get('*/api/v1/tasks/7/history', () => ok(mockHistory)),
-  // 错误传播专用实例/任务（正常用例不可见，仅错误用例命中）
+  // 错误传播专用服务器/任务（正常用例不可见，仅错误用例命中）
   http.get('*/api/v1/instances/inst-err/tasks', () => err(40402, 'instance not found', 404)),
   http.post('*/api/v1/tasks/999/run', () =>
     HttpResponse.json(
@@ -142,7 +142,7 @@ describe('tasks API', () => {
   })
 
   it('服务器反复退出时保留服务端的恢复操作提示', async () => {
-    const message = '服务器多次意外退出，任务未执行。请到实例页再试一次。'
+    const message = '服务器多次意外退出，任务未执行。请到服务器页再试一次。'
     server.use(
       http.post('*/api/v1/tasks/7/run', () =>
         err(ErrorCode.TASK_BLOCKED_BY_CIRCUIT_BREAKER, message, 409),

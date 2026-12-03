@@ -245,9 +245,9 @@ describe('PluginsPage 列表渲染', () => {
     expect(screen.getByText(/共 6 个（启用 2 \/ 禁用 4）/)).toBeInTheDocument()
   })
 
-  it('无实例时空态引导：暂无服务器实例 CTA 直达部署向导', async () => {
+  it('无服务器时空态引导：暂无服务器 CTA 直达部署向导', async () => {
     const user = userEvent.setup()
-    // 本地 server 不含 /instances（onUnhandledFrame: error）：显式覆写为「确实零实例」
+    // 本地 server 不含 /instances（onUnhandledFrame: error）：显式覆写为「确实零服务器」
     server.use(
       http.get('/api/v1/instances', () =>
         HttpResponse.json({
@@ -261,9 +261,9 @@ describe('PluginsPage 列表渲染', () => {
     )
     useServerStore.setState({ instanceId: null })
     renderPage()
-    expect(await screen.findByText('暂无服务器实例')).toBeInTheDocument()
-    // 零实例场景唯一有用的动作是建实例 → 深链直达部署向导（只跳 /instances 列表页不够）
-    await user.click(screen.getByRole('button', { name: '部署新实例' }))
+    expect(await screen.findByText('暂无服务器')).toBeInTheDocument()
+    // 零服务器场景唯一有用的动作是建服务器 → 深链直达部署向导（只跳 /instances 列表页不够）
+    await user.click(screen.getByRole('button', { name: '部署新服务器' }))
     expect(screen.getByText('reached:/instances?tab=deploy')).toBeInTheDocument()
   })
 })
@@ -288,7 +288,7 @@ describe('PluginsPage 页头说明载体', () => {
 
     const hint = await screen.findByRole('dialog', { name: '插件管理说明' })
     expect(hint).toHaveTextContent('管理 Bukkit 系插件（Paper/Spigot）')
-    expect(hint).toHaveTextContent('启停与增删在重启实例后生效')
+    expect(hint).toHaveTextContent('启停与增删在重启服务器后生效')
   })
 })
 
@@ -347,7 +347,7 @@ describe('PluginsPage 上传入口', () => {
     // 完成收尾
     xhr.emitLoad(okUploadEnvelope('DemoX.jar'))
     expect(
-      await screen.findByText('已上传 DemoX.jar，落入 plugins/，重启实例后生效'),
+      await screen.findByText('已上传 DemoX.jar，落入 plugins/，重启服务器后生效'),
     ).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('progressbar')).not.toBeInTheDocument())
   })
@@ -448,7 +448,7 @@ describe('PluginsPage 启停与删除', () => {
     await user.click(screen.getByRole('button', { name: '禁用 EssentialsX' }))
     // toast 文案用 plugin.name（此处等于文件名），非 meta.name
     expect(
-      await screen.findByText(/已禁用 EssentialsX-2\.21\.0\.jar，重启实例后生效/),
+      await screen.findByText(/已禁用 EssentialsX-2\.21\.0\.jar，重启服务器后生效/),
     ).toBeInTheDocument()
   })
 

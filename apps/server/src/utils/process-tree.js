@@ -1,5 +1,5 @@
 /**
- * 子进程树终止（单一实现：实例启停、部署的 Forge 安装与首启、用户取消都走这里）。
+ * 子进程树终止（实例启停与部署的 Forge 安装器共用）。
  *
  * MC 1.18+/26.x 官方 server.jar 是 Bundler 结构：java 主进程（BundlerMain 引导器）
  * 经 ProcessBuilder 派生真正运行的服务器 JVM，只杀主进程会让 JVM 成为孤儿继续

@@ -145,7 +145,7 @@ export function ServerTerminal({
   const [downloading, setDownloading] = useState(false)
   const [copied, setCopied] = useState(false)
   // 终端内搜索（SearchAddon；canvas 渲染下浏览器原生 Ctrl/⌘+F 对终端内容无效）
-  // 状态收敛单对象：实例切换时在渲染期整体重置（React 官方 adjusting-state 模式，避免 effect 级联 setState）
+  // 状态收敛单对象：服务器切换时在渲染期整体重置（React 官方 adjusting-state 模式，避免 effect 级联 setState）
   const searchAddonRef = useRef<SearchAddon | null>(null)
   const [search, setSearch] = useState<{
     open: boolean
@@ -166,9 +166,9 @@ export function ServerTerminal({
     }
   }, [instanceId, logsQuery.data, fillHistory])
 
-  // 实例切换 → store 清空旧缓冲；xterm 必须同步 clear + 重置增量计数，
-  // 否则 buffer 归零瞬间「等待服务器日志」占位浮在旧实例日志上重叠，
-  // 且旧日志残留污染新实例视图（fillHistory 回填后从 0 重渲染）
+  // 服务器切换 → store 清空旧缓冲；xterm 必须同步 clear + 重置增量计数，
+  // 否则 buffer 归零瞬间「等待服务器日志」占位浮在旧服务器日志上重叠，
+  // 且旧日志残留污染新服务器视图（fillHistory 回填后从 0 重渲染）
   useEffect(() => {
     pushNothing(instanceId)
     searchAddonRef.current?.clearDecorations()
@@ -380,7 +380,7 @@ export function ServerTerminal({
         return
       }
       const header =
-        `MC Commander - 服务器日志\n导出时间: ${new Date().toLocaleString()}\n实例: ${instanceId}\n` +
+        `MC Commander - 服务器日志\n导出时间: ${new Date().toLocaleString()}\n服务器: ${instanceId}\n` +
         '='.repeat(60) +
         '\n'
       const body = logs.map((l) => `[${l.type}] ${l.text}`).join('\n')
@@ -560,13 +560,13 @@ export function ServerTerminal({
       </div>
       {/* 停止状态条：随 isRunning 显隐的 DOM 元素而非 xterm 画布内容——
           画布只追加不可擦除，标记行写进画布后，刷新时 isRunning
-          短暂为 false 的竞态会让「运行中」实例永久残留停止标记（实测） */}
+          短暂为 false 的竞态会让「运行中」服务器永久残留停止标记（实测） */}
       {!isRunning && buffer.length > 0 && (
         <div
           className="shrink-0 border-t border-mcs-border-muted bg-mcs-bg-muted px-3 py-1.5 text-center text-mcs-xs text-mcs-text-muted"
           role="status"
         >
-          —— 实例已停止，以上为最后日志 ——
+          —— 服务器已停止，以上为最后日志 ——
         </div>
       )}
     </section>

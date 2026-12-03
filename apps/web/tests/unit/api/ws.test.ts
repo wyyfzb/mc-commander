@@ -147,7 +147,7 @@ describe('McSocket（对照服务端 websocket.js 契约，首帧鉴权）', () 
     socket.subscribe('instance-1')
     ws.receive({ type: 'playerJoin', eventId: 42, instanceId: 'instance-1', data: {} })
 
-    // 模拟断开重连：新实例订阅恢复
+    // 模拟断开重连：新服务器订阅恢复
     socket.close()
     const p2 = socket.connect().catch(() => {})
     const ws2 = FakeWebSocket.instances[1]!
@@ -220,7 +220,7 @@ describe('McSocket（对照服务端 websocket.js 契约，首帧鉴权）', () 
       expect(subscribeCount).toBe(1)
     })
 
-    it('close() 后 connect() 可重建（重新登录可再建），旧实例事件不再派发', async () => {
+    it('close() 后 connect() 可重建（重新登录可再建），旧服务器事件不再派发', async () => {
       const socket = new McSocket({ apiKey: 'k', WebSocketImpl: FakeCtor })
       const p1 = socket.connect()
       const ws1 = await openAndAuth(socket, p1)

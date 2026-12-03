@@ -102,14 +102,15 @@ function getApp() {
 }
 
 describe('Webhook 路由', () => {
-  it('GET /webhooks/event-types 返回 19 种事件', async () => {
+  it('GET /webhooks/event-types 只返回可投递的 12 种事件', async () => {
     const res = await request(getApp()).get('/api/v1/webhooks/event-types');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('ok');
     expect(Array.isArray(res.body.data)).toBe(true);
-    expect(res.body.data.length).toBe(19);
+    expect(res.body.data).toHaveLength(12);
     expect(res.body.data).toContain('player.join');
-    expect(res.body.data).toContain('ping');
+    expect(res.body.data).not.toContain('ping');
+    expect(res.body.data).not.toContain('backup.create');
   });
 
   it('POST /webhooks 创建成功', async () => {
@@ -128,10 +129,13 @@ describe('Webhook 路由', () => {
   });
 
   it('POST /webhooks URL 校验（非 http/https 拒绝）', async () => {
-    const res = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'Bad URL',
-      url: 'ftp://evil.com/hook',
-    });
+    const res = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'Bad URL',
+        url: 'ftp://evil.com/hook',
+        events: ['player.join'],
+      });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe(40010);
   });
@@ -152,6 +156,7 @@ describe('Webhook 路由', () => {
         .send({
           name: `SSRF ${url}`,
           url,
+          events: ['player.join'],
         });
       expect(res.status, `URL ${url} 应被拒绝`).toBe(400);
       expect(res.body.code).toBe(40010);
@@ -160,10 +165,13 @@ describe('Webhook 路由', () => {
   });
 
   it('POST /webhooks SSRF 防护（localhost 主机名拒绝）', async () => {
-    const res = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'SSRF localhost',
-      url: 'http://localhost:8080/hook',
-    });
+    const res = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'SSRF localhost',
+        url: 'http://localhost:8080/hook',
+        events: ['player.join'],
+      });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe(40010);
   });
@@ -218,10 +226,13 @@ describe('Webhook 路由', () => {
 
   it('DELETE /webhooks/:id 删除', async () => {
     // 先创建一个待删的
-    await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'To Delete',
-      url: 'https://example.com/del',
-    });
+    await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'To Delete',
+        url: 'https://example.com/del',
+        events: ['player.join'],
+      });
     const res = await request(getApp()).delete('/api/v1/webhooks/2');
     expect(res.status).toBe(200);
     // 确认已删
@@ -237,10 +248,13 @@ describe('Webhook 路由', () => {
 
   // 放行用例置于末尾：创建新记录会占用自增 id，避免影响前序用例的 id 约定
   it('POST /webhooks SSRF 防护（公网域名放行）', async () => {
-    const res = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'Public Hook',
-      url: 'https://hooks.example.com/webhook',
-    });
+    const res = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'Public Hook',
+        url: 'https://hooks.example.com/webhook',
+        events: ['player.join'],
+      });
     expect(res.status).toBe(200);
   });
 
@@ -284,10 +298,13 @@ describe('Webhook 三子路由行为收口', () => {
   });
 
   it('DELETE /webhooks/:id 成功 → WEBHOOK_DELETE audit 记录（action/targetType/targetId/detail 精确）', async () => {
-    const createRes = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'Audit Delete Hook',
-      url: 'https://example.com/audit-del',
-    });
+    const createRes = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'Audit Delete Hook',
+        url: 'https://example.com/audit-del',
+        events: ['player.join'],
+      });
     expect(createRes.status).toBe(200);
     const id = createRes.body.data.id;
     recordAuditMock.mockClear(); // 清掉创建时的 WEBHOOK_CREATE 记录，隔离断言作用域
@@ -318,10 +335,13 @@ describe('Webhook 三子路由行为收口', () => {
   });
 
   it('POST /webhooks/:id/test 投递成功 → 200 + WEBHOOK_TEST audit(success=true)', async () => {
-    const createRes = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'Test OK Hook',
-      url: 'https://example.com/test-ok',
-    });
+    const createRes = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'Test OK Hook',
+        url: 'https://example.com/test-ok',
+        events: ['player.join'],
+      });
     const id = createRes.body.data.id;
     recordAuditMock.mockClear();
     testDeliveryMock.mockResolvedValue({ success: true, statusCode: 200, body: '{"ok":true}' });
@@ -342,10 +362,13 @@ describe('Webhook 三子路由行为收口', () => {
   });
 
   it('POST /webhooks/:id/test 投递失败 → 500 WEBHOOK_TEST_FAILED + audit(success=false)', async () => {
-    const createRes = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'Test Fail Hook',
-      url: 'https://example.com/test-fail',
-    });
+    const createRes = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'Test Fail Hook',
+        url: 'https://example.com/test-fail',
+        events: ['player.join'],
+      });
     const id = createRes.body.data.id;
     recordAuditMock.mockClear();
     testDeliveryMock.mockResolvedValue({ success: false, error: 'connect ETIMEDOUT' });
@@ -367,10 +390,13 @@ describe('Webhook 三子路由行为收口', () => {
   });
 
   it('GET /webhooks/:id/deliveries 分页透传（page/pageSize/total/totalPages）+ 行转驼峰', async () => {
-    const createRes = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'Delivery Paging Hook',
-      url: 'https://example.com/delivery-paging',
-    });
+    const createRes = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'Delivery Paging Hook',
+        url: 'https://example.com/delivery-paging',
+        events: ['player.join'],
+      });
     const id = createRes.body.data.id;
     const insert = db.prepare(
       'INSERT INTO webhook_deliveries (webhook_id, event_type, payload, status, response_status, response_body, duration_ms, attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -390,10 +416,13 @@ describe('Webhook 三子路由行为收口', () => {
   });
 
   it('GET /webhooks/:id/deliveries pageSize=999 钳制到 maxPageSize=200', async () => {
-    const createRes = await request(getApp()).post('/api/v1/webhooks').send({
-      name: 'Delivery Clamp Hook',
-      url: 'https://example.com/delivery-clamp',
-    });
+    const createRes = await request(getApp())
+      .post('/api/v1/webhooks')
+      .send({
+        name: 'Delivery Clamp Hook',
+        url: 'https://example.com/delivery-clamp',
+        events: ['player.join'],
+      });
     const id = createRes.body.data.id;
 
     const res = await request(getApp()).get(

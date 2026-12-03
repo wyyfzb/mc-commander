@@ -49,6 +49,8 @@ interface CardProps {
   as?: CardElement
   className?: string
   children?: ReactNode
+  /** 页内锚点目标（如从异常入口定位到某张卡） */
+  id?: string
   /**
    * 面档：`card`（默认）声明卡片面；`plain` 只保留内距/语义，用于父卡内分区。
    */

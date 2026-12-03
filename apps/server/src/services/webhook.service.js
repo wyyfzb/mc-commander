@@ -13,7 +13,8 @@ import { httpPost } from '../utils/http-client.js';
 import { checkPublicUrl } from '../utils/url-guard.js';
 import { logger } from '../utils/logger.js';
 
-// 19 种事件白名单
+// 可订阅事件白名单：与 setupWebhookDispatch 实际桥接的事件一一对应。
+// 只列真会投递的事件——列了却不派发，用户会以为已订阅成功。
 export const WEBHOOK_EVENT_TYPES = [
   'player.join',
   'player.leave',
@@ -27,13 +28,6 @@ export const WEBHOOK_EVENT_TYPES = [
   'instance.crash',
   'instance.ready',
   'instance.save',
-  'instance.restart',
-  'backup.create',
-  'backup.restore',
-  'backup.delete',
-  'server.start',
-  'server.shutdown',
-  'ping',
 ];
 
 // 单 webhook 最大并发投递数
@@ -68,11 +62,11 @@ export class WebhookService {
     }
 
     for (const webhook of webhooks) {
-      // 事件过滤：webhook.events 为空 → 订阅全部
-      if (webhook.events.length > 0 && !webhook.events.includes(eventType)) {
+      // 空数组 = 未订阅任何事件；「全部」由可用事件白名单显式列出
+      if (!webhook.events.includes(eventType)) {
         continue;
       }
-      // 实例过滤：webhook.instanceId 为空 → 订阅全部实例
+      // 服务器过滤：webhook.instanceId 为空 → 订阅全部服务器
       if (webhook.instanceId && payload.instanceId && webhook.instanceId !== payload.instanceId) {
         continue;
       }

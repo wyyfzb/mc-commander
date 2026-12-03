@@ -31,9 +31,8 @@ import { NotificationDrawer } from '@/layouts/notification-drawer'
 import { useUiStore } from '@/stores/ui'
 import { changeThemeFrom, useResolvedTheme } from '@/hooks/use-resolved-theme'
 import { useServerStore } from '@/stores/server'
-import { useInstanceStatus } from '@/api/queries'
+import { useInstanceStatus, useNotificationSummary } from '@/api/queries'
 import { useInstanceSwitch } from '@/hooks/use-instance-switch'
-import { useNotificationStore } from '@/stores/notifications'
 import { useConnectionStore } from '@/stores/connection'
 import { useAuthStore } from '@/stores/auth'
 import { logout } from '@/api/auth'
@@ -48,7 +47,7 @@ import { instanceHueFillClass } from '@/lib/instance-hue'
 
 /**
  * AppTopBar —— 主顶栏
- * 实例选择器 ▸ 全局搜索 (Cmd/Ctrl+K) ▸ 服务器状态点（WS 实时）▸ 通知铃铛（未读徽章+抽屉）▸ 主题切换
+ * 服务器选择器 ▸ 全局搜索 (Cmd/Ctrl+K) ▸ 服务器状态点（WS 实时）▸ 通知铃铛（未读徽章+抽屉）▸ 主题切换
  */
 export function AppTopBar() {
   const navigate = useNavigate()
@@ -63,16 +62,16 @@ export function AppTopBar() {
   const hasConnectedOnce = useServerStore((s) => s.hasConnectedOnce)
   const status = useServerStore((s) => s.status)
   const instanceId = useServerStore((s) => s.instanceId)
-  // 连接地址的数据源与页面解耦：以前只有仪表盘会把实例详情写进 store，
+  // 连接地址的数据源与页面解耦：以前只有仪表盘会把服务器详情写进 store，
   // 于是切到其它页面后顶栏的地址 chip 会消失（用户以为地址"时有时无"）。
-  // 这里让顶栏自己订阅当前实例详情，任意页面都能拿到 address。
+  // 这里让顶栏自己订阅当前服务器详情，任意页面都能拿到 address。
   const { data: instanceDetail } = useInstanceStatus(instanceId)
   /* 外壳只承载**全局事实**：顶栏这一格报的是面板与后端的连接档位（见下面 indicator）。
-     实例级事实（运行状态、TPS、刷新时机、待重启）一律落在实例卡片上——实例页卡片承担
-     在屏上常驻的那一份，侧栏展开态的实例迷你卡承担当前实例的简版。
+     服务器级事实（运行状态、TPS、刷新时机、待重启）一律落在服务器卡片上——服务器页卡片承担
+     在屏上常驻的那一份，侧栏展开态的服务器迷你卡承担当前服务器的简版。
      本格不按视口轮换刷新时机（md 以上挂不可见 title、md 以下换成一颗只读药丸），
      同一个位置在两个属性之间切换 ⇒ 用户无从从位置推断语义，读到的是串用的结论。 */
-  // 自订阅优先；实例详情尚未到达时回退到 store 里的值（保持既有行为，避免闪断）
+  // 自订阅优先；服务器详情尚未到达时回退到 store 里的值（保持既有行为，避免闪断）
   const serverAddress = instanceDetail?.address || status?.address || null
   // 地址可达范围同样来自服务端（契约里的 addressType），前端不自己按网段猜——
   // 双端各判一次必然在某个特征段上漂移（如 CGNAT 100.64/10）。与地址同源取值，
@@ -80,7 +79,15 @@ export function AppTopBar() {
   const addressType = instanceDetail?.addressType ?? status?.addressType ?? null
   const isPrivateAddress = addressType === 'private'
   const { switchInstance } = useInstanceSwitch()
-  const unreadCount = useNotificationStore((s) => s.unreadCount)
+  // 徽标只计未读提醒（服务端按 remind 全量计数，不受首页分页/筛选影响）
+  const summary = useNotificationSummary()
+  const unreadCount = summary.data?.unreadCount ?? 0
+  const bellLabel =
+    unreadCount === 0
+      ? '通知'
+      : unreadCount > 9
+        ? '通知，超过 9 条未读提醒'
+        : `通知，${unreadCount} 条未读提醒`
 
   // 安全主线：用户菜单（会话登录显示管理员身份；API Key 直连显示凭据徽章）
   // 会话只在签发它的面板上算数：换地址后按 API Key 直连呈现（见 lib/mc-connection）
@@ -116,7 +123,7 @@ export function AppTopBar() {
   // 状态点语义（三重编码；区分"初次连接"与"实时通道断开"）：这一格只报**面板与后端的连接**，
   // 故只有连接四档。降级档只表达"实时通道断了"这一已知事实——面板是否同样不可达在此无从判定，
   // 能否取到数据由页面错误态如实呈现（降级横幅另说定时轮询确实存在）。
-  // 实例健康（TPS 偏低）不在此处上色：那是实例事实，载体是实例卡片的 TPS 指标。
+  // 服务器健康（TPS 偏低）不在此处上色：那是服务器事实，载体是服务器卡片的 TPS 指标。
   let indicator: IndicatorStatus = 'disconnected'
   if (connectionStatus === 'unconfigured') {
     indicator = 'disconnected'
@@ -128,29 +135,29 @@ export function AppTopBar() {
     indicator = 'connected'
   }
 
-  // 无匹配实例时不得假造「默认实例」这类并不存在的名字；也不得把「列表还没到」
-  // （加载中/请求失败）谎报成「一个实例都没有」——三种缺位各有诚实占位
+  // 无匹配服务器时不得假造「默认服务器」这类并不存在的名字；也不得把「列表还没到」
+  // （加载中/请求失败）谎报成「一个服务器都没有」——三种缺位各有诚实占位
   const instanceList = instancesQuery.data ?? []
   const selectedInstance = instanceList.find((i) => i.id === instanceId)
-  // 展示名统一走 instanceLabel（空名/纯空白名回退 id，避免顶栏出现「未选择实例」式的空壳）
+  // 展示名统一走 instanceLabel（空名/纯空白名回退 id，避免顶栏出现「未选择服务器」式的空壳）
   const selectedInstanceName = selectedInstance ? instanceLabel(selectedInstance) : undefined
   const instanceNameFallback =
     instanceList.length > 0
-      ? '未选择实例'
+      ? '未选择服务器'
       : instancesQuery.isError
-        ? '实例列表加载失败'
+        ? '服务器列表加载失败'
         : instancesQuery.isPending
           ? '加载中…'
-          : '暂无实例'
+          : '暂无服务器'
   const currentInstanceName = selectedInstanceName ?? instanceNameFallback
   const noInstances = instancesQuery.isSuccess && instanceList.length === 0
 
-  /** 单实例且正是当前选中实例时才降级为纯展示：只有一个选项的下拉除了展开什么也做不了。
-      单实例但选中的是列表外的陈旧 id 时仍保留下拉——那时用户正需要靠它把那唯一实例选回来 */
+  /** 单服务器且正是当前选中服务器时才降级为纯展示：只有一个选项的下拉除了展开什么也做不了。
+      单服务器但选中的是列表外的陈旧 id 时仍保留下拉——那时用户正需要靠它把那唯一服务器选回来 */
   const singleSelectedInstance = instanceList.length === 1 && instanceList[0]?.id === instanceId
 
-  /** 实例固定色相标识（非语义 identity：只回答「是哪个实例」，不表达运行/告警状态；
-      未选中实例时不渲染，避免与「暂无实例」等占位文案一起假装有个实例） */
+  /** 服务器固定色相标识（非语义 identity：只回答「是哪个服务器」，不表达运行/告警状态；
+      未选中服务器时不渲染，避免与「暂无服务器」等占位文案一起假装有个服务器） */
   const instanceHueDot = instanceId ? (
     <span
       data-instance-hue
@@ -225,7 +232,7 @@ export function AppTopBar() {
         </span>
       )}
 
-      {/* 实例选择器：单实例降级为纯展示（见 singleSelectedInstance）；0 实例 / 加载中 / 失败
+      {/* 服务器选择器：单服务器降级为纯展示（见 singleSelectedInstance）；0 服务器 / 加载中 / 失败
           仍保留下拉：那里要承载「前往部署」与诚实的缺位说明 */}
       {singleSelectedInstance ? (
         <span className="flex max-w-32 items-center gap-1.5 px-1 text-mcs-sm font-medium text-mcs-text-default">
@@ -244,18 +251,18 @@ export function AppTopBar() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-56">
-            <DropdownMenuLabel>服务器实例</DropdownMenuLabel>
-            {/* 仅「确实一个实例都没有」才推去部署向导；列表未到/失败时不假装没有实例 */}
+            <DropdownMenuLabel>服务器</DropdownMenuLabel>
+            {/* 仅「确实一个服务器都没有」才推去部署向导；列表未到/失败时不假装没有服务器 */}
             {noInstances && (
               <DropdownMenuItem onClick={() => navigate('/instances?tab=deploy')}>
-                暂无实例，前往部署
+                暂无服务器，前往部署
               </DropdownMenuItem>
             )}
             {instancesQuery.isError && (
-              <DropdownMenuItem disabled>实例列表加载失败</DropdownMenuItem>
+              <DropdownMenuItem disabled>服务器列表加载失败</DropdownMenuItem>
             )}
             {instancesQuery.isPending && (
-              <DropdownMenuItem disabled>正在加载实例列表…</DropdownMenuItem>
+              <DropdownMenuItem disabled>正在加载服务器列表…</DropdownMenuItem>
             )}
             {instanceList.map((inst) => (
               <DropdownMenuItem
@@ -265,7 +272,7 @@ export function AppTopBar() {
               >
                 <span className="truncate">{instanceLabel(inst)}</span>
                 {inst.id === instanceId ? (
-                  <span className="size-1.5 rounded-full bg-mcs-accent" aria-label="当前实例" />
+                  <span className="size-1.5 rounded-full bg-mcs-accent" aria-label="当前服务器" />
                 ) : null}
               </DropdownMenuItem>
             ))}
@@ -294,7 +301,7 @@ export function AppTopBar() {
 
       {/* 服务器状态点（WS 实时）：只报面板与后端的连接档位，任何视口都在同一位置说话。
           这里曾有第二重身份——刷新时机（md 以上挂在 title/sr-only、md 以下换成一颗只读药丸），
-          同一格按视口切换属性；该事实已归位到实例卡片（见 instance-cards 的状态行）。 */}
+          同一格按视口切换属性；该事实已归位到服务器卡片（见 instance-cards 的状态行）。 */}
       <StatusIndicator status={indicator} />
 
       {/* 通知铃铛（未读徽章 + 抽屉） */}
@@ -302,8 +309,9 @@ export function AppTopBar() {
         tooltip="通知"
         tooltipSide="bottom"
         className="relative"
+        data-notification-bell
         onClick={() => setNotificationsOpen(true)}
-        aria-label={`通知${unreadCount > 0 ? `（${unreadCount} 条未读）` : ''}`}
+        aria-label={bellLabel}
       >
         <Bell aria-hidden />
         {unreadCount > 0 && (
@@ -312,7 +320,7 @@ export function AppTopBar() {
             className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-mcs-error-bg-subtle px-1 text-mcs-2xs font-medium text-mcs-error-fg"
             aria-hidden
           >
-            {unreadCount > 99 ? '99+' : unreadCount}
+            {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
       </IconButton>

@@ -1,5 +1,5 @@
 /**
- * LastOutputDialog —— 实例末尾日志弹窗（崩溃排障深入链接）
+ * LastOutputDialog —— 服务器末尾日志弹窗（崩溃排障深入链接）
  * - 入口：帮助中心排障、崩溃告警与启动失败提示（全局单例，ui store 控制）
  * - 打开时拉取 GET /instances/:id 消费 lastOutput（服务端进程末尾输出，崩溃时最接近现场）
  * - 手动刷新 + 空态诚实提示；等宽滚动区展示，不截断
@@ -61,7 +61,7 @@ export function LastOutputDialog() {
       open={open}
       onOpenChange={(o) => {
         if (!o) {
-          // 关闭即重置（下次打开重新拉取，避免残留旧实例输出）
+          // 关闭即重置（下次打开重新拉取，避免残留旧服务器输出）
           setInstanceId(null)
           setOutput(null)
           setError(null)
@@ -72,7 +72,7 @@ export function LastOutputDialog() {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ScrollText className="size-4 text-mcs-accent-fg" aria-hidden />
-            实例末尾日志
+            服务器末尾日志
           </DialogTitle>
           <DialogDescription>服务器进程最近输出（崩溃/异常退出时最接近现场）</DialogDescription>
         </DialogHeader>

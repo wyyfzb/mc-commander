@@ -7,11 +7,10 @@
  *
  * utils/http-client / url-guard / database / logger 全 mock：不触网，真实 better-sqlite3（:memory:）断言落库。
  *
- * 行为锚定说明（观察项，未改业务代码）：
+ * 行为锚定说明：
  * - dispatch 入口无集中事件白名单校验：事件过滤语义在订阅方 webhook.events 字段
- *   （WEBHOOK_EVENT_TYPES 为配置层白名单，service 层不校验 eventType 合法性）——
- *   非法事件名对 events=[]（订阅全部）的 webhook 仍会投递，用例按现行为锚定；
- *   若需集中校验属业务变更，建议另行立项。
+ *   （WEBHOOK_EVENT_TYPES 为配置层白名单，service 层不校验 eventType 合法性）。
+ * - events 为空表示未订阅任何事件，不再被解释成「全部」。
  * - 重试循环 attempt 上限 3，实际最多等待 2 次（1s→5s）；RETRY_DELAYS 第三档 25s
  *   仅为越界兜底（`RETRY_DELAYS[attempt-1] || 25000`），正常路径不可达，无法经公开行为触发。
  */
@@ -152,19 +151,18 @@ describe('WebhookService.dispatch 主流程', () => {
     expect(postImpl.current).not.toHaveBeenCalled();
   });
 
-  it('events 为空订阅全部事件：任意事件均投递', async () => {
+  it('events 为空表示未订阅：不投递任何事件', async () => {
     const hook = createHook({ events: [] });
     postImpl.current = vi.fn(async () => ({ statusCode: 200, body: 'ok' }));
 
-    await WebhookService.dispatch('ping', { instanceId: null });
-    await vi.waitFor(() => {
-      expect(deliveriesOf(hook.id)).toHaveLength(1);
-    });
-    expect(postImpl.current).toHaveBeenCalledTimes(1);
+    await WebhookService.dispatch('player.join', { instanceId: null });
+    await new Promise((r) => setImmediate(r));
+    expect(deliveriesOf(hook.id)).toHaveLength(0);
+    expect(postImpl.current).not.toHaveBeenCalled();
   });
 
   it('实例过滤：instanceId 不匹配跳过，匹配则投递', async () => {
-    const hook = createHook({ events: [], instanceId: 'inst-1' });
+    const hook = createHook({ events: ['player.join'], instanceId: 'inst-1' });
     postImpl.current = vi.fn(async () => ({ statusCode: 200, body: 'ok' }));
 
     await WebhookService.dispatch('player.join', { instanceId: 'inst-2' });
@@ -178,18 +176,23 @@ describe('WebhookService.dispatch 主流程', () => {
     });
   });
 
-  it('非法 eventType（行为锚定）：入口无集中白名单校验，按订阅方 events 过滤', async () => {
-    const strict = createHook({ url: 'https://hooks.example.com/strict', events: ['ping'] });
-    const all = createHook({ url: 'https://hooks.example.com/all', events: [] });
+  it('非法 eventType：service 层不校验，但只有显式订阅它的 webhook 会收到', async () => {
+    const strict = createHook({ url: 'https://hooks.example.com/strict', events: ['player.join'] });
+    const subscribed = createHook({
+      url: 'https://hooks.example.com/subscribed',
+      events: ['bogus.event'],
+    });
+    const none = createHook({ url: 'https://hooks.example.com/none', events: [] });
     postImpl.current = vi.fn(async () => ({ statusCode: 200, body: 'ok' }));
 
     await WebhookService.dispatch('bogus.event', { instanceId: null });
     await vi.waitFor(() => {
-      expect(deliveriesOf(all.id)).toHaveLength(1);
+      expect(deliveriesOf(subscribed.id)).toHaveLength(1);
     });
     expect(deliveriesOf(strict.id)).toHaveLength(0);
+    expect(deliveriesOf(none.id)).toHaveLength(0);
     const urls = postImpl.current.mock.calls.map((c) => c[0]);
-    expect(urls).toContain('https://hooks.example.com/all');
+    expect(urls).toContain('https://hooks.example.com/subscribed');
     expect(urls).not.toContain('https://hooks.example.com/strict');
   });
 

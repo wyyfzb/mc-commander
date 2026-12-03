@@ -69,7 +69,11 @@ describe('PageHeader', () => {
 
   it('inlineDescription：描述与标题同行（容器 ≥320px），标题与描述都不减少', () => {
     const { container } = render(
-      <PageHeader title="仪表盘" description="实例运行状态 · 终端 · 快捷操作" inlineDescription />,
+      <PageHeader
+        title="仪表盘"
+        description="服务器运行状态 · 终端 · 快捷操作"
+        inlineDescription
+      />,
     )
     const wrapper = container.querySelector('header > div')
     // 断点是容器档（@xs=320px）而非视口档：调用页根须声明 @container，
@@ -78,7 +82,7 @@ describe('PageHeader', () => {
     expect(wrapper?.className).toContain('@xs:items-baseline')
     // 信息不减少：两个节点都还在，且字号档未变（标题 xl / 描述 xs）
     expect(screen.getByRole('heading', { level: 2 }).className).toContain('text-mcs-xl')
-    expect(screen.getByText('实例运行状态 · 终端 · 快捷操作').className).toContain('text-mcs-xs')
+    expect(screen.getByText('服务器运行状态 · 终端 · 快捷操作').className).toContain('text-mcs-xs')
   })
 
   it('默认（无 inlineDescription）保持描述换行在标题下方', () => {

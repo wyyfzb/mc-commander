@@ -34,7 +34,7 @@ test.describe('审计页', () => {
     await setupConnection(page)
     await page.goto('/audit')
 
-    await expect(page.getByRole('heading', { name: '审计' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '操作记录' })).toBeVisible()
     await expect(page.getByRole('tab', { name: '审计日志' })).toBeVisible()
     await expect(page.getByRole('tab', { name: '命令历史' })).toBeVisible()
 
@@ -160,7 +160,7 @@ test.describe('审计页', () => {
 
     // 筛选器激活态（亮色为 accent 边框对比度最差场景）：操作类型下拉选中一项
     await page.getByRole('combobox', { name: '操作类型' }).click()
-    await page.getByRole('option', { name: '启动实例' }).click()
+    await page.getByRole('option', { name: '启动服务器' }).click()
     await page.waitForTimeout(300)
     await maybeShot(page, 'audit-filter-active-light.png')
 

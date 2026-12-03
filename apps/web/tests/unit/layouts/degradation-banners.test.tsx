@@ -4,7 +4,7 @@
  * - WS 断开且服务端有部署在途 → 补写「进度由服务端刷新、勿重新发起部署」（断线提示）
  * - 从未连上（冷启动即断线）且兜底轮询已接管 → 同一降级事实的据实提示；
  *   仅挂载探针时不得出现（正常握手期内不闪）
- * - RCON 未连接（运行中实例）→ warning 横幅 + 写明服务器侧动作；不得给界面做不到的出口
+ * - RCON 未连接（运行中服务器）→ warning 横幅 + 写明服务器侧动作；不得给界面做不到的出口
  *   （enable-rcon 属安全敏感项，properties-panel 恒渲染只读占位符）
  * - 正常状态 → 不渲染
  */
@@ -123,7 +123,7 @@ describe('DegradationBanners', () => {
 
     // 可兑现文案：说清进度的获取方式，并给出「不要重复发起」的明确动作
     expect(await screen.findByText(/服务端仍有部署在进行，进度经服务端刷新/)).toBeInTheDocument()
-    expect(screen.getByText(/请勿重新发起部署（会重复创建实例）/)).toBeInTheDocument()
+    expect(screen.getByText(/请勿重新发起部署（会重复创建服务器）/)).toBeInTheDocument()
   })
 
   it('从未连上且连接超宽限期：据实提示实时通道不可用（冷启动即断线）', async () => {
@@ -154,12 +154,12 @@ describe('DegradationBanners', () => {
     expect(screen.getByText(/RCON 未连接/)).toBeInTheDocument()
     // 可兑现的说明：改哪个键、在哪改、怎么生效
     expect(screen.getByText(/enable-rcon 设为 true/)).toBeInTheDocument()
-    expect(screen.getByText(/重启实例/)).toBeInTheDocument()
+    expect(screen.getByText(/重启服务器/)).toBeInTheDocument()
     // enable-rcon 在属性页是只读占位符（敏感键），故不得再挂「前往启用」类链接
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
-  it('部署在途：常驻进度条带实例名、阶段与百分比，并给回看入口', async () => {
+  it('部署在途：常驻进度条带服务器名、阶段与百分比，并给回看入口', async () => {
     // 兜底快照也须报在途：它会按服务端真值复位本地 store，否则注入的进度被覆盖
     deployStatusImpl = () => Promise.resolve(IN_FLIGHT)
     useDeployStore.setState({

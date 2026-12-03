@@ -1,10 +1,10 @@
 /**
  * InstanceCards 测试：
  * 卡片渲染（名称/状态文本/版本 mono 徽章）/ 状态点 token / 当前徽章 + 无切换按钮 /
- * 操作行收敛（主操作两个 + 操作菜单）/ 切换·实例设置·升级·卸载回调 /
+ * 操作行收敛（主操作两个 + 操作菜单）/ 切换·服务器设置·升级·卸载回调 /
  * 卸载中禁用（他卡不受影响）/ 详情加载骨架 / 空态 + 部署入口 /
- * 反复退出时可重试启动并跳转到对应实例排障。
- * mock 数据为结构占位虚构（虚构实例名/版本），严禁真实服务器信息
+ * 反复退出时可重试启动并跳转到对应服务器排障。
+ * mock 数据为结构占位虚构（虚构服务器名/版本），严禁真实服务器信息
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
@@ -25,7 +25,7 @@ import { useServerStore } from '@/stores/server'
 import type { InstanceStatus, InstanceSummary } from '@/api/types'
 import type { ReachabilityState } from '@/lib/mc-reachability'
 
-// ── 虚构占位数据（虚构实例名，非真实服务器）──────────────────
+// ── 虚构占位数据（虚构服务器名，非真实服务器）──────────────────
 
 const alpha = {
   id: 'alpha',
@@ -110,7 +110,7 @@ describe('InstanceCards', () => {
     useUpgradeStore.setState({ progress: {} })
   })
 
-  it('渲染实例卡：名称 + 状态文本（已就绪 · N 人在线 / 已停止）', () => {
+  it('渲染服务器卡：名称 + 状态文本（已就绪 · N 人在线 / 已停止）', () => {
     renderCards(<InstanceCards {...baseProps()} />)
 
     expect(screen.getByText('虚构甲服')).toBeInTheDocument()
@@ -217,7 +217,7 @@ describe('InstanceCards', () => {
             instanceId: 'alpha',
             stage: 'cancelled',
             percent: 0,
-            detail: '已取消，实例保持 1.21.1',
+            detail: '已取消，服务器保持 1.21.1',
             timestamp: 1,
           },
         },
@@ -249,7 +249,7 @@ describe('InstanceCards', () => {
     expect(stoppedDot.classList.contains('bg-mcs-text-muted')).toBe(true)
   })
 
-  it('卡片外沿：当前实例 accent 边，非当前实例沿用容器边', () => {
+  it('卡片外沿：当前服务器 accent 边，非当前服务器沿用容器边', () => {
     const { container } = renderCards(<InstanceCards {...baseProps({ currentId: 'alpha' })} />)
     const alphaCard = container.querySelector('[data-instance-id="alpha"]') as HTMLElement
     const betaCard = container.querySelector('[data-instance-id="beta"]') as HTMLElement
@@ -259,11 +259,11 @@ describe('InstanceCards', () => {
     expect(betaCard.classList.contains('border-mcs-border-muted')).toBe(false)
   })
 
-  it('实例固定色相标识：左缘色条逐卡按 id 取槽（类名钉死，映射漂移即红）', () => {
+  it('服务器固定色相标识：左缘色条逐卡按 id 取槽（类名钉死，映射漂移即红）', () => {
     const { container } = renderCards(<InstanceCards {...baseProps()} />)
     const alphaCard = container.querySelector('[data-instance-id="alpha"]') as HTMLElement
     const betaCard = container.querySelector('[data-instance-id="beta"]') as HTMLElement
-    // 色条与状态点是两个不同来源：色条只回答「哪个实例」，状态点回答「运行/停止」
+    // 色条与状态点是两个不同来源：色条只回答「哪个服务器」，状态点回答「运行/停止」
     const alphaBar = alphaCard.querySelector('[data-instance-hue]')
     const betaBar = betaCard.querySelector('[data-instance-hue]')
     // 字面量断言（不调 instanceHueFillClass 自证）：alpha → slot 4、beta → slot 6
@@ -286,7 +286,7 @@ describe('InstanceCards', () => {
     expect(betaCard?.querySelector('[data-slot="skeleton"]')).toBeNull()
   })
 
-  it('当前实例：accent 徽章显示「当前」，且无切换按钮；其他实例有切换按钮', () => {
+  it('当前服务器：accent 徽章显示「当前」，且无切换按钮；其他服务器有切换按钮', () => {
     renderCards(<InstanceCards {...baseProps({ currentId: 'alpha' })} />)
 
     expect(screen.getByText('当前')).toBeInTheDocument()
@@ -297,7 +297,7 @@ describe('InstanceCards', () => {
     expect(screen.getByRole('button', { name: '切换到 虚构乙服' })).toBeInTheDocument()
   })
 
-  it('点击「切换」回调 onSwitch 并携带该实例', () => {
+  it('点击「切换」回调 onSwitch 并携带该服务器', () => {
     const onSwitch = vi.fn()
     renderCards(<InstanceCards {...baseProps({ onSwitch })} />)
 
@@ -332,7 +332,7 @@ describe('InstanceCards', () => {
     expect(labels('beta')).toEqual(['启动 虚构乙服', '切换到 虚构乙服', '虚构乙服 操作菜单'])
   })
 
-  it('当前实例只剩启停 + 操作菜单（无切换主操作）', () => {
+  it('当前服务器只剩启停 + 操作菜单（无切换主操作）', () => {
     const { container } = renderCards(<InstanceCards {...baseProps({ currentId: 'alpha' })} />)
     const card = container.querySelector('[data-instance-id="alpha"]') as HTMLElement
 
@@ -349,7 +349,7 @@ describe('InstanceCards', () => {
     ])
   })
 
-  /* 横幅说「重启实例后生效」，出口必须在这张卡上——只说「重启」而不给入口，
+  /* 横幅说「重启服务器后生效」，出口必须在这张卡上——只说「重启」而不给入口，
      用户得自己想明白「停止 + 启动」与重启等价，而那件事带停机窗口 */
   it('有待重启时仍保留「停止」，重启与停止各自触发对应的回调', async () => {
     const user = userEvent.setup()
@@ -380,14 +380,14 @@ describe('InstanceCards', () => {
     expect(onStop).toHaveBeenCalledWith(expect.objectContaining({ id: 'alpha' }))
   })
 
-  it('操作菜单：实例设置 / 升级版本 / 卸载实例三项，卸载为破坏性样式且与安全项分隔', async () => {
+  it('操作菜单：服务器设置 / 升级版本 / 卸载服务器三项，卸载为破坏性样式且与安全项分隔', async () => {
     const user = userEvent.setup()
     renderCards(<InstanceCards {...baseProps()} />)
     await openMenu(user, '虚构乙服')
 
-    expect(await screen.findByRole('menuitem', { name: '实例设置' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '服务器设置' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '升级版本' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: '卸载实例' })).toHaveAttribute(
+    expect(screen.getByRole('menuitem', { name: '卸载服务器' })).toHaveAttribute(
       'data-variant',
       'destructive',
     )
@@ -395,27 +395,27 @@ describe('InstanceCards', () => {
     expect(document.querySelectorAll('[data-slot="dropdown-menu-separator"]')).toHaveLength(1)
   })
 
-  it('运行中实例的菜单不含「升级版本」（升级要求先停止）', async () => {
+  it('运行中服务器的菜单不含「升级版本」（升级要求先停止）', async () => {
     const user = userEvent.setup()
     renderCards(<InstanceCards {...baseProps()} />)
     await openMenu(user, '虚构甲服')
 
-    expect(await screen.findByRole('menuitem', { name: '实例设置' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '服务器设置' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '升级版本' })).not.toBeInTheDocument()
   })
 
-  it('菜单「实例设置」回调 onOpenSettings 并携带该实例', async () => {
+  it('菜单「服务器设置」回调 onOpenSettings 并携带该服务器', async () => {
     const user = userEvent.setup()
     const onOpenSettings = vi.fn()
     renderCards(<InstanceCards {...baseProps({ onOpenSettings })} />)
 
     await openMenu(user, '虚构甲服')
-    await user.click(await screen.findByRole('menuitem', { name: '实例设置' }))
+    await user.click(await screen.findByRole('menuitem', { name: '服务器设置' }))
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
     expect(onOpenSettings).toHaveBeenCalledWith(alpha)
   })
 
-  it('菜单「升级版本」回调 onUpgrade 并携带该实例', async () => {
+  it('菜单「升级版本」回调 onUpgrade 并携带该服务器', async () => {
     const user = userEvent.setup()
     const onUpgrade = vi.fn()
     renderCards(<InstanceCards {...baseProps({ onUpgrade })} />)
@@ -426,13 +426,13 @@ describe('InstanceCards', () => {
     expect(onUpgrade).toHaveBeenCalledWith(beta)
   })
 
-  it('菜单「卸载实例」回调 onUninstall 并携带该实例', async () => {
+  it('菜单「卸载服务器」回调 onUninstall 并携带该服务器', async () => {
     const user = userEvent.setup()
     const onUninstall = vi.fn()
     renderCards(<InstanceCards {...baseProps({ onUninstall })} />)
 
     await openMenu(user, '虚构甲服')
-    await user.click(await screen.findByRole('menuitem', { name: '卸载实例' }))
+    await user.click(await screen.findByRole('menuitem', { name: '卸载服务器' }))
     expect(onUninstall).toHaveBeenCalledTimes(1)
     expect(onUninstall).toHaveBeenCalledWith(alpha)
   })
@@ -463,25 +463,25 @@ describe('InstanceCards', () => {
 
     // beta 菜单项仍可用
     await openMenu(user, '虚构乙服')
-    const uninstallBeta = await screen.findByRole('menuitem', { name: '卸载实例' })
+    const uninstallBeta = await screen.findByRole('menuitem', { name: '卸载服务器' })
     expect(uninstallBeta).not.toHaveAttribute('aria-disabled', 'true')
-    expect(uninstallBeta).toHaveTextContent('卸载实例')
+    expect(uninstallBeta).toHaveTextContent('卸载服务器')
     await user.click(uninstallBeta)
     expect(onUninstall).toHaveBeenCalledTimes(1)
     expect(onUninstall).toHaveBeenCalledWith(beta)
   })
 
-  it('空态：提示文案 + 「部署新实例」按钮触发 onDeploy', () => {
+  it('空态：提示文案 + 「部署新服务器」按钮触发 onDeploy', () => {
     const onDeploy = vi.fn()
     renderCards(<InstanceCards {...baseProps({ instances: [], onDeploy })} />)
 
-    expect(screen.getByText('暂无已安装的实例')).toBeInTheDocument()
-    expect(screen.getByText('使用部署向导创建第一个实例')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '部署新实例' }))
+    expect(screen.getByText('暂无已安装的服务器')).toBeInTheDocument()
+    expect(screen.getByText('使用部署向导创建第一个服务器')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '部署新服务器' }))
     expect(onDeploy).toHaveBeenCalledTimes(1)
   })
 
-  it('「当前」徽章只出现在当前实例卡内', () => {
+  it('「当前」徽章只出现在当前服务器卡内', () => {
     const { container } = renderCards(<InstanceCards {...baseProps({ currentId: 'beta' })} />)
 
     const alphaCard = container.querySelector('[data-instance-id="alpha"]') as HTMLElement
@@ -511,7 +511,7 @@ describe('InstanceCards 详情失败', () => {
 
     const betaCard = container.querySelector('[data-instance-id="beta"]') as HTMLElement
     expect(within(betaCard).getByText('运行详情获取失败，上方指标不可用')).toBeInTheDocument()
-    // 静默消失会让用户以为实例没问题；「版本未知」把「取不到」与「没有」分开
+    // 静默消失会让用户以为服务器没问题；「版本未知」把「取不到」与「没有」分开
     expect(within(betaCard).getByText('版本未知')).toBeInTheDocument()
 
     fireEvent.click(within(betaCard).getByRole('button', { name: '重试' }))
@@ -572,11 +572,11 @@ describe('InstanceCards 详情失败', () => {
 })
 
 /**
- * 实例级事实在屏上的常驻落点：数据刷新时机、实例健康（低 TPS）、待重启。
- * 这三条不得落在顶栏状态点/窄屏药丸与实例页页头横幅上——否则外壳槽位会按视口切换属性，
- * 低 TPS 还会把「面板连接状态点」染成「异常」。本组锁住：事实一律落在实例卡片上。
+ * 服务器级事实在屏上的常驻落点：数据刷新时机、服务器健康（低 TPS）、待重启。
+ * 这三条不得落在顶栏状态点/窄屏药丸与服务器页页头横幅上——否则外壳槽位会按视口切换属性，
+ * 低 TPS 还会把「面板连接状态点」染成「异常」。本组锁住：事实一律落在服务器卡片上。
  */
-describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启）', () => {
+describe('InstanceCards 服务器事实载体（刷新时机 / 低 TPS / 待重启）', () => {
   beforeEach(() => {
     useRestartPendingStore.setState({ pending: {} })
     useServerStore.setState({ socketConnected: true })
@@ -650,11 +650,11 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
     const alphaCard = container.querySelector('[data-instance-id="alpha"]') as HTMLElement
     const betaCard = container.querySelector('[data-instance-id="beta"]') as HTMLElement
     expect(within(alphaCard).getByText('待重启')).toBeInTheDocument()
-    expect(within(alphaCard).getByTitle('面板已改，重启实例后生效')).toBeInTheDocument()
+    expect(within(alphaCard).getByTitle('面板已改，重启服务器后生效')).toBeInTheDocument()
     expect(within(betaCard).queryByText('待重启')).toBeNull()
   })
 
-  it('重启后消费（事件那一路）：清除该实例的待重启状态后徽章消失', () => {
+  it('重启后消费（事件那一路）：清除该服务器的待重启状态后徽章消失', () => {
     useRestartPendingStore.setState({ pending: { alpha: Date.now() } })
     renderOne()
     expect(screen.getByText('待重启')).toBeInTheDocument()
@@ -665,8 +665,8 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
   })
 
   it('重启后消费（详情那一路）：进程启动即按运行起点判「已生效」', () => {
-    /* 2 分钟前置位；详情显示该实例运行了 10 秒 ⇒ 运行起点晚于置位 ⇒ 那次改动已被重启消费。
-       这条不依赖 WS：前端只订阅当前实例，非当前实例的 started 根本不会到本端 */
+    /* 2 分钟前置位；详情显示该服务器运行了 10 秒 ⇒ 运行起点晚于置位 ⇒ 那次改动已被重启消费。
+       这条不依赖 WS：前端只订阅当前服务器，非当前服务器的 started 根本不会到本端 */
     useRestartPendingStore.setState({ pending: { alpha: Date.now() - 120_000 } })
     renderOne(
       { isRunning: true, startupState: 'starting', uptime: 10 },
@@ -677,8 +677,8 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
     expect(useRestartPendingStore.getState().pending['alpha']).toBeUndefined()
   })
 
-  it('运行起点早于置位 ⇒ 徽章保留：该实例还没来得及重启，改动确实还没生效', () => {
-    // 置位在 10 秒前，而实例已运行 3600 秒（先起后改）⇒ 不能消费
+  it('运行起点早于置位 ⇒ 徽章保留：该服务器还没来得及重启，改动确实还没生效', () => {
+    // 置位在 10 秒前，而服务器已运行 3600 秒（先起后改）⇒ 不能消费
     useRestartPendingStore.setState({ pending: { alpha: Date.now() - 10_000 } })
     renderOne({ isRunning: true, uptime: 3600 })
 
@@ -686,7 +686,7 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
     expect(useRestartPendingStore.getState().pending['alpha']).toBeTypeOf('number')
   })
 
-  it('实例已停止 ⇒ 不消费：停着说明改动还没被应用', () => {
+  it('服务器已停止 ⇒ 不消费：停着说明改动还没被应用', () => {
     useRestartPendingStore.setState({ pending: { alpha: Date.now() - 120_000 } })
     renderOne({ isRunning: false, startupState: 'stopped', uptime: 0 })
 
@@ -729,13 +729,13 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
     expect(value).not.toHaveClass('text-mcs-error-fg')
     expect(value).toHaveAttribute('title', '20.0')
   })
-  /* 玩家连接地址的正确归宿：顶栏那份只在 lg 以上可见，且随选中实例变化，
-     多实例时用户无法从顶栏看出「这个服」的地址——必须落到卡片上 */
+  /* 玩家连接地址的正确归宿：顶栏那份只在 lg 以上可见，且随选中服务器变化，
+     多服务器时用户无法从顶栏看出「这个服」的地址——必须落到卡片上 */
   describe('玩家连接地址与可达性', () => {
     const card = (c: HTMLElement, id = 'alpha') =>
       c.querySelector(`[data-instance-id="${id}"]`) as HTMLElement
 
-    it('卡片显示该实例自己的连接地址', () => {
+    it('卡片显示该服务器自己的连接地址', () => {
       const { container } = renderCards(<InstanceCards {...baseProps()} />)
       expect(within(card(container)).getByText('1.2.3.4:25565')).toBeInTheDocument()
     })
@@ -792,7 +792,7 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
       expect(within(card(container)).queryByText(/安全组/)).not.toBeInTheDocument()
     })
 
-    it('运行中的实例才有检测按钮，已停止不给（端口未监听，测了只会误报）', () => {
+    it('运行中的服务器才有检测按钮，已停止不给（端口未监听，测了只会误报）', () => {
       const { container } = renderCards(<InstanceCards {...baseProps()} />)
       expect(
         within(card(container)).getByRole('button', { name: '检测玩家能否连进来' }),
@@ -803,7 +803,7 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
       ).toBeNull()
     })
 
-    it('点检测触发回调并携带实例 id', async () => {
+    it('点检测触发回调并携带服务器 id', async () => {
       const user = userEvent.setup()
       const onCheckReachability = vi.fn()
       const { container } = renderCards(<InstanceCards {...baseProps({ onCheckReachability })} />)
@@ -822,7 +822,7 @@ describe('InstanceCards 实例事实载体（刷新时机 / 低 TPS / 待重启�
 })
 
 describe('InstanceCards 反复退出', () => {
-  it('暂停态只提供一个排障入口，重试复用启动回调', async () => {
+  it('暂停态提供排障与存档回退两个入口，重试复用启动回调', async () => {
     const user = userEvent.setup()
     const stopped = {
       ...alpha,
@@ -839,10 +839,15 @@ describe('InstanceCards 反复退出', () => {
     renderCards(<InstanceCards {...props} />)
     const card = within(screen.getByRole('group', { name: stopped.name }))
     expect(card.getByText('服务器反复退出，已暂停自动启动。')).toBeVisible()
-    expect(card.getAllByRole('link')).toHaveLength(1)
+    expect(card.getAllByRole('link')).toHaveLength(2)
     expect(card.getByRole('link', { name: '查看原因' })).toHaveAttribute(
       'href',
       '/help?instance=alpha%3Atest',
+    )
+    // 崩溃多半与存档写坏有关：回退入口必须出现在这个异常现场，而不只在备份页
+    expect(card.getByRole('link', { name: '回退上一代存档' })).toHaveAttribute(
+      'href',
+      '/backups?rollback=1&instance=alpha%3Atest',
     )
     expect(card.queryByRole('button', { name: /^启动 / })).not.toBeInTheDocument()
     await user.click(card.getByRole('button', { name: '再试一次 虚构甲服' }))

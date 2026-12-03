@@ -1,11 +1,11 @@
 /**
- * CommandPalette 实例操作分组测试：
- * - 分组渲染（带实例名）+ 三条目（重启/备份/停止）
+ * CommandPalette 服务器操作分组测试：
+ * - 分组渲染（带服务器名）+ 三条目（重启/备份/停止）
  * - 停止/重启：关面板 → ConfirmDialog 二次确认 → 确认后发令
  * - 备份：非破坏性直接执行
- * - 实例未运行：重启/停止 disabled，备份仍可用
- * - 无实例名（status 未就绪）：分组不渲染
- * mock 数据为结构占位（演示实例），严禁真实服务器信息
+ * - 服务器未运行：重启/停止 disabled，备份仍可用
+ * - 无服务器名（status 未就绪）：分组不渲染
+ * mock 数据为结构占位（演示服务器），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, beforeAll } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
@@ -45,13 +45,16 @@ function renderPalette() {
           </QueryClientProvider>
         ),
       },
+      { path: '/settings', element: <div>设置页</div> },
+      { path: '/settings/notifications', element: <div>通知设置页</div> },
     ],
     { initialEntries: ['/'] },
   )
   render(<RouterProvider router={router} />)
+  return router
 }
 
-/** 打开面板（Cmd+K）并展开实例操作分组 */
+/** 打开面板（Cmd+K）并展开服务器操作分组 */
 async function openPaletteAndFindGroup() {
   const user = userEvent.setup()
   renderPalette()
@@ -61,7 +64,7 @@ async function openPaletteAndFindGroup() {
   return user
 }
 
-describe('CommandPalette 实例操作分组', () => {
+describe('CommandPalette 服务器操作分组', () => {
   beforeEach(() => {
     localStorage.clear()
     useUiStore.setState({ commandPaletteOpen: false, lastOutputInstanceId: null })
@@ -79,12 +82,12 @@ describe('CommandPalette 实例操作分组', () => {
     })
   })
 
-  it('渲染「实例操作 · 演示实例」分组：重启/备份/停止三条目带实例名', async () => {
+  it('渲染「服务器操作 · 演示服务器」分组：重启/备份/停止三条目带服务器名', async () => {
     await openPaletteAndFindGroup()
-    expect(screen.getByText('实例操作 · 演示实例')).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /重启实例 · 演示实例/ })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /备份实例 · 演示实例/ })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /停止实例 · 演示实例/ })).toBeInTheDocument()
+    expect(screen.getByText('服务器操作 · 演示服务器')).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /重启服务器 · 演示服务器/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /备份服务器 · 演示服务器/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /停止服务器 · 演示服务器/ })).toBeInTheDocument()
   })
 
   it('停止：先关面板弹二次确认，确认后发 POST stop', async () => {
@@ -102,7 +105,7 @@ describe('CommandPalette 实例操作分组', () => {
       }),
     )
     const user = await openPaletteAndFindGroup()
-    await user.click(screen.getByRole('option', { name: /停止实例/ }))
+    await user.click(screen.getByRole('option', { name: /停止服务器/ }))
 
     // 面板已关，确认弹窗独立弹出
     expect(await screen.findByText('停止服务器')).toBeInTheDocument()
@@ -128,7 +131,7 @@ describe('CommandPalette 实例操作分组', () => {
       }),
     )
     const user = await openPaletteAndFindGroup()
-    await user.click(screen.getByRole('option', { name: /重启实例/ }))
+    await user.click(screen.getByRole('option', { name: /重启服务器/ }))
     expect(await screen.findByText('重启服务器')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '重启' }))
     await waitFor(() => expect(restartCalled).toBe(true))
@@ -152,35 +155,35 @@ describe('CommandPalette 实例操作分组', () => {
       }),
     )
     const user = await openPaletteAndFindGroup()
-    await user.click(screen.getByRole('option', { name: /备份实例/ }))
+    await user.click(screen.getByRole('option', { name: /备份服务器/ }))
     await waitFor(() => expect(backupCalled).toBe(true))
     await waitFor(() => expect(screen.getByText('备份任务已启动')).toBeInTheDocument())
   })
 
-  it('实例未运行：重启/停止 disabled，备份可用', async () => {
+  it('服务器未运行：重启/停止 disabled，备份可用', async () => {
     useServerStore.setState({
       status: { ...mockInstanceStatus, isRunning: false },
     })
     await openPaletteAndFindGroup()
     // radix CommandItem：data-disabled 恒存在，值 true/false
-    expect(screen.getByRole('option', { name: /重启实例/ })).toHaveAttribute(
+    expect(screen.getByRole('option', { name: /重启服务器/ })).toHaveAttribute(
       'data-disabled',
       'true',
     )
-    expect(screen.getByRole('option', { name: /停止实例/ })).toHaveAttribute(
+    expect(screen.getByRole('option', { name: /停止服务器/ })).toHaveAttribute(
       'data-disabled',
       'true',
     )
-    expect(screen.getByRole('option', { name: /备份实例/ })).toHaveAttribute(
+    expect(screen.getByRole('option', { name: /备份服务器/ })).toHaveAttribute(
       'data-disabled',
       'false',
     )
   })
 
-  it('无实例名（status 未就绪）时分组不渲染', async () => {
+  it('无服务器名（status 未就绪）时分组不渲染', async () => {
     useServerStore.setState({ status: null })
     await openPaletteAndFindGroup()
-    expect(screen.queryByText(/实例操作 ·/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/服务器操作 ·/)).not.toBeInTheDocument()
   })
 })
 
@@ -216,15 +219,29 @@ describe('CommandPalette 操作辅助', () => {
     await openPaletteAndFindGroup()
     // 可访问名随路径提示扩展（icon aria-hidden，仅文本参与命名；JSX 相邻表达式无空白分隔）
     expect(screen.getByRole('option', { name: /仪表盘\s*\/dashboard/ })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /设置\s*\/settings/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /^设置\s*\/settings$/ })).toBeInTheDocument()
+  })
+
+  /* 「通知设置」与「设置」是两条独立落点：只断言存在时，落点写错也不会红 */
+  it('通知设置独立成项，落点是 /settings/notifications', async () => {
+    const router = renderPalette()
+    const user = userEvent.setup()
+    useUiStore.getState().setCommandPaletteOpen(true)
+
+    const option = await screen.findByRole('option', {
+      name: /^通知设置\s*\/settings\/notifications$/,
+    })
+    await user.click(option)
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/settings/notifications'))
   })
 
   /* 侧栏里有的页面，命令面板必须也搜得到：只断言两项旧条目时，
      新增的 /backups、/fleet 删掉了照样绿，而用户按名字搜不到就会以为它没有 */
-  it('侧栏的备份页与全局总览在面板里可达', async () => {
+  it('侧栏的备份页与服务器总览在面板里可达', async () => {
     await openPaletteAndFindGroup()
     expect(screen.getByRole('option', { name: /备份\s*\/backups/ })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /全局总览\s*\/fleet/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /服务器总览\s*\/fleet/ })).toBeInTheDocument()
   })
 
   /* 「备份」这个词只归备份页：任务页若也带它，用户搜「备份」会落到 cron 列表，
@@ -234,6 +251,6 @@ describe('CommandPalette 操作辅助', () => {
     await user.type(screen.getByPlaceholderText('输入页面名称或命令…'), '备份')
 
     expect(await screen.findByRole('option', { name: /备份\s*\/backups/ })).toBeInTheDocument()
-    expect(screen.queryByRole('option', { name: /任务\s*\/tasks/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /定时任务\s*\/tasks/ })).not.toBeInTheDocument()
   })
 })

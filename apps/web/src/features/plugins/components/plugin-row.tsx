@@ -145,7 +145,7 @@ export function PluginRow({
               disabled={toggling}
               onClick={() => void onToggle(plugin, false)}
               aria-label={`禁用 ${displayName}`}
-              title="禁用（重启实例后生效）"
+              title="禁用（重启服务器后生效）"
             >
               <PowerOff className="size-3.5" aria-hidden />
               禁用
@@ -157,7 +157,7 @@ export function PluginRow({
               disabled={toggling}
               onClick={() => void onToggle(plugin, true)}
               aria-label={`启用 ${displayName}`}
-              title="启用（重启实例后生效）"
+              title="启用（重启服务器后生效）"
             >
               <Power className="size-3.5" aria-hidden />
               启用

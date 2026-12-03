@@ -190,10 +190,10 @@ function EnchantBody({
                   value={String(entry.enchants[ench.id] ?? 1)}
                   onValueChange={(v) => onSetLevel(ench.id, Number(v))}
                 >
-                  <SelectTrigger size="sm" aria-label={`${ench.name} 等级`} className="h-5 w-12">
+                  <SelectTrigger size="xs" aria-label={`${ench.name} 等级`} className="w-14">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="min-w-14">
                     {Array.from({ length: ench.maxLevel }, (_, i) => i + 1).map((lvl) => (
                       <SelectItem key={lvl} value={String(lvl)}>
                         {lvl}
@@ -645,7 +645,7 @@ export function GiveTicket({
             )}
             {rconBlocked && (
               <NoticeBanner variant="warning" icon={AlertTriangle}>
-                附魔与药水命令需要 RCON。请到实例设置 → RCON 开启后重试。
+                附魔与药水命令需要 RCON。请到服务器设置 → RCON 开启后重试。
                 <strong className="font-semibold">（当前已断开）</strong>
               </NoticeBanner>
             )}

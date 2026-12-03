@@ -12,7 +12,7 @@ import { useServerStore } from '@/stores/server'
 import { PlayersPage } from '@/features/players/players-page'
 
 /**
- * AppShell 组件测试：布局渲染 / 导航跳转 / 主题切换 / Cmd+K 面板 / 实例自动选择
+ * AppShell 组件测试：布局渲染 / 导航跳转 / 主题切换 / Cmd+K 面板 / 服务器自动选择
  */
 
 const server = setupServer()
@@ -42,7 +42,7 @@ function renderShell(initialPath = '/dashboard') {
           { path: 'world', element: <div>世界占位</div> },
           { path: 'files', element: <div>文件占位</div> },
           { path: 'tasks', element: <div>任务占位</div> },
-          { path: 'instances', element: <div>实例占位</div> },
+          { path: 'instances', element: <div>服务器占位</div> },
           { path: 'settings', element: <div>设置占位</div> },
         ],
       },
@@ -84,24 +84,33 @@ describe('AppShell', () => {
     renderShell()
     // 桌面侧栏 + 移动抽屉各渲染一份品牌（jsdom 无 md: 断点样式，两者都在 DOM）
     expect(screen.getAllByText('MC Commander').length).toBeGreaterThan(0)
-    // 侧栏导航项
-    for (const label of ['仪表盘', '玩家', '世界', '文件', '任务', '实例', '设置']) {
-      expect(screen.getByRole('link', { name: new RegExp(label) })).toBeInTheDocument()
+    // 侧栏导航项（testing-library 的名称按整串匹配，「服务器」与「服务器总览」互不干扰）
+    for (const label of [
+      '仪表盘',
+      '玩家',
+      '世界',
+      '文件',
+      '定时任务',
+      '服务器',
+      '服务器总览',
+      '设置',
+    ]) {
+      expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
     }
     // 顶栏：搜索按钮 + 未连接状态
     expect(screen.getByRole('button', { name: /搜索或执行命令/ })).toBeInTheDocument()
     expect(screen.getByText('未连接')).toBeInTheDocument()
   })
 
-  it('实例列表未就绪时顶栏不假造实例名（空/失败/加载三态断言见 app-topbar.test.tsx）', () => {
+  it('服务器列表未就绪时顶栏不假造服务器名（空/失败/加载三态断言见 app-topbar.test.tsx）', () => {
     renderShell()
-    // 本文件未挂 MSW 且连接未配置 → 列表永不就绪，名字位应是中性占位而非编造的实例名
+    // 本文件未挂 MSW 且连接未配置 → 列表永不就绪，名字位应是中性占位而非编造的服务器名
     expect(screen.getByText('加载中…')).toBeInTheDocument()
-    expect(screen.queryByText('默认实例')).not.toBeInTheDocument()
+    expect(screen.queryByText('默认服务器')).not.toBeInTheDocument()
   })
 
   it('点击侧栏导航跳转对应页面（玩家页：搜索框/筛选/表格）', async () => {
-    // 玩家页本体要求已选中实例（无实例时展示实例门，见 InstanceRequiredState）
+    // 玩家页本体要求已选中服务器（无服务器时展示服务器门，见 InstanceRequiredState）
     useConnectionStore.setState({ apiKey: 'test-key', status: 'ready' })
     useServerStore.setState({ instanceId: 'demo' })
     renderShell()
@@ -127,10 +136,11 @@ describe('AppShell', () => {
     fireEvent.click(await screen.findByRole('option', { name: /世界/ }))
     expect(await screen.findByText('世界占位')).toBeInTheDocument()
 
-    // 回归：命令面板页面组必须包含「插件」「Webhook」（漏配会让 Ctrl+K 无法跳转）
+    // 回归：命令面板页面组必须包含「插件」「通知设置」；外部推送只从设置进入
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     expect(await screen.findByRole('option', { name: /插件/ })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /Webhook/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /通知设置/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /^外部推送/ })).not.toBeInTheDocument()
   })
 
   it('侧栏 Logo 开合按钮切换宽度状态（开合交互归属侧栏本体）', () => {
@@ -165,18 +175,18 @@ describe('AppShell', () => {
     expect(within(drawer).queryByRole('button', { name: /侧栏/ })).toBeNull()
   })
 
-  // 实例自动选择的两个方向：已选项有效时必须**保留**（以前刷新后一律跳回
+  // 服务器自动选择的两个方向：已选项有效时必须**保留**（以前刷新后一律跳回
   // 列表第一个，用户会对着错误的服务器操作），失效时才回落到第一个。
-  describe('实例自动选择', () => {
+  describe('服务器自动选择', () => {
     function readyWith(instances: Array<{ id: string; name: string }>) {
       useConnectionStore.setState({ baseUrl: '', apiKey: 'test-key', status: 'ready' })
       server.use(http.get('*/api/v1/instances', () => instancesOk(instances)))
     }
 
-    it('已选实例仍在列表里：保留该选择，不跳回第一个', async () => {
+    it('已选服务器仍在列表里：保留该选择，不跳回第一个', async () => {
       // 列表顺序 = 创建时间倒序 ⇒ [0] 是「最新创建」的那个，正是以前会跳过去的位置
       readyWith([
-        { id: 'newest', name: '最新实例' },
+        { id: 'newest', name: '最新服务器' },
         { id: 'chosen', name: '我选的那个' },
       ])
       useServerStore.setState({ instanceId: 'chosen' })
@@ -187,12 +197,12 @@ describe('AppShell', () => {
       await waitFor(() => {
         expect(screen.getAllByText('我选的那个').length).toBeGreaterThan(0)
       })
-      expect(screen.queryByText('最新实例')).not.toBeInTheDocument()
+      expect(screen.queryByText('最新服务器')).not.toBeInTheDocument()
       expect(useServerStore.getState().instanceId).toBe('chosen')
     })
 
-    it('已选实例不在列表里（被删/换了面板）：回落到第一个，不留陈旧 id', async () => {
-      readyWith([{ id: 'newest', name: '最新实例' }])
+    it('已选服务器不在列表里（被删/换了面板）：回落到第一个，不留陈旧 id', async () => {
+      readyWith([{ id: 'newest', name: '最新服务器' }])
       useServerStore.setState({ instanceId: 'ghost' })
       renderShell()
       // 陈旧 id 保留会让所有 per-instance 查询 404，界面停在加载失败
@@ -203,8 +213,8 @@ describe('AppShell', () => {
 
     it('未选择过：取第一个', async () => {
       readyWith([
-        { id: 'newest', name: '最新实例' },
-        { id: 'older', name: '旧实例' },
+        { id: 'newest', name: '最新服务器' },
+        { id: 'older', name: '旧服务器' },
       ])
       useServerStore.setState({ instanceId: null })
       renderShell()

@@ -249,18 +249,83 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       expect(props).toMatch(/^management-server-secret=[A-Za-z0-9]{40}$/m);
     });
 
-    it('用户显式关掉过（键存在）→ 启动时不动它，也不影响启动', () => {
+    it('用户手改关闭过（键存在且为 false）→ 启动前改回开启，面板没有关闭入口', () => {
       fs.writeFileSync(path.join(tmpDir, 'server.properties'), 'management-server-enabled=false\n');
       const instance = createInstance({ mcVersion: '26.3' });
       instance.start();
 
-      expect(fs.readFileSync(path.join(tmpDir, 'server.properties'), 'utf-8')).toBe(
-        'management-server-enabled=false\n',
-      );
+      const props = fs.readFileSync(path.join(tmpDir, 'server.properties'), 'utf-8');
+      expect(props).toMatch(/^management-server-enabled=true$/m);
+      expect(props).toMatch(/^management-server-tls-enabled=false$/m);
       expect(spawn).toHaveBeenCalledTimes(1);
     });
 
+    it('server.properties 缺失时启动：按完整模板恢复，而不是只落本次提交的键', () => {
+      const instance = createInstance({ mcVersion: '26.3', port: 25567 });
+      expect(fs.existsSync(path.join(tmpDir, 'server.properties'))).toBe(false);
+
+      instance.start();
+
+      const props = fs.readFileSync(path.join(tmpDir, 'server.properties'), 'utf-8');
+      // 面板运行依赖的键必须回来：缺 server-port 会让 MC 占 25565（多实例撞端口），
+      // 缺 enable-rcon/rcon.password 会让面板从此连不上这个实例
+      expect(props).toMatch(/^server-port=25567$/m);
+      expect(props).toMatch(/^query.port=25567$/m);
+      expect(props).toMatch(/^enable-rcon=true$/m);
+      expect(props).toMatch(/^rcon\.port=\d+$/m);
+      expect(props).toMatch(/^rcon\.password=[0-9a-f]{16}$/m);
+      expect(props).toMatch(/^management-server-enabled=true$/m);
+    });
+
+    it('老版本实例（无 MSMP 配置阶段）文件缺失时，启动也会恢复模板', () => {
+      const instance = createInstance({ mcVersion: '1.20.4', port: 25569 });
+
+      instance.start();
+
+      const props = fs.readFileSync(path.join(tmpDir, 'server.properties'), 'utf-8');
+      expect(props).toMatch(/^server-port=25569$/m);
+      expect(props).toMatch(/^enable-rcon=true$/m);
+      // 版本不支持 MSMP 时不应写 management-server-*，否则只是往文件里塞无用键
+      expect(props).not.toMatch(/^management-server-/m);
+    });
+
+    it('server.properties 存在但为空：同样按完整模板重建', () => {
+      fs.writeFileSync(path.join(tmpDir, 'server.properties'), '');
+      const instance = createInstance({ port: 25568 });
+
+      instance.saveProperties({ motd: '恢复测试' });
+
+      const props = fs.readFileSync(path.join(tmpDir, 'server.properties'), 'utf-8');
+      expect(props).toMatch(/^server-port=25568$/m);
+      expect(props).toMatch(/^enable-rcon=true$/m);
+      expect(props).toMatch(/^motd=恢复测试$/m);
+    });
+
+    it('server.properties 读失败（非 ENOENT）：报错且不覆盖原文件', () => {
+      const instance = createInstance();
+      const propsPath = path.join(tmpDir, 'server.properties');
+      const original = 'server-port=25567\nenable-rcon=true\nrcon.password=keepme\n';
+      fs.writeFileSync(propsPath, original);
+      const realRead = fs.readFileSync;
+      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...args) => {
+        if (target === propsPath) {
+          const err = new Error('EACCES: permission denied');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return realRead(target, ...args);
+      });
+
+      expect(() => instance.saveProperties({ motd: 'should-not-write' })).toThrow('EACCES');
+      readSpy.mockRestore();
+
+      // 一次读失败不能变成整份配置被「本次提交的少数键」替换
+      expect(fs.readFileSync(propsPath, 'utf-8')).toBe(original);
+    });
+
     it('补齐失败（写不进去）不挡启动：轮询兜底，实例照常拉起', () => {
+      // 先放一份已有配置：本用例测的是「MSMP 补齐失败」，不是「整份文件缺失且写不进去」
+      fs.writeFileSync(path.join(tmpDir, 'server.properties'), 'server-port=25565\n');
       const instance = createInstance({ mcVersion: '26.3' });
       vi.spyOn(instance, 'saveProperties').mockImplementation(() => {
         throw new Error('EACCES: permission denied');

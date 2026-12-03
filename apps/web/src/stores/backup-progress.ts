@@ -16,7 +16,7 @@ export interface BackupProgress {
 }
 
 interface BackupProgressState {
-  /** 按实例 ID 存储最近一次进度 */
+  /** 按服务器 ID 存储最近一次进度 */
   progress: Record<string, BackupProgress>
 }
 

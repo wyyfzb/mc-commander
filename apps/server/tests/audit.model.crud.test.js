@@ -272,8 +272,8 @@ describe('AuditLogModel.prune 真实删除计数', () => {
   it('删除超龄行返回 changes 数，未超龄保留', () => {
     const old1 = insertAuditRaw({ created_at: '2020-01-01 00:00:00' });
     const old2 = insertAuditRaw({ created_at: '2020-06-01 00:00:00' });
-    // 新鲜行用近期时间（90 天 cutoff 之外不可用 6 月，今天已 9 月）
-    const fresh = insertAuditRaw({ created_at: '2026-09-01 00:00:00' });
+    // 新鲜行取相对当前时间：写死日期会随 cutoff 前移在某天之后变成超龄
+    const fresh = insertAuditRaw({ created_at: toDbUtcString(Date.now() - 1_000) });
 
     const deleted = AuditLogModel.prune(90);
     expect(deleted).toBeGreaterThanOrEqual(2);
@@ -366,7 +366,8 @@ describe('CommandHistoryModel 真实往返与过滤', () => {
 
   it('prune 删除超龄行返回计数，未超龄保留', () => {
     const old = insertCommandRaw({ created_at: '2020-01-01 00:00:00' });
-    const fresh = insertCommandRaw({ created_at: '2026-09-01 00:00:00' });
+    // 新鲜行取相对当前时间：写死日期会随 cutoff 前移在某天之后变成超龄
+    const fresh = insertCommandRaw({ created_at: toDbUtcString(Date.now() - 1_000) });
 
     const deleted = CommandHistoryModel.prune(90);
     expect(deleted).toBeGreaterThanOrEqual(1);

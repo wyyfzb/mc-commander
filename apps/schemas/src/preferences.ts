@@ -56,14 +56,19 @@ export const quickTeleportsSchema = z.object({
 })
 
 /**
- * 通知开关：只存非默认值（关掉的类型），与读取侧「缺省为开」配套。
- * 键是通知类型名，故不在此枚举——类型的唯一声明源在前端通知逻辑里，
- * 这里复制一份枚举就会在新增类型时漂移成「新类型关不掉」。
+ * 通知偏好按「后果」声明，不按 38 个事件逐条开关：
+ * - level 决定哪些事实点铃铛（服务端写入时据此落 remind，收件箱记录始终保留）
+ * - scope 限定实例范围；主机级（instanceId 为空）事实不受实例范围影响
+ * - playerPresence 是显式的例外项：玩家上下线默认只记录，选了才提醒
  */
-export const notificationPreferencesSchema = z.record(
-  z.string().max(64),
-  z.object({ toast: z.boolean() }),
-)
+export const NOTIFICATION_LEVELS = ['faults-and-alerts', 'faults-only', 'record-only'] as const
+export const NOTIFICATION_PLAYER_PRESENCE = ['record', 'toast'] as const
+
+export const notificationPreferencesSchema = z.object({
+  level: z.enum(NOTIFICATION_LEVELS),
+  scope: z.string().max(64).nullable(),
+  playerPresence: z.enum(NOTIFICATION_PLAYER_PRESENCE),
+})
 
 /** 偏好的完整快照：任一项缺失表示该项从未被写过 */
 export const panelPreferencesSchema = z.object({

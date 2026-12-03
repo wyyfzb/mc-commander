@@ -46,11 +46,13 @@ export const ErrorCode = {
   INSTANCE_STARTING: 40922,
   INSTANCE_STOP_UNCONFIRMED: 40923,
   INSTANCE_RUNNING: 40003,
-  /** 卸载实例缺少/不匹配实例名确认（服务端强制，见 DELETE /instances/:id） */
+  /** 上一代存档回退：level.dat_old 不存在（服务端至少保存过两次后才会留下） */
+  WORLD_LEVEL_DAT_OLD_MISSING: 40924,
+  /** 卸载服务器缺少/不匹配服务器名确认（服务端强制，见 DELETE /instances/:id） */
   INSTANCE_DELETE_CONFIRM_REQUIRED: 40016,
-  /** 卸载的实例没有任何备份：须显式确认不可恢复后才放行 */
+  /** 卸载的服务器没有任何备份：须显式确认不可恢复后才放行 */
   INSTANCE_DELETE_NO_BACKUP: 40914,
-  /** 卸载的实例无名称：名称确认空转，须显式确认不可恢复后才放行 */
+  /** 卸载的服务器无名称：名称确认空转，须显式确认不可恢复后才放行 */
   INSTANCE_DELETE_UNNAMED: 40916,
   /** 部署互斥：已有部署在途 */
   DEPLOY_IN_PROGRESS: 40905,
@@ -63,13 +65,13 @@ export const ErrorCode = {
   BACKUP_IN_PROGRESS: 40901,
   BACKUP_RCON_UNAVAILABLE: 40902,
   RESTORE_IN_PROGRESS: 40903,
-  /** 取消请求无命中：该实例当前没有进行中的备份/恢复操作 */
+  /** 取消请求无命中：该服务器当前没有进行中的备份/恢复操作 */
   BACKUP_NOT_ACTIVE: 40904,
   BACKUP_FAILED: 50002,
-  /** 实例从未启动过、没有世界数据可备份；服务端 message 已给出「先启动或直接升级」的动作 */
+  /** 服务器从未启动过、没有世界数据可备份；服务端 message 已给出「先启动或直接升级」的动作 */
   BACKUP_WORLD_NOT_FOUND: 40917,
   /**
-   * 实例需要的 Java 主版本在宿主上没有可用的；补救动作与版本号只在服务端 message 里。
+   * 服务器需要的 Java 主版本在宿主上没有可用的；补救动作与版本号只在服务端 message 里。
    * **刻意不进 `LOCALIZED_MESSAGES`**：一旦进表，通用文案会盖掉「需要 Java 25」这个
    * 用户唯一能据以行动的信息。
    */
@@ -84,7 +86,7 @@ export const ErrorCode = {
   PERF_UNSUPPORTED: 40018,
   /** 磁盘余量不足：部署与备份共用，服务端在动手前拒绝以免写坏世界存档 */
   DISK_INSUFFICIENT: 50007,
-  /** 恢复缺少/不匹配实例名确认（服务端强制，见 POST /backups/:id/restore） */
+  /** 恢复缺少/不匹配服务器名确认（服务端强制，见 POST /backups/:id/restore） */
   BACKUP_RESTORE_CONFIRM_REQUIRED: 40017,
 
   TASK_NOT_FOUND: 40405,
@@ -156,11 +158,12 @@ const LOCALIZED_MESSAGES: Partial<Record<ErrorCodeValue, string>> = {
   [ErrorCode.AUTH_TOTP_NOT_ENROLLED]: '两步验证尚未挂靠，请先完成挂靠',
   [ErrorCode.AUTH_TOTP_ALREADY_ENABLED]: '两步验证已启用，请先关闭后再重新挂靠',
   [ErrorCode.API_KEY_DISABLED]: 'API Key 通道已关闭，请改用管理员会话登录',
-  [ErrorCode.INSTANCE_NOT_FOUND]: '服务器实例不存在',
-  [ErrorCode.INSTANCE_NOT_RUNNING]: '实例未在运行',
+  [ErrorCode.INSTANCE_NOT_FOUND]: '服务器不存在',
+  [ErrorCode.INSTANCE_NOT_RUNNING]: '服务器未在运行',
   [ErrorCode.INSTANCE_STARTING]: '服务器正在启动，请等待就绪',
-  [ErrorCode.INSTANCE_STOP_UNCONFIRMED]: '未确认进程已退出，请检查实例日志',
-  [ErrorCode.INSTANCE_RUNNING]: '实例正在运行',
+  [ErrorCode.INSTANCE_STOP_UNCONFIRMED]: '未确认进程已退出，请检查服务器日志',
+  [ErrorCode.INSTANCE_RUNNING]: '服务器正在运行',
+  [ErrorCode.WORLD_LEVEL_DAT_OLD_MISSING]: '没有可回退的上一代存档（level.dat_old 不存在）',
   [ErrorCode.DEPLOY_IN_PROGRESS]: '服务端已有部署在进行中，请等待其完成后再发起新部署',
   [ErrorCode.DEPLOY_NOT_IN_FLIGHT]: '该部署已结束或不在进行中，无需取消',
   [ErrorCode.TASK_CANCELLED]: '操作已取消',
@@ -170,8 +173,9 @@ const LOCALIZED_MESSAGES: Partial<Record<ErrorCodeValue, string>> = {
   [ErrorCode.RESTORE_IN_PROGRESS]: '已有恢复任务进行中',
   [ErrorCode.BACKUP_FAILED]: '备份失败',
   [ErrorCode.DISK_INSUFFICIENT]: '磁盘剩余空间不足',
-  [ErrorCode.INSTANCE_DELETE_UNNAMED]: '该实例无名称，名称确认不构成有效确认，请确认不可恢复后再试',
-  [ErrorCode.BACKUP_RESTORE_CONFIRM_REQUIRED]: '需输入该备份所属实例的名称以确认恢复',
+  [ErrorCode.INSTANCE_DELETE_UNNAMED]:
+    '该服务器无名称，名称确认不构成有效确认，请确认不可恢复后再试',
+  [ErrorCode.BACKUP_RESTORE_CONFIRM_REQUIRED]: '需输入该备份所属服务器的名称以确认恢复',
   [ErrorCode.TASK_NOT_FOUND]: '定时任务不存在',
   [ErrorCode.INVALID_CRON_EXPRESSION]: 'cron 表达式无效',
   [ErrorCode.FILE_NOT_FOUND]: '文件不存在',

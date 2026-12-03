@@ -16,7 +16,7 @@ import { useServerStore } from '@/stores/server'
 import { useConnectionStore } from '@/stores/connection'
 import { useTerminalStore } from '@/stores/terminal'
 import { useUiStore } from '@/stores/ui'
-import { useNotificationStore } from '@/stores/notifications'
+import { useHealthAlertStore } from '@/stores/health-alerts'
 import { mockInstanceStatus } from '@tests/support/handlers'
 import { usePanelPreferencesStore } from '@/stores/panel-preferences'
 
@@ -61,7 +61,7 @@ beforeEach(() => {
   })
   useTerminalStore.setState({ buffer: [], instanceId: 'demo', suppressBackfill: false })
   useUiStore.setState({ notificationsOpen: false })
-  useNotificationStore.setState({ items: [], unreadCount: 0, activeAlerts: new Set() })
+  useHealthAlertStore.setState({ activeAlerts: new Set() })
 })
 
 describe('MC 时钟纯函数', () => {
@@ -126,7 +126,7 @@ describe('McClockCard 世界控制', () => {
     expect(screen.getByRole('radio', { name: '晴天' })).toBeEnabled()
   })
 
-  it('实例停止时控件禁用', () => {
+  it('服务器停止时控件禁用', () => {
     useServerStore.setState({
       status: { ...mockInstanceStatus, isRunning: false, weather: null, worldTime: null },
     })

@@ -31,7 +31,9 @@ import {
 } from '../utils/java-detector.js';
 import { AppError, ErrorCodes } from '../utils/response.js';
 import { checkInstanceReachability } from './port-reachability.js';
+import { probeServerListPing } from './mc-server/slp-probe.js';
 import { isBackupInProgress } from './backup.service.js';
+import { generateServerProperties } from './instance-properties.service.js';
 import * as levelDat from './mc-server/level-dat.js';
 import * as outputParser from './mc-server/output-parser.js';
 import * as statsCollector from './mc-server/stats-collector.js';
@@ -45,6 +47,9 @@ import * as msmpNotifications from './mc-server/msmp-notifications.js';
 import * as msmpMethods from './mc-server/msmp-methods.js';
 import * as crashArtifacts from './mc-server/crash-artifacts.js';
 import * as gameruleReader from './mc-server/gamerule-reader.js';
+import * as threadDump from './mc-server/thread-dump.js';
+import * as worldRollback from './mc-server/world-rollback.js';
+import * as logArchive from './mc-server/log-archive.js';
 import * as structuredLogConfig from './mc-server/structured-log-config.js';
 import { logger } from '../utils/logger.js';
 
@@ -110,6 +115,8 @@ export function syncInstanceJson(instance, { strict = false } = {}) {
       maxMemory: instance.maxMemory ?? existing.maxMemory,
       minMemory: instance.minMemory ?? existing.minMemory,
       javaPath: instance.javaPath ?? existing.javaPath,
+      // 端口是重建模板的必需项：DB 丢失去读 instance.json 时缺它会把实例挪回 25565
+      port: instance.port ?? existing.port,
       startCommand: instance.startCommand ?? null,
       jvmArgs: instance.jvmArgs ?? null,
       autoStart: instance.autoStart ?? existing.autoStart,
@@ -130,7 +137,7 @@ export class MCServerManager extends EventEmitter {
     this.instances = new Map();
     // 长任务进行中注册表（内存态）：部署与升级在阶段边界写入、终态移除。
     // websocket.js 在连接建立/订阅时读取并补发，刷新页面或重连后前端可恢复
-    // 进行中显示（长阶段如 Forge 安装/首启期间事件稀疏，仅靠广播会零可见）。
+    // 进行中显示（如 Forge 安装期间事件稀疏，仅靠广播无法恢复）。
     // 服务重启即失效——重启本身会中断未完成的长任务，无需持久化。
     this.activeDeploys = new Map();
     this.activeUpgrades = new Map();
@@ -368,6 +375,7 @@ export class MCServerInstance extends EventEmitter {
     maxMemory,
     minMemory,
     serverPath,
+    port,
     startCommand,
     jvmArgs,
     autoRestart,
@@ -385,6 +393,10 @@ export class MCServerInstance extends EventEmitter {
     this.maxMemory = maxMemory;
     this.minMemory = minMemory;
     this.serverPath = serverPath;
+    // 面板分配的实例端口（DB 持久化）。server.properties 丢失时用它重建模板：
+    // MC 对缺失的 server-port 用自己的 25565，多实例会撞端口、面板也会按错端口连。
+    const parsedPort = Number.parseInt(port, 10);
+    this.port = parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 25565;
     this.startCommand = startCommand || null;
     // 结构化 JVM 参数（闭环：实例级持久化，start() 无传参时使用）
     this.jvmArgs = Array.isArray(jvmArgs) ? jvmArgs : null;
@@ -625,24 +637,43 @@ export class MCServerInstance extends EventEmitter {
     const propsPath = path.join(this.serverPath, 'server.properties');
     if (!fs.existsSync(propsPath)) return {};
     try {
-      const content = fs.readFileSync(propsPath, 'utf-8');
-      const props = {};
-      for (const line of content.split('\n')) {
-        const trimmed = line.trim();
-        // Java properties 的注释行以 `#` **或** `!` 起始；只认 `#` 时，
-        // `! 说明 = 20` 这类注释会被当成键读出来（幽灵键流入界面与 API）
-        if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!')) continue;
-        const eqIndex = trimmed.indexOf('=');
-        if (eqIndex > 0) {
-          const key = trimmed.substring(0, eqIndex).trim();
-          const value = trimmed.substring(eqIndex + 1).trim();
-          props[key] = this._unescapePropertyValue(value);
-        }
-      }
-      return props;
+      return this._parseProperties(fs.readFileSync(propsPath, 'utf-8'));
     } catch {
       return {};
     }
+  }
+
+  /// 启动前置：文件缺失或一个键都没有时写回完整模板。
+  /// 与 saveProperties 的恢复分支同源；启动路径必须自己走一次，因为老版本实例
+  /// 没有 MSMP 配置阶段，不会顺带触发任何 saveProperties。
+  _ensureServerPropertiesFile() {
+    const propsPath = path.join(this.serverPath, 'server.properties');
+    try {
+      const onDisk = this._parseProperties(fs.readFileSync(propsPath, 'utf-8'));
+      if (Object.keys(onDisk).length > 0) return false;
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+    this.saveProperties({});
+    return true;
+  }
+
+  /// 纯解析：调用方决定文件缺失/读失败时的基址（模板恢复 vs 空缓存）。
+  _parseProperties(content) {
+    const props = {};
+    for (const line of content.split('\n')) {
+      const trimmed = line.trim();
+      // Java properties 的注释行以 `#` **或** `!` 起始；只认 `#` 时，
+      // `! 说明 = 20` 这类注释会被当成键读出来（幽灵键流入界面与 API）
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!')) continue;
+      const eqIndex = trimmed.indexOf('=');
+      if (eqIndex > 0) {
+        const key = trimmed.substring(0, eqIndex).trim();
+        const value = trimmed.substring(eqIndex + 1).trim();
+        props[key] = this._unescapePropertyValue(value);
+      }
+    }
+    return props;
   }
 
   /// 属性值反解义：把 Java properties 的转义序列还原为字面值。
@@ -714,22 +745,31 @@ export class MCServerInstance extends EventEmitter {
   /// API 路径的键白名单由 status-route 路由层负责）。
   saveProperties(props) {
     const propsPath = path.join(this.serverPath, 'server.properties');
-    // 读取原文件，保留注释行。读取即判定：文件不存在（ENOENT）＝ 首次写入，
-    // 直接从空基址起写；不做 existsSync 预检——预检判定「不存在」而窗口内文件
-    // 被外部创建（files 路由/游戏内命令）时，会以空基址覆盖掉刚写入的整份配置
+    // 读取原文件，保留注释行。读取即判定（不做 existsSync 预检）：预检判定「不存在」
+    // 而窗口内文件被外部创建（files 路由/游戏内命令）时，会以空基址覆盖掉刚写入的配置。
     let comments = [];
-    let onDisk = {};
+    let onDisk = null;
     try {
       const content = fs.readFileSync(propsPath, 'utf-8');
       comments = content.split('\n').filter((l) => /^[#!]/.test(l.trim()));
       // 合并基址取磁盘最新内容而非内存缓存：缓存仅构造时加载一次，
       // 文件被外部编辑（files 路由/游戏内命令）后不刷新，以陈旧缓存
       // 为基址会把文件编辑值回滚（如 max-players=100 被覆盖回 20）
-      onDisk = this._loadProperties();
-    } catch {
-      /* 不存在或读失败：按空基址合并 */
+      onDisk = this._parseProperties(content);
+    } catch (err) {
+      // 读失败不等于「没有这份文件」：按空基址写会把一次 EACCES/EBUSY 变成
+      // 整份配置被本次提交的少数键替换。让调用方看到失败，文件保持原样。
+      if (err.code !== 'ENOENT') throw err;
     }
-    // 合并：磁盘原属性 → 新属性覆盖
+    // 文件确实缺失（或存在但一个键都没有）：以完整模板为基址重建。
+    // 否则只落本次提交的键，`server-port` / `rcon.password` 等 MC 自己有默认值的键
+    // 会静默消失——服务器回到 25565、RCON 关闭，面板从此连不上这个实例。
+    if (onDisk === null || Object.keys(onDisk).length === 0) {
+      const fromDisk = Number.parseInt(this.properties?.['server-port'] ?? '', 10);
+      const gamePort = fromDisk > 0 && fromDisk <= 65535 ? fromDisk : this.port;
+      onDisk = this._parseProperties(generateServerProperties(this.id, this.mcVersion, gamePort));
+    }
+    // 合并：基址（磁盘原属性或完整模板）→ 新属性覆盖
     const merged = { ...onDisk, ...props };
     const lines = [
       ...comments,
@@ -1049,22 +1089,7 @@ export class MCServerInstance extends EventEmitter {
     this.adopted = false;
     this.adoptedPid = null;
 
-    // 子阶段编排（各阶段实现见 start-lifecycle.js，经原型注入 this 绑定实例）：
-    // EULA 检查 → tempban 对账 → world 锁清理 → 结构化日志配置（写覆盖配置，供下一步注入 -D）
-    // → 实时推送配置补齐（写 management-server-* 三项，服务器启动时读）
-    // → 启动命令/参数构建（四种来源优先级）
-    // → spawn 与进程/stdin/输出/exit 监听器挂载 → 运行时状态初始化 → 收尾
-    // （started 事件 → 定时存档）。
-    this._ensureEulaAccepted();
-    this._reconcileTempBansSafe();
-    this._cleanWorldLock();
-    this._ensureStructuredLogConfig();
-    // 实时推送配置也在启动前补齐：服务器本次启动即读到，用户零交互
-    this._ensureMsmpConfiguredSafe();
-
-    // 必须在解析启动命令之前：javaPath 已失效时，_resolveStartCommand 会先抛出
-    // 「非法 javaPath」把用户引向一个不存在的问题
-    this._repairStaleJavaPath();
+    this.prepareLaunch();
 
     const { command, args } = this._resolveStartCommand(startCommand);
     this._spawnServerProcess(command, args);
@@ -1614,6 +1639,33 @@ export class MCServerInstance extends EventEmitter {
     if (!this.isRunning || processIdentity !== (this.process ?? this.adoptedPid)) return null;
     this._reachability = result.state;
     return this._reachability;
+  }
+
+  /**
+   * SLP 探测一次（不缓存）。判据只看「现在能不能从本机读到状态响应」：
+   * 实例未运行时直接给 not_running，不浪费一次必然失败的连接。
+   *
+   * 只连实例自己绑定的地址：server-ip 为空/通配时走回环；显式绑定某网卡时走该地址。
+   * 不接受调用方传 host——否则这个端点就成了任意地址的端口探测器。
+   */
+  async probeServerList() {
+    const checkedAt = new Date().toISOString();
+    if (!this.isRunning || this.startupState === 'starting') {
+      return {
+        state: 'not_running',
+        latencyMs: null,
+        version: null,
+        players: null,
+        motd: '',
+        checkedAt,
+      };
+    }
+    const port = parseInt(this.properties['server-port'] || '0', 10);
+    const bindIp = String(this.properties['server-ip'] || '').trim();
+    const host =
+      bindIp && bindIp !== '0.0.0.0' && bindIp !== '::' && bindIp !== '::0' ? bindIp : '127.0.0.1';
+    const result = await probeServerListPing({ port, host });
+    return { ...result, checkedAt };
   }
 
   toStatus() {
@@ -2684,7 +2736,7 @@ Object.assign(MCServerInstance.prototype, jarVersion);
 // 在线玩家、运行期周期性纠偏（机制见 roster-sync.js 头注释）。
 Object.assign(MCServerInstance.prototype, rosterSync);
 
-// MSMP 查询域挂载：结构化查询面（1.21.9+ 且用户开启时可用）。命令面进不来——
+// MSMP 查询域挂载：结构化查询面（1.21.9+ 且面板已在启动前自动配置时可用）。命令面进不来——
 // MSMP 没有执行控制台命令的方法，故命令通道仍是 RCON/stdin（见 msmp-client.js 头注释）。
 Object.assign(MCServerInstance.prototype, msmpClient);
 
@@ -2703,3 +2755,12 @@ Object.assign(MCServerInstance.prototype, msmpMethods);
 // 游戏规则读值域挂载：名单由服务器自述（MSMP 结构化 / help gamerule），读值走
 // sendCommandWithResponse 以免写命令史（机制与逐版本回包文案见模块头注释）。
 Object.assign(MCServerInstance.prototype, gameruleReader);
+
+// 线程转储域挂载：SIGQUIT/SIGBREAK 让 JVM 自己把线程栈打到 stdout（无需 jstack/jcmd）。
+Object.assign(MCServerInstance.prototype, threadDump);
+
+// 世界存档回退域挂载：level.dat_old 覆盖 level.dat（只回退元数据，不动区块）。
+Object.assign(MCServerInstance.prototype, worldRollback);
+
+// 归档日志搜索域挂载：在 logs/*.log.gz 里按子串找历史行（只读、本地、有资源上限）。
+Object.assign(MCServerInstance.prototype, logArchive);

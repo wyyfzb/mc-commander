@@ -153,10 +153,10 @@ describe('DevicePanel 界面外观段', () => {
     expect(useUiStore.getState().theme).toBe('light')
   })
 
-  /* 反向锚点：实例级配置（自动重启等）写入口是 PUT /instances/:id，
+  /* 反向锚点：服务器级配置（自动重启等）写入口是 PUT /instances/:id，
      不在这张「浏览器本地偏好」区块里。整段不渲染会让上面正向断言转红，
-     但挡不住「再加一行实例配置」的漂移 */
-  it('不出现实例级配置项（自动重启住实例设置弹窗）', () => {
+     但挡不住「再加一行服务器配置」的漂移 */
+  it('不出现服务器级配置项（自动重启住服务器设置弹窗）', () => {
     renderPanel()
     expect(screen.queryByText('意外停止后自动重启')).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: '意外停止后自动重启' })).not.toBeInTheDocument()

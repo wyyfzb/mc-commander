@@ -1,12 +1,12 @@
 /**
- * useNotificationToasts 单测：游戏事件播报、双重限流、首帧不追溯、偏好开关
+ * useNotificationToasts 单测：只播 remind 事实、严重度分级、双重限流、未挂载不补弹
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { toast } from 'sonner'
-import { useNotificationToasts } from '@/hooks/use-notification-toasts'
-import { useNotificationPreferenceStore } from '@/stores/notification-preferences'
-import { useNotificationStore } from '@/stores/notifications'
+import type { NotificationItem, NotificationTypeId } from '@mc-commander/schemas'
+import { emitRemindedNotifications, useNotificationToasts } from '@/hooks/use-notification-toasts'
 
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn(), success: vi.fn() }),
@@ -14,21 +14,48 @@ vi.mock('sonner', () => ({
 
 const mockedToast = vi.mocked(toast)
 
-function dispatch(type: string, data: Record<string, unknown>) {
+let seq = 0
+function makeItem(overrides: Partial<NotificationItem> = {}): NotificationItem {
+  seq += 1
+  return {
+    id: seq,
+    instanceId: null,
+    category: 'health',
+    type: 'serverCrash' as NotificationTypeId,
+    severity: 'critical',
+    title: `事件 ${seq}`,
+    body: null,
+    groupKey: 'host:crash',
+    remind: true,
+    anomaly: true,
+    correlationId: null,
+    actor: 'system',
+    occurredAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+    readAt: null,
+    ...overrides,
+  }
+}
+
+function emit(items: NotificationItem[]) {
   act(() => {
-    useNotificationStore.getState().dispatchWsEvent({ type, data })
+    emitRemindedNotifications(items)
+  })
+}
+
+function renderToasts() {
+  return renderHook(() => useNotificationToasts(), {
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>,
   })
 }
 
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026, 8, 8, 10, 0, 0))
-  localStorage.clear()
-  useNotificationStore.setState({ items: [], unreadCount: 0, activeAlerts: new Set() })
-  useNotificationPreferenceStore.setState({ prefs: {} })
   mockedToast.mockClear()
   mockedToast.error.mockClear()
   mockedToast.warning.mockClear()
+  seq = 0
 })
 
 afterEach(() => {
@@ -36,63 +63,77 @@ afterEach(() => {
 })
 
 describe('useNotificationToasts', () => {
-  it('挂载时已有历史通知不追溯弹窗', () => {
-    dispatch('playerJoin', { name: 'Steve' })
-    mockedToast.mockClear()
+  it('未挂载时发生的事实不补弹（只消费当次新增）', () => {
+    emit([makeItem()])
 
-    renderHook(() => useNotificationToasts())
+    renderToasts()
 
     expect(mockedToast).not.toHaveBeenCalled()
   })
 
-  it('game 类事件按中文文案播报 toast', () => {
-    renderHook(() => useNotificationToasts())
+  it('remind=false 的事实不播报（偏好已在服务端落定）', () => {
+    renderToasts()
 
-    dispatch('playerDeath', { name: 'Steve', cause: '被击杀' })
+    emit([makeItem({ remind: false, severity: 'info' })])
 
-    expect(mockedToast).toHaveBeenCalledWith('Steve 被击杀', { description: '死亡' })
+    expect(mockedToast).not.toHaveBeenCalled()
   })
 
-  it('server 类事件不播报（沿用只入通知中心策略）', () => {
-    renderHook(() => useNotificationToasts())
+  it('按严重度分级播报，标题用服务端事实原文', () => {
+    renderToasts()
 
-    dispatch('statusEvent', { event: 'started' })
+    emit([
+      makeItem({ title: '服务器意外退出', severity: 'critical' }),
+      makeItem({ title: 'TPS 过低: 12.4', severity: 'warning', type: 'lowTps' }),
+      makeItem({ title: '玩家加入了游戏', severity: 'info', type: 'join' }),
+    ])
 
-    expect(useNotificationStore.getState().items).toHaveLength(1)
-    expect(mockedToast).not.toHaveBeenCalled()
+    expect(mockedToast.error).toHaveBeenCalledWith(
+      '服务器意外退出',
+      expect.objectContaining({ description: expect.any(String) }),
+    )
+    expect(mockedToast.warning).toHaveBeenCalledWith(
+      'TPS 过低: 12.4',
+      expect.objectContaining({ description: expect.any(String) }),
+    )
+    expect(mockedToast).toHaveBeenCalledWith(
+      '玩家加入了游戏',
+      expect.objectContaining({ description: expect.any(String) }),
+    )
   })
 
   it('同类型 2s 内只播报一次（聊天刷屏防护）', () => {
-    renderHook(() => useNotificationToasts())
+    renderToasts()
 
-    dispatch('playerChat', { name: 'Steve', message: 'hi' })
+    emit([makeItem({ type: 'chat', severity: 'info', title: 'Steve: hi' })])
     act(() => vi.advanceTimersByTime(1000))
-    dispatch('playerChat', { name: 'Alex', message: 'yo' })
+    emit([makeItem({ type: 'chat', severity: 'info', title: 'Alex: yo' })])
 
     expect(mockedToast).toHaveBeenCalledTimes(1)
   })
 
   it('全局窗口 5s 内播报达上限后静默丢弃', () => {
-    renderHook(() => useNotificationToasts())
+    renderToasts()
 
-    dispatch('playerJoin', { name: 'P1' })
-    dispatch('playerLeave', { name: 'P2' })
-    dispatch('playerDeath', { name: 'P3', cause: '饿死了' })
-    dispatch('achievement', { name: 'P4', advancement: 'Stone Age' })
-    // 第五类：同窗口内已超上限
-    dispatch('playerSleep', { name: 'P5', sleeping: true })
+    emit([makeItem({ type: 'join', severity: 'info', title: 'P1 加入了游戏' })])
+    emit([makeItem({ type: 'leave', severity: 'info', title: 'P2 离开了游戏' })])
+    emit([makeItem({ type: 'death', severity: 'info', title: 'P3 死亡' })])
+    emit([makeItem({ type: 'achievement', severity: 'info', title: 'P4 达成成就' })])
+    emit([makeItem({ type: 'sleep', severity: 'info', title: 'P5 入睡' })])
 
     expect(mockedToast).toHaveBeenCalledTimes(4)
   })
 
-  it('偏好开关关闭的类型不播报', () => {
-    renderHook(() => useNotificationToasts())
-    act(() => {
-      useNotificationPreferenceStore.getState().setEnabled('join', false)
-    })
+  it('带服务器的事实给出「查看服务器」动作', () => {
+    renderToasts()
 
-    dispatch('playerJoin', { name: 'Steve' })
+    emit([makeItem({ instanceId: 'inst-1', title: '生存服意外退出' })])
 
-    expect(mockedToast).not.toHaveBeenCalled()
+    expect(mockedToast.error).toHaveBeenCalledWith(
+      '生存服意外退出',
+      expect.objectContaining({
+        action: expect.objectContaining({ label: '查看服务器' }),
+      }),
+    )
   })
 })

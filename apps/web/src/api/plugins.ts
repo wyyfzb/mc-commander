@@ -2,7 +2,7 @@
  * 插件/模组管理域 API 函数（对照服务端 routes/plugins.js 契约）
  * config 由调用方从 useConnectionStore 传入（与 src/api/tasks.ts 同模式）。
  * 装载目标由 kind 决定端点前缀：plugin → plugins/、mod → mods/（同一套后端模型）。
- * 启停 = jar ↔ jar.disabled 重命名（服务端原子执行），仅插件有此语义，重启实例后生效。
+ * 启停 = jar ↔ jar.disabled 重命名（服务端原子执行），仅插件有此语义，重启服务器后生效。
  * 上传走 client.ts 共享 apiUploadFile（XHR 进度 + 双通道凭据 + 网关适配）。
  */
 import { apiDelete, apiGet, apiPost, apiPut, apiUploadFile, type ConnectionConfig } from './client'
@@ -92,8 +92,8 @@ export function apiUploadPlugin(
 // ── 插件市场（延伸：Modrinth 代理，全部经服务端转发，前端不直连外网）──
 
 /**
- * 本实例的市场装载目标（GET /instances/:id/plugins/market/profile）。
- * 类型由服务端的实例记录推导（客户端不传）：这一页是「插件」还是「模组」、
+ * 本服务器的市场装载目标（GET /instances/:id/plugins/market/profile）。
+ * 类型由服务端的服务器记录推导（客户端不传）：这一页是「插件」还是「模组」、
  * 默认过滤哪个 loader，都以它为准，前端不按 modLoader 再算一遍。
  */
 export function apiMarketProfile(

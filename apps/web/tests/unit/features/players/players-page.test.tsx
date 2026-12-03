@@ -95,7 +95,7 @@ describe('PlayersPage', () => {
     expect(await screen.findByText('Steve')).toBeInTheDocument()
   })
 
-  it('无实例：实例门替换整页，不谎报「暂无在线玩家」', async () => {
+  it('无服务器：服务器门替换整页，不谎报「暂无在线玩家」', async () => {
     server.use(
       http.get('*/api/v1/instances', () =>
         HttpResponse.json({
@@ -110,8 +110,8 @@ describe('PlayersPage', () => {
     useServerStore.setState({ instanceId: null })
     renderPage()
 
-    expect(await screen.findByText('暂无服务器实例')).toBeInTheDocument()
-    // 无实例时 usePlayers 被 disabled、isLoading=false → 表格会显示「暂无在线玩家」（真实病因是没有实例）
+    expect(await screen.findByText('暂无服务器')).toBeInTheDocument()
+    // 无服务器时 usePlayers 被 disabled、isLoading=false → 表格会显示「暂无在线玩家」（真实病因是没有服务器）
     expect(screen.queryByText('暂无在线玩家')).not.toBeInTheDocument()
   })
 

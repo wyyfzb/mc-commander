@@ -122,7 +122,7 @@ export function parseGuide(markdown: string): ParsedGuide {
   /**
    * 累积中的块一律先存**原始 markdown 文本**，到 flush 时才 `parseInline`。
    * 反过来（先解析、续行再往 inline 数组尾部追加纯文本）会让折行里的行内标记
-   * 变成字面量：文档中「快照**挂载**到当前实例」的 `**挂载**` 正落在续行上，
+   * 变成字面量：文档中「快照**挂载**到当前服务器」的 `**挂载**` 正落在续行上，
    * 实测会原样渲染出双星号。
    */
   interface RawItem {

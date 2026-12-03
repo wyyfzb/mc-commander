@@ -1,6 +1,6 @@
 /**
  * 插件/模组管理域 TanStack Query hooks
- * - useMarketProfile：本实例的装载目标（插件 or 模组），页面与市场面板都按它走
+ * - useMarketProfile：本服务器的装载目标（插件 or 模组），页面与市场面板都按它走
  * - usePlugins：条目列表（staleTime 10s，30s 轮询——与其他列表页一致）
  * - useTogglePlugin / useDeletePlugin：mutation，成功后失效列表
  */
@@ -15,7 +15,7 @@ import {
 import type { MarketKind } from '@/api/types'
 import { useConnectionStore } from '@/stores/connection'
 
-/** 实例的装载目标；实例切换时 key 自动切换 */
+/** 服务器的装载目标；服务器切换时 key 自动切换 */
 export function useMarketProfile(instanceId: string | null) {
   const config = useConnectionStore()
   return useQuery({
@@ -27,7 +27,7 @@ export function useMarketProfile(instanceId: string | null) {
 }
 
 /**
- * 条目列表（kind 决定读 plugins/ 还是 mods/）；实例切换时 query key 自动切换。
+ * 条目列表（kind 决定读 plugins/ 还是 mods/）；服务器切换时 query key 自动切换。
  * `enabled` 供页面在装载目标未定时先不取数：按回落的 kind 抢跑会往错目录拉一次。
  */
 export function usePlugins(
@@ -52,7 +52,7 @@ export function useTogglePlugin(instanceId: string | null) {
 
   return useMutation({
     mutationFn: async ({ file, enabled }: { file: string; enabled: boolean }) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiSetPluginEnabled(config, instanceId, file, enabled)
     },
     onSuccess: () => {
@@ -68,7 +68,7 @@ export function useDeletePlugin(instanceId: string | null, kind: MarketKind = 'p
 
   return useMutation({
     mutationFn: async (file: string) => {
-      if (!instanceId) throw new Error('未选择实例')
+      if (!instanceId) throw new Error('未选择服务器')
       return apiDeletePlugin(config, instanceId, file, kind)
     },
     onSuccess: () => {

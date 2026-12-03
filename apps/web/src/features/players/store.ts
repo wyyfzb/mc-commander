@@ -1,6 +1,6 @@
 /**
  * 玩家页 UI 态（zustand）
- * - 选中集按 uuid；切换实例清空
+ * - 选中集按 uuid；切换服务器清空
  * - 筛选/排序规则为纯函数（matchesSearch/matchesModeFilter/sortPlayers，applyPlayersFilter 供表格数据源）
  * - 详情面板状态（单个玩家 / 批量模式）
  * 列表数据本体走 TanStack Query（usePlayers），本 store 不存数据。
@@ -153,7 +153,7 @@ interface PlayersUiState {
   /** 在当前详情里换人（保留 Tab；仅单个模式有意义） */
   switchPlayerDetail: (playerName: string) => void
   closeDetail: () => void
-  /** 实例切换时重置（清空选中+重置筛选） */
+  /** 服务器切换时重置（清空选中+重置筛选） */
   resetForInstance: () => void
 }
 

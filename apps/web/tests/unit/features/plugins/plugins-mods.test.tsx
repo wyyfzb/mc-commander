@@ -1,13 +1,13 @@
 /**
- * PluginsPage 模组模式（Fabric/Forge 实例）
+ * PluginsPage 模组模式（Fabric/Forge 服务器）
  *
  * 装载目标只认服务端的 market/profile：页面据此把同一套列表/市场切到 mods/，
- * 不再出现「Fabric 实例只能上传插件」的死路。覆盖：
+ * 不再出现「Fabric 服务器只能上传插件」的死路。覆盖：
  * - 标题/按钮/文案切换为模组，且不再读 plugins/ 列表
  * - 模组没有文件层启停：行内不出现启停状态与启停按钮
  * - 插件专属的「检查更新」在模组模式消失（它读的是 plugin.yml）
  * - 上传/删除走 mods/ 端点（装载目标决定端点前缀，不只是展示措辞）
- * - 市场面板：标题/落盘目录/前置依赖提示，loader 只给实例自身那一个
+ * - 市场面板：标题/落盘目录/前置依赖提示，loader 只给服务器自身那一个
  *
  * 文件名与项目均为虚构示例（Modrinth 上真实项目仅出现在 market 用例的只读样本里，
  * 本文件统一用 Demo 系列名，避免把真实数据当断言依赖）。
@@ -169,7 +169,7 @@ const server = setupServer(
   ),
   http.get('/api/v1/instances/demo/plugins', () => {
     pluginsListCalls += 1
-    // 模组实例读 plugins/ 是把路径当成了寻址手段：这张表不该被拉到
+    // 模组服务器读 plugins/ 是把路径当成了寻址手段：这张表不该被拉到
     return HttpResponse.json(
       {
         status: 'ok',
@@ -368,11 +368,11 @@ describe('MarketSheet 模组模式', () => {
     )
   }
 
-  it('搜索只发实例自身 loader；安装成功提示落盘到 mods/ 并点名必需前置', async () => {
+  it('搜索只发服务器自身 loader；安装成功提示落盘到 mods/ 并点名必需前置', async () => {
     const user = userEvent.setup()
     renderSheet()
 
-    // 打开即搜索：loader 只能是实例的 fabric
+    // 打开即搜索：loader 只能是服务器的 fabric
     await waitFor(() => expect(marketSearchUrls.length).toBeGreaterThan(0))
     const first = new URL(marketSearchUrls[0]!)
     expect(first.searchParams.get('loader')).toBe('fabric')

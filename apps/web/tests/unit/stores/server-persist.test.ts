@@ -2,12 +2,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useServerStore } from '@/stores/server'
 
 /**
- * useServerStore 的实例选择持久化
+ * useServerStore 的服务器选择持久化
  *
- * 背景：顶栏选中的实例原本只存在内存里，刷新页面就丢——多实例下必然跳回
+ * 背景：顶栏选中的服务器原本只存在内存里，刷新页面就丢——多服务器下必然跳回
  * 「最近创建的那个」，用户对着错的服务器下 /op 这类命令也不会察觉。
  *
- * 只持久化「在看哪个实例」这一个选择，不持久化任何实时数据：
+ * 只持久化「在看哪个服务器」这一个选择，不持久化任何实时数据：
  * status 存下来会在刷新后先显示一份过期快照（面板明明停了、界面还显示运行中）。
  */
 
@@ -30,7 +30,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-describe('useServerStore 实例选择持久化', () => {
+describe('useServerStore 服务器选择持久化', () => {
   it('instanceId 写入 localStorage', async () => {
     useServerStore.getState().setInstanceId('inst-b')
     await vi.waitFor(
@@ -63,7 +63,7 @@ describe('useServerStore 实例选择持久化', () => {
 
   it('损坏载荷（instanceId 非字符串）读回为 null，不进 store', () => {
     // 直接走 merge 的归一逻辑：手改/损坏的 localStorage 不得让顶栏显示一个
-    // 非字符串的「实例名」（渲染出来是 [object Object] 之类）
+    // 非字符串的「服务器名」（渲染出来是 [object Object] 之类）
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { instanceId: { nope: 1 } } }))
     const merge = useServerStore.persist.getOptions().merge
     const merged = merge?.(
@@ -73,7 +73,7 @@ describe('useServerStore 实例选择持久化', () => {
     expect(merged.instanceId).toBeNull()
   })
 
-  it('空字符串同样归一为 null（不把 "" 当成一个有效实例 id）', () => {
+  it('空字符串同样归一为 null（不把 "" 当成一个有效服务器 id）', () => {
     const merge = useServerStore.persist.getOptions().merge
     const merged = merge?.({ instanceId: '' }, { ...useServerStore.getState() }) as {
       instanceId: unknown

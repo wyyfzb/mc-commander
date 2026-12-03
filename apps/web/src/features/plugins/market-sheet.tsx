@@ -3,7 +3,7 @@
  *
  * 交互设计（参考 Pterodactyl 浏览器/Modrinth 官网列表页交叉验证）：
  * - 工具栏「插件市场」按钮打开；空查询默认按下载量浏览热门插件（index=downloads）
- * - 过滤：关键词（400ms 防抖）+ 加载器下拉 + MC 版本输入（自动预填当前实例版本）
+ * - 过滤：关键词（400ms 防抖）+ 加载器下拉 + MC 版本输入（自动预填当前服务器版本）
  * - 结果卡片：图标（失败回退 Package 占位）/ 标题 / 作者 / 下载量 / 描述（2 行截断）
  *   / 分类 chip（最多 3 个）/ 「已安装同名」提示
  * - 点击卡片展开版本列表（按当前过滤器拉取，最多展示 5 个）：通道徽章
@@ -47,7 +47,7 @@ interface MarketSheetProps {
   /** 装载目标：决定标题用语、落盘目录与已装比对集合的读取目录 */
   kind?: MarketKind
   /**
-   * 模组实例固定的 loader（服务端同样强制它）：模组的 jar 与 loader 绑定，
+   * 模组服务器固定的 loader（服务端同样强制它）：模组的 jar 与 loader 绑定，
    * 不让用户在「全部加载器」里选到装上去起不来的构建。null＝由用户自选
    */
   lockedLoader?: string | null
@@ -84,7 +84,7 @@ export function MarketSheet({
     : LOADER_OPTIONS
   const [gameVersion, setGameVersion] = useState('')
 
-  // 打开时预填当前实例 MC 版本（服务端探测的 mcVersion，'unknown' 不填）
+  // 打开时预填当前服务器 MC 版本（服务端探测的 mcVersion，'unknown' 不填）
   useEffect(() => {
     if (!open) return
     if (typeof instanceMcVersion === 'string' && GAME_VERSION_RE.test(instanceMcVersion)) {
@@ -238,8 +238,8 @@ export function MarketSheet({
         )
         toast.success(
           result.overwritten
-            ? `已覆盖安装 ${result.file}（${hit.title ?? hit.slug}），已装入 ${text.emptyDir}/，重启实例后生效`
-            : `已安装 ${result.file}（${hit.title ?? hit.slug} ${version.versionNumber}），已装入 ${text.emptyDir}/，重启实例后生效`,
+            ? `已覆盖安装 ${result.file}（${hit.title ?? hit.slug}），已装入 ${text.emptyDir}/，重启服务器后生效`
+            : `已安装 ${result.file}（${hit.title ?? hit.slug} ${version.versionNumber}），已装入 ${text.emptyDir}/，重启服务器后生效`,
         )
         // 依赖不自动拉：把「还差什么」说清，用户可再到市场里搜装
         const missing = result.requiredDependencies ?? []

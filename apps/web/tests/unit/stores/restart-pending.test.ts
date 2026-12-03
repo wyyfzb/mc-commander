@@ -6,7 +6,7 @@
  *   卸载后不留残条
  * 仓储面（localStorage）是用户可改的外部输入，故损坏载荷必须逐态验证——
  * pending 为 null 会让 Object.keys 在 render 期抛错（整页白屏），为字符串/数组则会把
- * 下标或字符当实例 id 渲染出来。
+ * 下标或字符当服务器 id 渲染出来。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restartApplied, useRestartPendingStore } from '@/stores/restart-pending'
@@ -50,7 +50,7 @@ describe('restart-pending store', () => {
     expect(at!).toBeGreaterThanOrEqual(before)
   })
 
-  it('clearPending 只清指定实例，不动其他实例的待办', () => {
+  it('clearPending 只清指定服务器，不动其他服务器的待办', () => {
     const { markPending, clearPending } = useRestartPendingStore.getState()
     markPending('inst-a')
     markPending('inst-b')
@@ -58,18 +58,18 @@ describe('restart-pending store', () => {
     clearPending('inst-a')
     const pending = useRestartPendingStore.getState().pending
     expect(pending['inst-a']).toBeUndefined()
-    // 别的实例改了也还没重启，不能被一起清掉
+    // 别的服务器改了也还没重启，不能被一起清掉
     expect(pending['inst-b']).toBeTypeOf('number')
   })
 
-  it('clearPending 对不存在的实例是无操作（不产生新对象抖动）', () => {
+  it('clearPending 对不存在的服务器是无操作（不产生新对象抖动）', () => {
     useRestartPendingStore.getState().markPending('inst-a')
     const before = useRestartPendingStore.getState().pending
     useRestartPendingStore.getState().clearPending('inst-missing')
     expect(useRestartPendingStore.getState().pending).toBe(before)
   })
 
-  it('重复保存覆盖时刻（同一实例只记最近一次改动）', () => {
+  it('重复保存覆盖时刻（同一服务器只记最近一次改动）', () => {
     const { markPending } = useRestartPendingStore.getState()
     markPending('inst-a')
     const first = useRestartPendingStore.getState().pending['inst-a']
@@ -78,7 +78,7 @@ describe('restart-pending store', () => {
     expect(second!).toBeGreaterThanOrEqual(first!)
   })
 
-  it('pruneTo 丢弃已不存在的实例，保留仍存在的（卸载后不留撤不掉的残条）', () => {
+  it('pruneTo 丢弃已不存在的服务器，保留仍存在的（卸载后不留撤不掉的残条）', () => {
     const { markPending, pruneTo } = useRestartPendingStore.getState()
     markPending('inst-a')
     markPending('inst-b')
@@ -118,12 +118,12 @@ describe('restart-pending store 损坏载荷容错（逐态重建模块）', () 
     expect(() => Object.keys(store.getState().pending)).not.toThrow()
   })
 
-  it('pending 为字符串 → 归一为空表（不得把字符下标当实例 id 渲染）', async () => {
+  it('pending 为字符串 → 归一为空表（不得把字符下标当服务器 id 渲染）', async () => {
     const store = await reloadWith({ state: { pending: 'corrupt' }, version: 0 })
     expect(store.getState().pending).toEqual({})
   })
 
-  it('pending 为数组 → 归一为空表（不得把下标当实例 id）', async () => {
+  it('pending 为数组 → 归一为空表（不得把下标当服务器 id）', async () => {
     const store = await reloadWith({ state: { pending: ['a', 'b'] }, version: 0 })
     expect(store.getState().pending).toEqual({})
   })
@@ -137,7 +137,7 @@ describe('restart-pending store 损坏载荷容错（逐态重建模块）', () 
     expect(store.getState().pending).toEqual({ good: 123 })
   })
 
-  it('空键 → 剔除（无 id 的条目无法定位实例）', async () => {
+  it('空键 → 剔除（无 id 的条目无法定位服务器）', async () => {
     const store = await reloadWith({ state: { pending: { '': 123, ok: 456 } }, version: 0 })
     expect(store.getState().pending).toEqual({ ok: 456 })
   })
@@ -151,15 +151,15 @@ describe('restart-pending store 损坏载荷容错（逐态重建模块）', () 
 })
 
 /**
- * 「已生效」判定：实例的运行起点晚于置位时刻 ⇒ 那次改动已被一次重启消费。
- * 这是非当前实例的**唯一**清除路径（前端不订阅它的 status 事件），判错就是徽章永不消失
+ * 「已生效」判定：服务器的运行起点晚于置位时刻 ⇒ 那次改动已被一次重启消费。
+ * 这是非当前服务器的**唯一**清除路径（前端不订阅它的 status 事件），判错就是徽章永不消失
  * 或刚置位就被误清。
  */
 describe('restartApplied', () => {
   const mark = 1_000_000_000_000
 
-  it('运行起点晚于置位 ⇒ 已生效（实例刚重启过）', () => {
-    // 置位发生在 2 分钟前，实例只跑了 10 秒
+  it('运行起点晚于置位 ⇒ 已生效（服务器刚重启过）', () => {
+    // 置位发生在 2 分钟前，服务器只跑了 10 秒
     expect(restartApplied(mark + 120_000, 10, mark)).toBe(true)
   })
 
@@ -169,7 +169,7 @@ describe('restartApplied', () => {
 
   /* 未运行时服务端报 uptime=0：now-0 恒大于置位时刻，旧判据会据此抹掉徽章。
      判据归本函数，不靠调用方的 isRunning 门控——否则单独调用它得出的「已生效」与自述语义相反 */
-  it('uptime 为 0（实例未运行）⇒ 一律不判已生效，与距置位多久无关', () => {
+  it('uptime 为 0（服务器未运行）⇒ 一律不判已生效，与距置位多久无关', () => {
     expect(restartApplied(mark + 1000, 0, mark)).toBe(false)
     expect(restartApplied(mark + 3000, 0, mark)).toBe(false)
     expect(restartApplied(mark + 86_400_000, 0, mark)).toBe(false)

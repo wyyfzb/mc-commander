@@ -2,7 +2,7 @@
  * 部署进度兜底与重复部署门控测试：
  * - 刷新/挂载兜底：服务端报告在途 → 恢复部署进度视图，不回落步骤①
  * - 空态收敛：服务端转为空态（部署完成/15 分钟死快照超时）→ 进度视图与轮询一起停下
- * - 重复部署门控：服务端在途 → 实例页「部署新实例」入口禁用；门控信号由
+ * - 重复部署门控：服务端在途 → 服务器页「部署新服务器」入口禁用；门控信号由
  *   HTTP 快照与 WS deployProgress 两个通道同生命周期维护（终态即释放）
  * - 断线轮询：socket 未连接且进度视图在展示时按 FALLBACK_POLL_INTERVAL_MS 轮询
  *   （冷启动从未连上也照轮询）；WS 已连接时不轮询（WS 为进度主通道）
@@ -57,7 +57,7 @@ function renderDialog() {
   )
 }
 
-/** 实例页（含部署向导：同屏两个兜底查询观察者，共用同一条 query 缓存） */
+/** 服务器页（含部署向导：同屏两个兜底查询观察者，共用同一条 query 缓存） */
 function renderInstancesPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createMemoryRouter(
@@ -271,14 +271,14 @@ describe('部署进度兜底', () => {
 })
 
 describe('重复部署门控', () => {
-  it('实例页：服务端报告在途 → 「部署新实例」入口禁用，向导不再可打开', async () => {
+  it('服务器页：服务端报告在途 → 「部署新服务器」入口禁用，向导不再可打开', async () => {
     deployStatusImpl = () => Promise.resolve(IN_FLIGHT)
     renderInstancesPage()
 
     const blocked = await screen.findByRole('button', { name: '已有部署在进行中' })
     expect(blocked).toBeDisabled()
     // 同屏可见恢复后的进度横幅（服务端真值，不是回落空态）
-    expect(await screen.findByText(/有实例正在部署/)).toBeInTheDocument()
+    expect(await screen.findByText(/有服务器正在部署/)).toBeInTheDocument()
   })
 
   it('本地本轮尚未结束时（新会话）：兜底快照直接进入进度视图，无部署入口', async () => {
@@ -298,7 +298,7 @@ describe('重复部署门控', () => {
     // 先让挂载兜底快照（空态）落定：此后只有 WS 报在途
     await waitFor(() => expect(spy).toHaveBeenCalled())
     await act(async () => {})
-    expect(await screen.findByRole('button', { name: '部署新实例' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: '部署新服务器' })).toBeEnabled()
 
     act(() => {
       useDeployStore.getState().applyDeployProgress({
@@ -340,8 +340,8 @@ describe('重复部署门控', () => {
       })
     })
 
-    expect(screen.getByRole('button', { name: '部署新实例' })).toBeEnabled()
-    expect(screen.queryByText(/有实例正在部署/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '部署新服务器' })).toBeEnabled()
+    expect(screen.queryByText(/有服务器正在部署/)).not.toBeInTheDocument()
   })
 
   it('本页自己的部署结束（POST 已响应）后门控解除，服务端残留快照不会永久禁用入口', async () => {
@@ -370,7 +370,7 @@ describe('重复部署门控', () => {
 
 /**
  * 兜底查询自身的新鲜度策略：它每次挂载都要问一次服务端真值（刷新页面、从别的
- * 路由切回实例页），吃全局 10s staleTime 会让「切走再切回」在新鲜期内复用缓存、
+ * 路由切回服务器页），吃全局 10s staleTime 会让「切走再切回」在新鲜期内复用缓存、
  * 拿不到这期间变化的在途状态。此组用与生产同值的 client，锁住该查询 staleTime 0。
  */
 describe('兜底查询新鲜度', () => {

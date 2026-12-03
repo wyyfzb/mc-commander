@@ -105,7 +105,7 @@ const server = setupServer(
       { status: overwrite ? 200 : 201 },
     )
   }),
-  // 冲突实例：固定返回 40912（错误码传播验证）
+  // 冲突服务器：固定返回 40912（错误码传播验证）
   http.post('*/api/v1/instances/inst2/plugins/upload', () =>
     HttpResponse.json(
       {

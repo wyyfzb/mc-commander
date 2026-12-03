@@ -1,6 +1,6 @@
 /**
- * InstancesPage · 实例隔离说明的载体
- * 该说明与单实例时的部署引导块是同一条信息，做成常驻信息条等于在首屏重复一遍、还固定占一行高度。
+ * InstancesPage · 服务器隔离说明的载体
+ * 该说明与单服务器时的部署引导块是同一条信息，做成常驻信息条等于在首屏重复一遍、还固定占一行高度。
  * 它降级为页头描述行的信息入口（Popover），因此这里守两条：
  * - 正文不再常驻该文案（否则「降级」没发生）
  * - 点按 / 键盘打开入口仍能拿到完整信息（否则是信息丢失，不是降级）
@@ -57,48 +57,50 @@ beforeEach(() => {
   })
 })
 
-describe('InstancesPage · 实例隔离说明', () => {
+describe('InstancesPage · 服务器隔离说明', () => {
   it('说明不常驻：正文无该文案，只在页头描述行留一个信息入口', async () => {
     renderPage()
-    await screen.findByText(/已安装 1 个实例/)
+    await screen.findByText(/已安装 1 个服务器/)
 
-    // 断言带前缀的整条文案：单实例时右栏部署引导块仍写着后半句（同一条信息），
+    // 断言带前缀的整条文案：单服务器时右栏部署引导块仍写着后半句（同一条信息），
     // 常驻条与它重复正是被撤掉的原因——故不能只匹配「独立目录 / 端口 / Java 版本」
-    expect(screen.queryByText(/实例隔离：/)).not.toBeInTheDocument()
-    expect(screen.getByText(/独立目录 \/ 端口 \/ Java 版本，切换实例互不影响/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '实例隔离说明' })).toBeInTheDocument()
+    expect(screen.queryByText(/服务器隔离：/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/独立目录 \/ 端口 \/ Java 版本，切换服务器互不影响/),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '服务器隔离说明' })).toBeInTheDocument()
   })
 
   it('信息不丢：点按入口即可读到原有全部要点（独立目录端口Java版本 / 顶栏切换 / 互不影响）', async () => {
     renderPage()
     const user = userEvent.setup()
-    const trigger = await screen.findByRole('button', { name: '实例隔离说明' })
+    const trigger = await screen.findByRole('button', { name: '服务器隔离说明' })
 
     await user.click(trigger)
 
-    const hint = await screen.findByRole('dialog', { name: '实例隔离说明' })
-    expect(hint).toHaveTextContent('每个实例独立目录 / 端口 / Java 版本')
-    expect(hint).toHaveTextContent('切换实例只需在顶栏选择')
+    const hint = await screen.findByRole('dialog', { name: '服务器隔离说明' })
+    expect(hint).toHaveTextContent('每个服务器独立目录 / 端口 / Java 版本')
+    expect(hint).toHaveTextContent('切换服务器只需在顶栏选择')
     expect(hint).toHaveTextContent('互不影响')
   })
 
   it('键盘可达：焦点落到入口上按 Enter 即打开，Escape 关闭（不依赖鼠标悬停）', async () => {
     renderPage()
     const user = userEvent.setup()
-    await screen.findByRole('button', { name: '实例隔离说明' })
+    await screen.findByRole('button', { name: '服务器隔离说明' })
 
     await user.tab()
-    const trigger = screen.getByRole('button', { name: '实例隔离说明' })
+    const trigger = screen.getByRole('button', { name: '服务器隔离说明' })
     expect(trigger).toHaveFocus()
 
     await user.keyboard('{Enter}')
-    expect(await screen.findByRole('dialog', { name: '实例隔离说明' })).toHaveTextContent(
-      '实例隔离：每个实例独立目录 / 端口 / Java 版本',
+    expect(await screen.findByRole('dialog', { name: '服务器隔离说明' })).toHaveTextContent(
+      '服务器隔离：每个服务器独立目录 / 端口 / Java 版本',
     )
 
     await user.keyboard('{Escape}')
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: '实例隔离说明' })).not.toBeInTheDocument(),
+      expect(screen.queryByRole('dialog', { name: '服务器隔离说明' })).not.toBeInTheDocument(),
     )
   })
 })

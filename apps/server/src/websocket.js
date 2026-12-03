@@ -61,6 +61,8 @@ export const WSEvents = {
   // 用户取消升级：与 failed 分开（取消不是故障，通知中心按严重度分档）
   UPGRADE_CANCELLED: 'upgradeCancelled',
   SYSTEM_STATS_UPDATE: 'systemStatsUpdate',
+  // 收件箱变化信号（admin-only）：不带正文/计数/eventId，客户端收到即重取 REST
+  NOTIFICATIONS_CHANGED: 'notificationsChanged',
   ERROR: 'error',
 };
 
@@ -909,10 +911,10 @@ export function setupWebSocket(wss, serverManager) {
   const broadcastAllThrottle = new Map();
   const BROADCAST_ALL_THROTTLE_MS = 15_000;
 
-  function broadcastAll(type, data) {
+  function broadcastAll(type, data, { immediate = false } = {}) {
     const now = Date.now();
-    const lastSent = broadcastAllThrottle.get(type) || 0;
-    if (now - lastSent < BROADCAST_ALL_THROTTLE_MS) return;
+    const lastSent = broadcastAllThrottle.get(type) ?? -Infinity;
+    if (!immediate && now - lastSent < BROADCAST_ALL_THROTTLE_MS) return;
     broadcastAllThrottle.set(type, now);
     observeWsPayload(type, data);
     const message = JSON.stringify({
@@ -924,8 +926,14 @@ export function setupWebSocket(wss, serverManager) {
     fanOut(message, { type, includeUnsubscribed: true });
   }
 
+  let lastDeployProgress;
   serverManager.on(WSEvents.DEPLOY_PROGRESS, (data) => {
-    broadcastAll(WSEvents.DEPLOY_PROGRESS, data);
+    // 只节流同阶段的进度；阶段切换决定取消入口，终态负责释放页面的部署门控。
+    const immediate =
+      lastDeployProgress?.instanceId !== data?.instanceId ||
+      lastDeployProgress?.stage !== data?.stage;
+    lastDeployProgress = data;
+    broadcastAll(WSEvents.DEPLOY_PROGRESS, data, { immediate });
     // 部署终态转通知事件：deployProgress 本身高频不落库，完成/失败/取消仅此一次，
     // 落库后通知中心可见且断线补齐覆盖（用户离开向导后唯一得知结果的方式）
     if (data?.stage === 'complete') {
@@ -958,9 +966,26 @@ export function setupWebSocket(wss, serverManager) {
     }
   });
 
+  /**
+   * 收件箱变化信号：只告诉 admin「去重取 REST」。
+   * 不带 eventId ⇒ 不推进任何实例的 lastEventId；不带正文/计数 ⇒ 读权限只有 REST 一处；
+   * includeUnsubscribed ⇒ 未订阅任何实例的连接也能收到。
+   * reason=read 表示只是读状态变了（没有新事实），客户端据此不补播提醒。
+   * 同一 tick 的多次写入由通知总线合并成一次调用（尾发在各写入提交之后）。
+   */
+  function broadcastNotificationsChanged(reason = 'new') {
+    const message = JSON.stringify({
+      type: WSEvents.NOTIFICATIONS_CHANGED,
+      data: { reason: reason === 'read' ? 'read' : 'new' },
+      timestamp: Date.now(),
+    });
+    fanOut(message, { type: WSEvents.NOTIFICATIONS_CHANGED, includeUnsubscribed: true });
+  }
+
   return {
     broadcast,
     broadcastAll,
+    broadcastNotificationsChanged,
     WSEvents,
     ClientMessages,
     startSystemStatsBroadcast,

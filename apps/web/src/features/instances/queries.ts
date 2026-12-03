@@ -1,9 +1,9 @@
 /**
- * 实例/部署域 TanStack Query hooks
+ * 服务器/部署域 TanStack Query hooks
  * - useServerVersions：版本列表（类型切换时按需拉取；5 分钟 stale）
  * - useDeployInstance：部署 mutation（10 分钟超时长请求；进度走 WS deploy store）
- * - useUninstallInstance：卸载 mutation（成功后失效实例列表；实例名确认由服务端强制）
- * - useUpdateInstance：更新实例配置（成功后失效实例详情与列表）
+ * - useUninstallInstance：卸载 mutation（成功后失效服务器列表；服务器名确认由服务端强制）
+ * - useUpdateInstance：更新服务器配置（成功后失效服务器详情与列表）
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queries'
@@ -27,7 +27,7 @@ export function useServerVersions(type: string) {
   })
 }
 
-/** 部署新实例（长请求；进度由 WS deployProgress 驱动，见 src/stores/deploy.ts） */
+/** 部署新服务器（长请求；进度由 WS deployProgress 驱动，见 src/stores/deploy.ts） */
 export function useDeployInstance() {
   const config = useConnectionStore()
   return useMutation({
@@ -52,8 +52,8 @@ export function useUpdateInstance() {
   })
 }
 
-/** 卸载实例；成功后失效实例列表与当前实例状态。
- *  实例名确认与「无备份不可恢复」确认都由服务端裁决，调用方按 409 提示补确认。 */
+/** 卸载服务器；成功后失效服务器列表与当前服务器状态。
+ *  服务器名确认与「无备份不可恢复」确认都由服务端裁决，调用方按 409 提示补确认。 */
 export function useUninstallInstance() {
   const config = useConnectionStore()
   const queryClient = useQueryClient()

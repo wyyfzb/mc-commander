@@ -223,7 +223,7 @@ describe('usePlayersUiStore persist（筛选状态记忆）', () => {
     expect(stored.state).not.toHaveProperty('detail')
   })
 
-  it('切换实例重置筛选（resetForInstance 同步清除持久化值）', () => {
+  it('切换服务器重置筛选（resetForInstance 同步清除持久化值）', () => {
     usePlayersUiStore.getState().setFilter({ q: 'Steve' })
     usePlayersUiStore.getState().resetForInstance()
 

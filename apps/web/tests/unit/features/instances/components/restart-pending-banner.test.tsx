@@ -1,9 +1,9 @@
 /**
  * RestartPendingBanner 测试：
- * 汇总横幅只说「哪几台有待生效的改动 + 怎么让它生效」，逐台的注明由实例卡片徽章承担。
- * 覆盖：空集不渲染 / 措辞覆盖推送（不再说「启动配置」）/ 多实例并列 /
+ * 汇总横幅只说「哪几台有待生效的改动 + 怎么让它生效」，逐台的注明由服务器卡片徽章承担。
+ * 覆盖：空集不渲染 / 措辞覆盖推送（不再说「启动配置」）/ 多服务器并列 /
  * 列表里已不存在的条目被丢弃 / 列表还没加载完时不清（否则会误删有效待办）/ 名字取不到回退 id。
- * 虚构实例名，严禁真实服务器信息。
+ * 虚构服务器名，严禁真实服务器信息。
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
@@ -41,7 +41,7 @@ describe('RestartPendingBanner', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('措辞是「设置已修改」：实时推送与启动配置同属本集合，说「启动配置」对前者是假陈述', async () => {
+  it('措辞是「设置已修改」，不是窄义的「启动配置」', async () => {
     useRestartPendingStore.setState({ pending: { alpha: Date.now() } })
     render(<RestartPendingBanner instances={[alpha, beta]} />)
 
@@ -62,7 +62,7 @@ describe('RestartPendingBanner', () => {
     ).toBeInTheDocument()
   })
 
-  it('列表里已不存在的实例被丢弃：卸载后其 started 事件永不再来，不清就是一条撤不掉的横幅', async () => {
+  it('列表里已不存在的服务器被丢弃：卸载后其 started 事件永不再来，不清就是一条撤不掉的横幅', async () => {
     useRestartPendingStore.setState({ pending: { alpha: Date.now(), ghost: Date.now() } })
     render(<RestartPendingBanner instances={[alpha, beta]} />)
 

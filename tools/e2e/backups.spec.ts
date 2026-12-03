@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test'
 
 /**
- * 备份页 E2E（数据源：同目录 mock-server.mjs，备份/实例数据为结构占位虚构内容）
+ * 备份页 E2E（数据源：同目录 mock-server.mjs，备份/服务器数据为结构占位虚构内容）
  *
- * 备份是侧栏一级的实例级页面（与 玩家/世界/文件/插件/任务 同构），不再是设置子页。
+ * 备份是侧栏一级的服务器级页面（与 玩家/世界/文件/插件/任务 同构），不再是设置子页。
  * 页面级标题由 PageHeader 的 h2 承担，列表区块标题是 h3。
  */
 
@@ -51,32 +51,64 @@ test.describe('备份页', () => {
     // 立即备份 → creating 行 + toast
     await page.getByRole('button', { name: '立即备份' }).click()
     await expect(page.getByText('备份任务已启动')).toBeVisible()
-    // 恢复确认（B3 危险弹窗：红色警示 + 输入实例名确认）
+    // 恢复确认（B3 危险弹窗：红色警示 + 输入服务器名确认）
     await page.getByRole('button', { name: '手动备份 恢复' }).click()
     await expect(page.getByRole('heading', { name: '恢复备份（危险操作）' })).toBeVisible()
     await expect(page.getByText(/覆盖当前世界数据，且不可撤销/)).toBeVisible()
 
-    // 取消路径：不输入名字时确认按钮禁用（实例名确认是服务端强制的同一道闸门）
+    // 取消路径：不输入名字时确认按钮禁用（服务器名确认是服务端强制的同一道闸门）
     await expect(page.getByRole('button', { name: '恢复到「手动备份」' })).toBeDisabled()
     await page.getByRole('button', { name: '取消' }).click()
     await expect(page.getByRole('heading', { name: '恢复备份（危险操作）' })).toHaveCount(0)
 
-    // 确认路径：输入实例名 → 请求体必须带 confirmName（服务端按实例名强制校验；
+    // 确认路径：输入服务器名 → 请求体必须带 confirmName（服务端按服务器名强制校验；
     // mock 与真实服务端同语义，缺名会回 400 40017）
     await page.getByRole('button', { name: '手动备份 恢复' }).click()
     const restoreReq = page.waitForRequest(
       (r) => /\/api\/v1\/backups\/\d+\/restore$/.test(r.url()) && r.method() === 'POST',
     )
-    await page.getByLabel(/输入实例名/).fill('E2E 演示实例')
+    await page.getByLabel(/输入服务器名/).fill('E2E 演示服务器')
     await page.getByRole('button', { name: '恢复到「手动备份」' }).click()
     const req = await restoreReq
-    expect(req.postDataJSON()).toEqual({ confirmName: 'E2E 演示实例' })
+    expect(req.postDataJSON()).toEqual({ confirmName: 'E2E 演示服务器' })
     await expect(page.getByText('恢复已开始，完成后请启动服务器生效')).toBeVisible()
     await expect(page.getByRole('heading', { name: '恢复备份（危险操作）' })).toBeHidden()
     await maybeShot(page, 'backups-page-dark.png')
   })
 
-  test('归档快照（来自已卸载实例）可见且可挂载到本实例', async ({ page }) => {
+  test('上一代存档回退：确认后覆盖并提示安全副本', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/backups')
+
+    await expect(page.getByRole('heading', { name: '上一代存档回退' })).toBeVisible()
+    await expect(page.getByText('当前 level.dat', { exact: true })).toBeVisible()
+    await expect(page.getByText('上一代 level.dat_old', { exact: true })).toBeVisible()
+
+    await page.getByRole('button', { name: '用上一代存档恢复' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByText('用上一代存档恢复？')).toBeVisible()
+    await dialog.getByRole('button', { name: '覆盖并回退' }).click()
+
+    await expect(page.getByText(/已回退上一代存档/)).toBeVisible()
+    await expect(page.getByText(/level\.dat\.before-rollback-/)).toBeVisible()
+  })
+
+  test('从异常入口带 rollback=1 进来：回退卡自动滚进视口', async ({ page }) => {
+    await setupConnection(page)
+    // 矮视口保证回退卡在首屏之外——否则「在视口内」不能证明滚动发生过
+    await page.setViewportSize({ width: 900, height: 480 })
+    await page.goto('/backups')
+    const rollback = page.locator('#world-rollback')
+    await expect(rollback).not.toBeInViewport()
+
+    // instance 参数只表达一次性的「从哪台来」：消费后要从地址栏消失，
+    // 否则用户之后在顶栏切服务器会被它拽回原处
+    await page.goto('/backups?rollback=1&instance=e2e-demo')
+    await expect(rollback).toBeInViewport()
+    await expect(page).not.toHaveURL(/instance=/)
+  })
+
+  test('归档快照（来自已卸载服务器）可见且可挂载到本服务器', async ({ page }) => {
     await setupConnection(page)
     // 按域复位 mock 的归档状态（同轮 webServer 共享一个 mock 进程；不传 only 的全量复位
     // 会清掉并行升级用例的在途升级态）
@@ -86,17 +118,17 @@ test.describe('备份页', () => {
     const archive = 'paper-1a2b3c4d'
     await expect(page.getByText('归档快照（未建立索引）')).toBeVisible()
     await expect(page.getByText(archive)).toBeVisible()
-    await expect(page.getByText(/来自已卸载实例/)).toBeVisible()
+    await expect(page.getByText(/来自已卸载服务器/)).toBeVisible()
     await expect(page.getByText(/可挂载 2\/3 份/)).toBeVisible()
 
     // 挂载：二次确认讲清后果（不动磁盘 + 无第二份副本 + 计入配额受保留策略约束），
     // 确认后 toast 报挂载与跳过份数
-    await page.getByRole('button', { name: /挂载到本实例/ }).click()
+    await page.getByRole('button', { name: /挂载到本服务器/ }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toContainText(archive)
     await expect(dialog).toContainText('原归档目录不会被复制或移动')
     await expect(dialog).toContainText('删除这些条目会删除磁盘上的原归档快照')
-    await expect(dialog).toContainText('计入本实例的备份配额')
+    await expect(dialog).toContainText('计入本服务器的备份配额')
     await dialog.getByRole('button', { name: '挂载' }).click()
 
     await expect(page.getByText(/已挂载 2 份归档快照/)).toBeVisible()
@@ -114,13 +146,13 @@ test.describe('备份页', () => {
     await expect(page).toHaveURL(/\/tasks$/)
   })
 
-  /* 归档快照是**面板级**资产（清点端点不带实例），不属于任何一台服务器。
+  /* 归档快照是**面板级**资产（清点端点不带服务器），不属于任何一台服务器。
      卸载最后一台之后，「已保留 N 份备份」这句话的唯一出口就在这里——它若跟着
-     实例空态一起消失，用户就没有任何办法看到那些快照 */
-  test('一台实例都没有时：归档快照仍然可见，但不给挂载按钮', async ({ page }) => {
+     服务器空态一起消失，用户就没有任何办法看到那些快照 */
+  test('一台服务器都没有时：归档快照仍然可见，但不给挂载按钮', async ({ page }) => {
     await setupConnection(page)
     await page.request.post('/api/v1/mock/reset', { data: { only: 'archive' } })
-    // 让实例列表返回空：这是「卸载完最后一台」的真实形态
+    // 让服务器列表返回空：这是「卸载完最后一台」的真实形态
     await page.route('**/api/v1/instances', (route) =>
       route.fulfill({
         status: 200,
@@ -137,11 +169,11 @@ test.describe('备份页', () => {
 
     await page.goto('/backups')
 
-    await expect(page.getByText('暂无服务器实例')).toBeVisible()
+    await expect(page.locator('#main-content').getByText('暂无服务器')).toBeVisible()
     await expect(page.getByText('归档快照（未建立索引）')).toBeVisible()
     await expect(page.getByText('paper-1a2b3c4d')).toBeVisible()
-    // 没有目标实例可登记，挂载按钮不能出现（点了必然失败）
-    await expect(page.getByRole('button', { name: /挂载到本实例/ })).toHaveCount(0)
-    await expect(page.getByText(/挂载需要先有一台实例/)).toBeVisible()
+    // 没有目标服务器可登记，挂载按钮不能出现（点了必然失败）
+    await expect(page.getByRole('button', { name: /挂载到本服务器/ })).toHaveCount(0)
+    await expect(page.getByText(/挂载需要先有一台服务器/)).toBeVisible()
   })
 })

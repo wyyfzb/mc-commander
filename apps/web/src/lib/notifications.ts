@@ -62,7 +62,7 @@ export interface AppNotification {
   timestamp: number
   count: number
   read: boolean
-  /** 关联实例（server 类事件携带；通知条目据此跳转实例页） */
+  /** 关联服务器（server 类事件携带；通知条目据此跳转服务器页） */
   instanceId?: string
   /**
    * 服务端事件身份（`evt-<notification_events.id>-<事件内序号>`）。
@@ -131,19 +131,6 @@ export const NOTIFICATION_TYPE_META: Record<
 export const NOTIFICATION_TYPE_ORDER: NotificationType[] = Object.keys(
   NOTIFICATION_TYPE_META,
 ) as NotificationType[]
-
-/** critical 类：不参与聚合，每次都独立通知 */
-const CRITICAL_TYPES: ReadonlySet<NotificationType> = new Set([
-  'serverCrash',
-  'circuitBreaker',
-  'backupFailed',
-  'restoreFailed',
-  'taskFailed',
-  'webhookFailed',
-  'deployFailed',
-  'upgradeFailed',
-  'worldUpgradeFailed',
-])
 
 /** 告警类型集合（阈值跃迁语义，需 _activeAlerts 状态机） */
 export type AlertType = 'lowTps' | 'highCpu' | 'highMemory' | 'highDisk' | 'criticalDisk'
@@ -326,14 +313,14 @@ export function buildNotifications(
         },
       ]
     }
-    // 长任务终态：部署完成前实例未入库，实例名由 payload 携带；
+    // 长任务终态：部署完成前服务器未入库，服务器名由 payload 携带；
     // 升级终态的服务端 payload 同样补了 instanceName
     case 'deployComplete':
       return [
         {
           type: 'deployComplete',
           category: 'server',
-          content: `实例「${String(d.instanceName ?? '未命名')}」部署完成`,
+          content: `服务器「${String(d.instanceName ?? '未命名')}」部署完成`,
         },
       ]
     case 'deployFailed':
@@ -341,7 +328,7 @@ export function buildNotifications(
         {
           type: 'deployFailed',
           category: 'server',
-          content: `实例「${String(d.instanceName ?? '未命名')}」部署失败：${String(d.error || '未知错误')}`,
+          content: `服务器「${String(d.instanceName ?? '未命名')}」部署失败：${String(d.error || '未知错误')}`,
         },
       ]
     case 'deployCancelled':
@@ -350,7 +337,7 @@ export function buildNotifications(
         {
           type: 'deployCancelled',
           category: 'server',
-          content: `实例「${String(d.instanceName ?? '未命名')}」部署已取消${d.error ? `：${String(d.error)}` : ''}`,
+          content: `服务器「${String(d.instanceName ?? '未命名')}」部署已取消${d.error ? `：${String(d.error)}` : ''}`,
         },
       ]
     case 'upgradeComplete':
@@ -358,7 +345,7 @@ export function buildNotifications(
         {
           type: 'upgradeComplete',
           category: 'server',
-          content: `实例「${String(d.instanceName ?? '未命名')}」升级完成`,
+          content: `服务器「${String(d.instanceName ?? '未命名')}」升级完成`,
         },
       ]
     case 'upgradeFailed':
@@ -366,7 +353,7 @@ export function buildNotifications(
         {
           type: 'upgradeFailed',
           category: 'server',
-          content: `实例「${String(d.instanceName ?? '未命名')}」${String(d.detail || '升级失败')}`,
+          content: `服务器「${String(d.instanceName ?? '未命名')}」${String(d.detail || '升级失败')}`,
         },
       ]
     case 'upgradeCancelled':
@@ -375,7 +362,7 @@ export function buildNotifications(
         {
           type: 'upgradeCancelled',
           category: 'server',
-          content: `实例「${String(d.instanceName ?? '未命名')}」${String(d.detail || '升级已取消')}`,
+          content: `服务器「${String(d.instanceName ?? '未命名')}」${String(d.detail || '升级已取消')}`,
         },
       ]
     // 备份/恢复取消走显式分支（不落 BACKUP_CONTENT 静态表）：恢复取消的
@@ -529,134 +516,4 @@ export function buildAlertNotifications(
   }
 
   return { notifications, activeAlerts: next }
-}
-
-/**
- * 聚合去重：
- * - 内容聚合：同类型同内容 60s → count++
- * - 实体聚合：`type|玩家名（或内容冒号前缀）` 30s → count++
- * - critical 类不聚合
- * 返回新的通知列表（不可变更新；命中条目的 count/timestamp 已更新）
- */
-export function aggregateNotifications(
-  existing: AppNotification[],
-  incoming: Omit<AppNotification, 'id' | 'timestamp' | 'count' | 'read'>,
-  now: number,
-): AppNotification[] {
-  if (CRITICAL_TYPES.has(incoming.type)) {
-    return [
-      { ...incoming, id: crypto.randomUUID(), timestamp: now, count: 1, read: false },
-      ...existing,
-    ]
-  }
-
-  // 内容聚合键（60s 窗口）
-  const contentKey = `${incoming.type}|${incoming.content}`
-  const contentHit = existing.find(
-    (n) => `${n.type}|${n.content}` === contentKey && now - n.timestamp < 60_000,
-  )
-  if (contentHit) {
-    return existing.map((n) =>
-      n.id === contentHit.id ? { ...n, count: n.count + 1, timestamp: now } : n,
-    )
-  }
-
-  // 实体聚合键（30s 窗口）：玩家名优先，其次内容冒号前缀
-  const playerName = incoming.content.split(' ')[0]
-  const entityKey = playerName
-    ? `${incoming.type}|${playerName}`
-    : `${incoming.type}|${incoming.content.split(':')[0] ?? incoming.content}`
-  const entityHit = existing.find((n) => {
-    const nName = n.content.split(' ')[0]
-    const nKey = nName ? `${n.type}|${nName}` : `${n.type}|${n.content.split(':')[0] ?? n.content}`
-    return nKey === entityKey && now - n.timestamp < 30_000
-  })
-  if (entityHit) {
-    return existing.map((n) =>
-      n.id === entityHit.id ? { ...n, count: n.count + 1, timestamp: now } : n,
-    )
-  }
-
-  return [
-    { ...incoming, id: crypto.randomUUID(), timestamp: now, count: 1, read: false },
-    ...existing,
-  ]
-}
-
-/** 通知持久化上限（200 条；每 5 分钟清理到 100 条） */
-export const MAX_PERSISTED_NOTIFICATIONS = 200
-export const CLEANUP_TARGET = 100
-
-export function trimNotifications(
-  list: AppNotification[],
-  limit = MAX_PERSISTED_NOTIFICATIONS,
-): AppNotification[] {
-  return list.length > limit ? list.slice(0, limit) : list
-}
-
-/**
- * 跨标签合并（多标签页各自持有内存副本、每次变更整体写回，会互相覆盖）：
- * - 身份：优先 `eventKey`（服务端事件身份，同一事件在各标签页携带同一个值），
- *   没有它的条目退回 `id`。条目 `id` 是各标签页各自 randomUUID 出来的，
- *   只按 id 合并会把「同一条事件的两份副本」当成两条独立条目留下
- * - 同身份：保留先到者（本地）的 id/内容，read 取并集、count/timestamp 取较大值
- *   （三者都只单调增长，取并集即不回退）
- * - 严格早于 `clearedAt` 的条目剔除：清空是唯一「删」语义，没有这个墓碑，
- *   另一标签内存里的旧副本会在它下次写回时把已清空的列表复活。
- *   比较取严格小于而非小于等于——清空与新通知可能落在同一毫秒，用 `<=` 会把
- *   清空后立刻产生的通知一并吞掉（代价是该毫秒内既有的条目理论上可被旧副本带回，
- *   窗口 1ms 且要求用户在同一毫秒内既收到通知又清空，按可忽略处理；
- *   客户端时钟回拨同样会让新条目落入清空点之前而被剔除，不另设防护）
- * - 顺序：本标签顺序为基准（运行期顺序即「新在前」，聚合只抬计数不挪位，
- *   重排会让正在看抽屉的用户看到列表自己跳动），本标签没有的远端条目排在最前
- */
-export function mergeNotifications(
-  local: AppNotification[],
-  remote: AppNotification[],
-  clearedAt = 0,
-  limit = MAX_PERSISTED_NOTIFICATIONS,
-): AppNotification[] {
-  const identity = (n: AppNotification) => (n.eventKey ? `k:${n.eventKey}` : `i:${n.id}`)
-  const absorb = (a: AppNotification, b: AppNotification): AppNotification => ({
-    ...a,
-    read: a.read || b.read,
-    count: Math.max(a.count, b.count),
-    timestamp: Math.max(a.timestamp, b.timestamp),
-  })
-
-  const merged: AppNotification[] = []
-  const at = new Map<string, number>()
-  const addLocal = (n: AppNotification) => {
-    if (n.timestamp < clearedAt) return
-    const key = identity(n)
-    const hit = at.get(key)
-    if (hit === undefined) {
-      at.set(key, merged.length)
-      merged.push(n)
-      return
-    }
-    merged[hit] = absorb(merged[hit]!, n)
-  }
-  for (const n of local) addLocal(n)
-
-  const ahead: AppNotification[] = []
-  const aheadAt = new Map<string, number>()
-  for (const n of remote) {
-    if (n.timestamp < clearedAt) continue
-    const key = identity(n)
-    const hit = at.get(key)
-    if (hit !== undefined) {
-      merged[hit] = absorb(merged[hit]!, n)
-      continue
-    }
-    const aheadHit = aheadAt.get(key)
-    if (aheadHit === undefined) {
-      aheadAt.set(key, ahead.length)
-      ahead.push(n)
-      continue
-    }
-    ahead[aheadHit] = absorb(ahead[aheadHit]!, n)
-  }
-
-  return [...ahead, ...merged].slice(0, limit)
 }

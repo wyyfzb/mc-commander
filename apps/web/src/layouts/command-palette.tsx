@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
+  BellRing,
   CalendarClock,
   CircleAlert,
   CircleHelp,
@@ -20,7 +21,6 @@ import {
   Sun,
   Terminal,
   Users,
-  Webhook,
   type LucideIcon,
 } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -59,7 +59,7 @@ import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
  * CommandPalette —— Cmd+K 全局命令面板
  * 能力：页面跳转 / 主题切换 / 命令域（预设快捷命令经命令总线执行）
  * / 玩家搜索、给予/传送/封禁快捷入口
- * / 实例操作（重启/备份/停止：破坏性操作二次确认，备份直接执行）
+ * / 服务器操作（重启/备份/停止：破坏性操作二次确认，备份直接执行）
  */
 
 interface PaletteAction {
@@ -87,7 +87,7 @@ export function CommandPalette() {
   const isInstanceRunning = useServerStore((s) => s.status?.isRunning ?? false)
   const openPlayerDetail = usePlayersUiStore((s) => s.openPlayerDetail)
 
-  // 实例操作：重启/备份/停止；破坏性操作关面板后二次确认
+  // 服务器操作：重启/备份/停止；破坏性操作关面板后二次确认
   const queryClient = useQueryClient()
   const config = useConnectionStore()
   const stopMutation = useStopInstance()
@@ -183,10 +183,10 @@ export function CommandPalette() {
       run: () => go('/files'),
     },
     {
-      label: '任务',
+      label: '定时任务',
       icon: CalendarClock,
       hint: '/tasks',
-      keywords: 'tasks 定时 cron 自动化',
+      keywords: 'tasks 任务 定时 cron 自动化',
       run: () => go('/tasks'),
     },
     {
@@ -206,33 +206,33 @@ export function CommandPalette() {
       run: () => go('/plugins'),
     },
     {
-      label: '实例',
+      label: '服务器',
       icon: Server,
       hint: '/instances',
-      keywords: 'instances 部署 服务器',
+      keywords: 'instances 服务器 部署 服务器 服务器管理',
       run: () => go('/instances'),
     },
     {
-      /* 与侧栏同名的「全局总览」：命令面板少这一条，用户按名字搜不到一个明明在侧栏里
+      /* 与侧栏同名的「服务器总览」：命令面板少这一条，用户按名字搜不到一个明明在侧栏里
          存在的页面，只能以为它没有 */
-      label: '全局总览',
+      label: '服务器总览',
       icon: LayoutGrid,
       hint: '/fleet',
-      keywords: 'fleet 全局 总览 所有实例 对比 一览',
+      keywords: 'fleet 全局总览 所有服务器 服务器 对比 一览',
       run: () => go('/fleet'),
     },
     {
-      label: 'Webhook',
-      icon: Webhook,
-      hint: '/webhooks',
-      keywords: 'webhooks 通知 推送 钩子',
-      run: () => go('/webhooks'),
+      label: '通知设置',
+      icon: BellRing,
+      hint: '/settings/notifications',
+      keywords: 'settings 设置 通知 提醒 偏好 notifications',
+      run: () => go('/settings/notifications'),
     },
     {
-      label: '审计日志',
+      label: '操作记录',
       icon: ScrollText,
       hint: '/audit',
-      keywords: 'audit 审计 操作记录 命令历史',
+      keywords: 'audit 审计日志 操作记录 命令历史',
       run: () => go('/audit'),
     },
     {
@@ -373,9 +373,9 @@ export function CommandPalette() {
             {instanceId && instanceName && (
               <>
                 <CommandSeparator />
-                <CommandGroup heading={`实例操作 · ${instanceName}`}>
+                <CommandGroup heading={`服务器操作 · ${instanceName}`}>
                   <CommandItem
-                    value={`重启实例 ${instanceName} restart 重启`}
+                    value={`重启服务器 ${instanceName} restart 重启`}
                     disabled={!isInstanceRunning}
                     onSelect={() => {
                       setOpen(false)
@@ -383,20 +383,20 @@ export function CommandPalette() {
                     }}
                   >
                     <RefreshCw className="size-4 text-mcs-info-fg" aria-hidden />
-                    重启实例 · {instanceName}
+                    重启服务器 · {instanceName}
                   </CommandItem>
                   <CommandItem
-                    value={`备份实例 ${instanceName} backup 备份 save`}
+                    value={`备份服务器 ${instanceName} backup 备份 save`}
                     onSelect={() => {
                       setOpen(false)
                       void runBackup()
                     }}
                   >
                     <CloudUpload className="size-4 text-mcs-accent-fg" aria-hidden />
-                    备份实例 · {instanceName}
+                    备份服务器 · {instanceName}
                   </CommandItem>
                   <CommandItem
-                    value={`停止实例 ${instanceName} stop 停止 shutdown`}
+                    value={`停止服务器 ${instanceName} stop 停止 shutdown`}
                     disabled={!isInstanceRunning}
                     onSelect={() => {
                       setOpen(false)
@@ -404,7 +404,7 @@ export function CommandPalette() {
                     }}
                   >
                     <Square className="size-4 text-mcs-error-fg" aria-hidden />
-                    停止实例 · {instanceName}
+                    停止服务器 · {instanceName}
                   </CommandItem>
                 </CommandGroup>
               </>
@@ -419,7 +419,7 @@ export function CommandPalette() {
           </CommandList>
         </Command>
       </CommandDialog>
-      {/* 实例操作二次确认（破坏性：重启/停止；必须在面板 Dialog 外独立挂载：
+      {/* 服务器操作二次确认（破坏性：重启/停止；必须在面板 Dialog 外独立挂载：
           面板关闭时其 children 会卸载，嵌套会连带丢掉确认弹窗） */}
       <ConfirmDialog
         open={pendingAction !== null}

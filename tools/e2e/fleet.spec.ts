@@ -1,13 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
 
 /**
- * 实例总览（/fleet）E2E
+ * 服务器总览（/fleet）E2E
  *
  * jsdom 不评估容器查询，故总览清单的列阈值只能在这里锁：同一个视口宽下，侧栏折叠与否会让
  * 内容宽差 152px，按视口断点判列的实现在这两态里必有一态判错。下面两档各自对应
  * 「内容宽不足 @2xl」与「内容宽超过 @3xl」，几何断言直接量格数与摘要行的显示态。
  *
- * mock 数据源：同目录 mock-server.mjs（1 台实例，虚构值）。
+ * mock 数据源：同目录 mock-server.mjs（1 台服务器，虚构值）。
  */
 
 /** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
@@ -33,15 +33,15 @@ async function metricColumnVisible(page: Page): Promise<boolean> {
     .evaluate((el) => getComputedStyle(el).display !== 'none')
 }
 
-test.describe('实例总览', () => {
+test.describe('服务器总览', () => {
   test('页头与汇总卡：运行台数、在线玩家、可分配余量', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/fleet')
 
-    await expect(page.getByRole('heading', { name: '实例总览' })).toBeVisible()
-    // 一屏同时给出运行台数与在线玩家（多实例用户要的是这两个数，不是逐台卡）
-    await expect(page.getByText('全部实例均已就绪')).toBeVisible()
-    await expect(page.getByText('仅统计 1 台已就绪实例')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '服务器总览' })).toBeVisible()
+    // 一屏同时给出运行台数与在线玩家（多服务器用户要的是这两个数，不是逐台卡）
+    await expect(page.getByText('全部服务器均已就绪')).toBeVisible()
+    await expect(page.getByText('仅统计 1 台已就绪服务器')).toBeVisible()
     // 余量按「整机总量 − 系统保留 − 已分配 -Xmx」算：16 GB → 可分配 14 GB，减去 4G = 10 GB
     await expect(page.getByText('已分配 4 GB，可分配 14 GB')).toBeVisible()
     await expect(page.getByText('10.0 GB')).toBeVisible()
@@ -69,22 +69,22 @@ test.describe('实例总览', () => {
     await expect(page.getByText('内存 0.0%')).toBeVisible()
   })
 
-  test('清单一台一行，实例名可点开当前实例', async ({ page }) => {
+  test('清单一台一行，服务器名可点开当前服务器', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/fleet')
 
-    const open = page.getByRole('button', { name: '打开 E2E 演示实例' })
+    const open = page.getByRole('button', { name: '打开 E2E 演示服务器' })
     await expect(open).toBeVisible()
-    // 一实例一行：表头之外只有这一行数据
+    // 一服务器一行：表头之外只有这一行数据
     await expect(page.getByRole('row')).toHaveCount(2)
-    // 该实例已是当前实例 ⇒ 行内标「当前」
-    await expect(page.getByText('当前')).toBeVisible()
+    // 该服务器已是当前服务器 ⇒ 行内标「当前」（exact：侧栏分组名「当前服务器」含该子串）
+    await expect(page.getByText('当前', { exact: true })).toBeVisible()
 
     await open.click()
     await expect(page).toHaveURL(/\/dashboard$/)
   })
 
-  test('用键盘从总览的反复退出标记定位到对应实例卡', async ({ page }) => {
+  test('用键盘从总览的反复退出标记定位到对应服务器卡', async ({ page }) => {
     await setupConnection(page)
     await page.setViewportSize({ width: 375, height: 812 })
     await page.route('**/api/v1/instances', async (route) => {
@@ -100,7 +100,7 @@ test.describe('实例总览', () => {
             {
               ...demo,
               id: 'demo-breaker',
-              name: '待排查示例实例',
+              name: '待排查示例服务器',
               isRunning: false,
               playerCount: 0,
               circuitBreakerTripped: true,
@@ -112,29 +112,29 @@ test.describe('实例总览', () => {
     })
     await page.goto('/fleet')
     const mark = page.getByRole('button', {
-      name: '查看 待排查示例实例 反复退出的实例卡',
+      name: '查看 待排查示例服务器 反复退出的服务器卡',
       exact: true,
     })
-    await page.getByRole('button', { name: '打开 待排查示例实例' }).focus()
+    await page.getByRole('button', { name: '打开 待排查示例服务器' }).focus()
     await page.keyboard.press('Tab')
     await expect(mark).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(page).toHaveURL(/\/instances$/)
-    const card = page.getByRole('group', { name: '待排查示例实例' })
+    const card = page.getByRole('group', { name: '待排查示例服务器' })
     await expect(card).toBeFocused()
     await expect(card).toBeInViewport()
   })
 
   /**
    * 容器阈值：768 视口 + 展开侧栏 ⇒ 清单区实宽约 528px < @2xl(672)。
-   * 此时四项运行指标必须收起成摘要行（否则实例名会被挤到读不出），
-   * 且摘要行必须真的显示出来——两边同时隐藏就会让这台实例的指标凭空消失。
+   * 此时四项运行指标必须收起成摘要行（否则服务器名会被挤到读不出），
+   * 且摘要行必须真的显示出来——两边同时隐藏就会让这台服务器的指标凭空消失。
    */
   test('窄容器（768 视口 + 展开侧栏）：指标列收起、摘要行顶上来', async ({ page }) => {
     await setupConnection(page)
     await page.setViewportSize({ width: 768, height: 900 })
     await page.goto('/fleet')
-    await expect(page.getByRole('button', { name: '打开 E2E 演示实例' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '打开 E2E 演示服务器' })).toBeVisible()
 
     // 内容宽不足 @2xl ⇒ 指标列不上列
     expect(await metricColumnVisible(page)).toBe(false)
@@ -157,7 +157,7 @@ test.describe('实例总览', () => {
     await setupConnection(page)
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto('/fleet')
-    await expect(page.getByRole('button', { name: '打开 E2E 演示实例' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '打开 E2E 演示服务器' })).toBeVisible()
 
     await page.getByRole('button', { name: '收起侧栏' }).click()
     await expect(page.getByRole('button', { name: '展开侧栏' })).toBeVisible()
@@ -174,7 +174,7 @@ test.describe('实例总览', () => {
     expect(overflow).toBe(0)
   })
 
-  test('空态：无实例时给部署入口，而不是一张空表', async ({ page }) => {
+  test('空态：无服务器时给部署入口，而不是一张空表', async ({ page }) => {
     await setupConnection(page)
     await page.route('**/api/v1/instances', (route) =>
       route.fulfill({
@@ -191,9 +191,9 @@ test.describe('实例总览', () => {
     )
     await page.goto('/fleet')
 
-    await expect(page.getByText('暂无已安装的实例')).toBeVisible()
-    await expect(page.getByText('还没有已安装的实例')).toBeVisible()
-    await page.getByRole('button', { name: '去实例页部署' }).click()
+    await expect(page.getByText('暂无已安装的服务器')).toBeVisible()
+    await expect(page.getByText('还没有已安装的服务器')).toBeVisible()
+    await page.getByRole('button', { name: '去服务器页部署' }).click()
     await expect(page).toHaveURL(/\/instances$/)
   })
 })

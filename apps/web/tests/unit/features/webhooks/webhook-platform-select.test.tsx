@@ -6,7 +6,7 @@
  * MSW 拦截列表与事件类型端点（结构占位虚构数据，严禁真实服务器信息）
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -173,7 +173,7 @@ describe('Webhook 渠道预设单选组', () => {
 })
 
 describe('Webhook 事件过滤「已选 N」计数', () => {
-  const EVENT_TYPES = ['player.join', 'player.leave', 'player.death', 'backup.create']
+  const EVENT_TYPES = ['player.join', 'player.leave', 'player.death', 'instance.save']
 
   beforeEach(() => {
     localStorage.clear()
@@ -185,10 +185,13 @@ describe('Webhook 事件过滤「已选 N」计数', () => {
     )
   })
 
-  it('未选事件时不显示计数（语义由「未选择 = 订阅全部事件」提示承担）', async () => {
+  it('指定事件模式未选时给出「至少选择一个事件」提示，不显示计数', async () => {
     const user = userEvent.setup()
     await openPresetGroup(user)
-    expect(within(screen.getByRole('dialog')).queryByText(/^已选 /)).not.toBeInTheDocument()
+    const dialog = screen.getByRole('dialog')
+
+    expect(within(dialog).getByText('请至少选择一个事件。')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/^已选 /)).not.toBeInTheDocument()
   })
 
   it('勾选事件后显示已选数量，随勾选/取消联动', async () => {
@@ -196,31 +199,52 @@ describe('Webhook 事件过滤「已选 N」计数', () => {
     await openPresetGroup(user)
     const dialog = screen.getByRole('dialog')
 
-    // 事件 chips 是显式 aria-pressed 开关按钮（多选集合，非互斥单选）
-    const chips = within(dialog).getAllByRole('button', { pressed: false })
-    expect(chips).toHaveLength(EVENT_TYPES.length)
-    await user.click(chips[0]!)
+    await user.click(within(dialog).getByRole('button', { name: '玩家加入' }))
     expect(within(dialog).getByText('已选 1')).toBeInTheDocument()
 
-    await user.click(chips[1]!)
+    await user.click(within(dialog).getByRole('button', { name: '玩家离开' }))
     expect(within(dialog).getByText('已选 2')).toBeInTheDocument()
 
     // 取消一个 → 计数回落
-    const pressed = within(dialog).getAllByRole('button', { pressed: true })
-    await user.click(pressed[0]!)
+    await user.click(within(dialog).getByRole('button', { name: '玩家加入' }))
     expect(within(dialog).getByText('已选 1')).toBeInTheDocument()
   })
 
-  it('全选后计数 = 事件类型总数，按钮翻转为「取消全选」', async () => {
+  it('「订阅全部可用事件」写入全部事件并隐藏逐项勾选，可切回指定事件', async () => {
     const user = userEvent.setup()
     await openPresetGroup(user)
     const dialog = screen.getByRole('dialog')
 
-    await user.click(within(dialog).getByRole('button', { name: '全选' }))
+    await user.click(within(dialog).getByRole('button', { name: '订阅全部可用事件' }))
 
-    expect(within(dialog).getByRole('button', { name: '取消全选' })).toBeInTheDocument()
-    const pressedCount = within(dialog).getAllByRole('button', { pressed: true }).length
-    expect(pressedCount).toBe(EVENT_TYPES.length)
+    expect(within(dialog).getByRole('button', { name: '订阅全部可用事件' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
     expect(within(dialog).getByText(`已选 ${EVENT_TYPES.length}`)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: '玩家加入' })).not.toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: '指定事件' }))
+    expect(within(dialog).getByRole('button', { name: '玩家加入' })).toBeInTheDocument()
+  })
+
+  it('「全部」模式按白名单派生提交集，而不是沿用旧数组', async () => {
+    let posted: Record<string, unknown> | null = null
+    server.use(
+      http.post('*/api/v1/webhooks', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return ok({ id: 9, ...posted, createdAt: '', updatedAt: '', instanceId: null })
+      }),
+    )
+    const user = userEvent.setup()
+    await openPresetGroup(user)
+    const dialog = screen.getByRole('dialog')
+
+    await user.type(within(dialog).getByLabelText(/名称/), '演示通道')
+    await user.type(within(dialog).getByLabelText(/URL/), 'https://example.com/hook')
+    await user.click(within(dialog).getByRole('button', { name: '订阅全部可用事件' }))
+    await user.click(within(dialog).getByRole('button', { name: '创建' }))
+
+    await waitFor(() => expect(posted?.events).toEqual(EVENT_TYPES))
   })
 })

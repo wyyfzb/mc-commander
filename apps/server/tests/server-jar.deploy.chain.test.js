@@ -1,18 +1,6 @@
 /**
- * server-jar 部署主链行为补测
- *
- * 覆盖 routes/server-jar.js 六个主链函数（经公共路由触发，SUT 真实 import）：
- * - getPaperVersions/getPaperBuild/getPaperDownload（Paper API v3 三段发现链）
- * - downloadWithProgress（进度节流 / 体积上限 / 摘要校验 / 断流清理）
- * - generateServerProperties（RCON 端口偏移与随机密码契约）
- * - runFirstLaunch（退出码/错误/60s 超时进程树终止）
- *
- * mock 边界（对齐 范式 仅替身外部依赖 importOriginal 保留语义）：
- * - utils/http-client：HTTP 层替身（httpJson 按 URL 注册表返回；httpStream 注入可控字节流）
- * - 上游 HTTP：vanilla/purpur/forge 的构建解析由 httpJson 替身按夹具合成
- * - child_process：假 java/forge 进程（importOriginal 保留 spawnSync）
- * - java-detector / db / config.serversDir（tmp 目录）：隔离宿主环境
- * - jar-download-guard / audit / validateBody：真实 import，语义原样
+ * 部署主链：上游构建解析、下载校验、实例注册、受管启动与进度终态经真实路由触发。
+ * 假上游、子进程、数据库和临时目录隔离宿主环境。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'crypto';
@@ -25,9 +13,9 @@ import request from 'supertest';
 
 const testState = vi.hoisted(() => ({
   serversDir: null,
-  spawnBehavior: 'exit0',
+  forgeJar: null,
   runtimeSpawnError: null,
-  onFirstLaunch: null,
+  onRuntimeSpawn: null,
   latestBuild: {},
   mcCoreVersions: [],
   mcCoreThrow: false,
@@ -82,40 +70,29 @@ vi.mock('child_process', async (importOriginal) => {
   const events = await import('node:events');
   return {
     ...actual,
-    // 假 java/forge 进程：按 testState.spawnBehavior 决定退出/报错/挂起
-    spawn: vi.fn((_command, _args, options) => {
+    spawnSync: vi.fn(),
+    spawn: vi.fn((_command, args, { cwd }) => {
       const proc = new events.EventEmitter();
       proc.stdout = new events.EventEmitter();
       proc.stderr = new events.EventEmitter();
       proc.pid = 42424;
       proc.kill = vi.fn();
-      if (options.stdio) {
-        proc.stdin = new events.EventEmitter();
-        proc.stdin.write = vi.fn();
-        const spawnError = testState.runtimeSpawnError;
-        if (spawnError) {
-          proc.pid = undefined;
-          process.nextTick(() => proc.emit('error', spawnError));
-        } else {
-          testState.runtimeChildren.add(proc);
-          process.nextTick(() => proc.emit('spawn'));
-        }
+      if (args.includes('--installServer')) {
+        if (testState.forgeJar) fs.writeFileSync(path.join(cwd, testState.forgeJar), JAR_BYTES);
+        queueMicrotask(() => proc.emit('exit', 0));
         return proc;
       }
-      const exit = (code) => {
-        proc.emit('exit', code);
-        proc.emit('close', code);
-      };
-      if (testState.spawnBehavior === 'exit0') queueMicrotask(() => exit(0));
-      if (testState.spawnBehavior === 'exit1-with-logs') {
-        fs.mkdirSync(path.join(options.cwd, 'logs'));
-        queueMicrotask(() => exit(1));
-      }
-      if (testState.spawnBehavior === 'error') {
+      proc.stdin = new events.EventEmitter();
+      proc.stdin.write = vi.fn();
+      const spawnError = testState.runtimeSpawnError;
+      if (spawnError) {
         proc.pid = undefined;
-        queueMicrotask(() => proc.emit('error', new Error('spawn java ENOENT')));
+        process.nextTick(() => proc.emit('error', spawnError));
+      } else {
+        testState.runtimeChildren.add(proc);
+        if (testState.onRuntimeSpawn) testState.onRuntimeSpawn(proc);
+        else process.nextTick(() => proc.emit('spawn'));
       }
-      testState.onFirstLaunch?.(proc);
       return proc;
     }),
   };
@@ -187,7 +164,9 @@ vi.mock('../src/utils/http-client.js', async () => {
   return { httpJson, httpStream, httpPost: vi.fn() };
 });
 
+const { spawn } = await import('child_process');
 const { createServerJarRoutes } = await import('../src/routes/server-jar.js');
+const { createStatusRoutes } = await import('../src/routes/status.js');
 const { ensureJavaRuntime } = await import('../src/services/java-runtime.service.js');
 const { InstanceModel, AuditLogModel } = await import('../src/db/index.js');
 const { errorHandler } = await import('../src/middleware/error_handler.js');
@@ -225,6 +204,7 @@ function buildApp() {
   vi.spyOn(manager, 'emit');
   app.use(express.json());
   app.use('/api', createServerJarRoutes(manager));
+  app.use('/api', createStatusRoutes(manager));
   app.use(errorHandler);
   return { app, manager };
 }
@@ -237,9 +217,9 @@ function lastDeployInstanceId() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  testState.spawnBehavior = 'exit0';
+  testState.forgeJar = null;
   testState.runtimeSpawnError = null;
-  testState.onFirstLaunch = null;
+  testState.onRuntimeSpawn = null;
   testState.latestBuild = {};
   testState.mcCoreVersions = [];
   testState.mcCoreThrow = false;
@@ -252,6 +232,9 @@ beforeEach(() => {
   httpState.streamImpl = defaultStreamImpl(JAR_BYTES);
   ensureJavaRuntime.mockResolvedValue('java');
   vi.spyOn(MCServerInstance.prototype, '_detectPublicIp').mockResolvedValue(undefined);
+  vi.spyOn(MCServerInstance.prototype, '_startStatsCollection').mockImplementation(() => {});
+  vi.spyOn(MCServerInstance.prototype, '_msmpNotifStart').mockImplementation(() => {});
+  vi.spyOn(MCServerInstance.prototype, 'refreshReachability').mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -880,11 +863,13 @@ describe('POST /instances/deploy · Paper 主链', () => {
       }),
     );
 
-    const stages = manager.emit.mock.calls.map(([, evt]) => evt.stage);
-    expect(stages[0]).toBe('download'); // 受理即入注册表的首事件
+    const stages = manager.emit.mock.calls
+      .filter(([event]) => event === 'deployProgress')
+      .map(([, payload]) => payload.stage);
+    expect(stages[0]).toBe('download');
     expect(stages).toContain('download_complete');
-    expect(stages).toContain('first_launch');
-    expect(stages[stages.length - 1]).toBe('complete');
+    expect(stages).not.toContain('first_launch');
+    expect(stages.slice(-2)).toEqual(['starting', 'complete']);
     // 终态（complete）只推送不写回：注册表不留残留（WS 补发只针对进行中）
     expect(manager.activeDeploys.get(instanceId)).toBeUndefined();
     expect(manager.activeDeploys.size).toBe(0);
@@ -1003,11 +988,10 @@ describe('部署注册表终态语义', () => {
     expect(res.status).toBe(200);
     const instanceId = res.body.data.id;
 
-    // 进行中阶段照常写注册表（受理 download → 进度 download → download_complete → first_launch）
     const stages = setTrace.map((t) => t.stage);
     expect(stages[0]).toBe('download');
     expect(stages).toContain('download_complete');
-    expect(stages).toContain('first_launch');
+    expect(stages.at(-1)).toBe('starting');
     expect(setTrace.every((t) => t.instanceId === instanceId)).toBe(true);
     const progressEntry = setTrace.find((t) => t.stage === 'download' && t.percent > 0);
     expect(progressEntry).toMatchObject({ stage: 'download', percent: 0.5 });
@@ -1033,7 +1017,7 @@ describe('部署注册表终态语义', () => {
     expect(manager.activeDeploys.size).toBe(0);
     const inFlightEvt = manager.emit.mock.calls
       .map(([, evt]) => evt)
-      .find((e) => e.stage === 'first_launch');
+      .find((e) => e.stage === 'starting');
     expect(inFlightEvt).toMatchObject({
       instanceId,
       instanceName: 'Snapshot Server',
@@ -1479,311 +1463,156 @@ describe('generateServerProperties 落盘契约', () => {
       javaPath: 'java',
     });
   });
-
-  it('未同意 EULA（字段缺省）：写 eula=false、跳过首启，部署仍成功', async () => {
-    testState.latestBuild = {
-      downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-    };
-    const { app, manager } = buildApp();
-
-    const res = await request(app)
-      .post('/api/instances/deploy')
-      .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'No Consent Server' });
-
-    expect(res.status).toBe(200);
-    const instanceId = res.body.data.id;
-    // 面板不得代替用户表达同意：未同意即 eula=false，且 MC 首启强制要求 true 故必须跳过
-    expect(fs.readFileSync(`${testState.serversDir}/${instanceId}/eula.txt`, 'utf8')).toBe(
-      'eula=false\n',
-    );
-    const stages = manager.emit.mock.calls.map(([, evt]) => evt.stage);
-    expect(stages).not.toContain('first_launch');
-    expect(stages[stages.length - 1]).toBe('complete');
-  });
-
-  it('未同意 EULA（显式 false）：同样写 eula=false 且不首启', async () => {
-    testState.latestBuild = {
-      downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-    };
-    const { app, manager } = buildApp();
-
-    const res = await request(app).post('/api/instances/deploy').send({
-      type: 'vanilla',
-      mcVersion: '1.21.4',
-      instanceName: 'Explicit Decline Server',
-      eula: false,
-    });
-
-    expect(res.status).toBe(200);
-    const instanceId = res.body.data.id;
-    expect(fs.readFileSync(`${testState.serversDir}/${instanceId}/eula.txt`, 'utf8')).toBe(
-      'eula=false\n',
-    );
-    expect(manager.emit.mock.calls.map(([, evt]) => evt.stage)).not.toContain('first_launch');
-  });
 });
 
-describe('runFirstLaunch 首启行为', () => {
+describe('POST /instances/deploy · 受管启动', () => {
+  const deployment = { type: 'vanilla', mcVersion: '1.21.4', instanceName: '演示实例' };
+
   beforeEach(() => {
     testState.latestBuild = {
       downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
     };
   });
 
-  it('首启退出码非 0，即使有 logs 目录也返回告警', async () => {
-    testState.spawnBehavior = 'exit1-with-logs';
-    const { app } = buildApp();
+  it.each([
+    ['字段缺省', {}],
+    ['显式拒绝', { eula: false }],
+  ])('未同意 EULA（%s）：只注册，不启动', async (_label, eula) => {
+    const { app, manager } = buildApp();
+    const res = await request(app)
+      .post('/api/instances/deploy')
+      .send({ ...deployment, ...eula });
+
+    expect(res.status).toBe(200);
+    const { id } = res.body.data;
+    expect(res.body.data).toMatchObject({ started: false, warnings: [] });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(manager.getInstance(id)?.startupState).toBe('stopped');
+    expect(fs.readFileSync(path.join(testState.serversDir, id, 'eula.txt'), 'utf8')).toBe(
+      'eula=false\n',
+    );
+    const stages = manager.emit.mock.calls
+      .filter(([event]) => event === 'deployProgress')
+      .map(([, payload]) => payload.stage);
+    expect(stages).not.toContain('starting');
+    expect(stages.at(-1)).toBe('complete');
+  });
+
+  it.each(['vanilla', 'forge'])('%s：注册后仅启动一次，HTTP 不等游戏就绪', async (type) => {
+    const { app, manager } = buildApp();
+    if (type === 'forge') testState.forgeJar = 'forge-51.0.0-server.jar';
+    const onExit = vi.fn();
+    let registeredAtSpawn;
+    testState.onRuntimeSpawn = (child) => {
+      const [instance] = manager.instances.values();
+      if (instance && InstanceModel.getById(instance.id)) registeredAtSpawn = instance.id;
+      child.on('exit', onExit);
+      process.nextTick(() => child.emit('spawn'));
+    };
 
     const res = await request(app)
       .post('/api/instances/deploy')
-      .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Exit1 Server', eula: true });
+      .send({ ...deployment, type, eula: true })
+      .timeout({ response: 4000 });
 
     expect(res.status).toBe(200);
-    expect(res.body.data.warnings).toEqual([expect.stringContaining('退出码 1')]);
-  });
-
-  it('首启 spawn 出错时把错误交给部署告警', async () => {
-    testState.spawnBehavior = 'error';
-    const { app } = buildApp();
-
-    const res = await request(app).post('/api/instances/deploy').send({
-      type: 'vanilla',
-      mcVersion: '1.21.4',
-      instanceName: 'Spawn Error Server',
-      eula: true,
-    });
-
-    expect(res.status).toBe(200);
-    expect(res.body.data.warnings).toEqual([expect.stringContaining('spawn java ENOENT')]);
-  });
-
-  it('首启超时终止后未确认退出 → 失败且不注册实例', async () => {
-    testState.spawnBehavior = 'hang';
-    testState.onFirstLaunch = (proc) => {
-      proc.pid = undefined;
-    };
-    const { app, manager } = buildApp();
-    const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
-    const pending = Promise.resolve(
-      request(app).post('/api/instances/deploy').send({
-        type: 'vanilla',
-        mcVersion: '1.21.4',
-        instanceName: 'Timeout Failure',
-        eula: true,
-      }),
+    const { id } = res.body.data;
+    expect(res.body.data).toMatchObject({ started: true, warnings: [] });
+    expect(registeredAtSpawn).toBe(id);
+    expect(spawn.mock.calls.map(([, args]) => args.includes('--installServer'))).toEqual(
+      type === 'forge' ? [true, false] : [false],
     );
+    const instance = manager.getInstance(id);
+    const child = spawn.mock.results.at(-1).value;
+    expect(instance.process).toBe(child);
+    expect(instance.startupState).toBe('starting');
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+    expect(InstanceModel.update).toHaveBeenCalledWith(id, { status: 'running' });
 
-    let timeoutCall = null;
-    for (let i = 0; i < 200 && !timeoutCall; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      timeoutCall = setTimeoutSpy.mock.calls.find(([, ms]) => ms === 60000) || null;
-    }
-    expect(timeoutCall).not.toBeNull();
-    const callIdx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 60000);
-    clearTimeout(setTimeoutSpy.mock.results[callIdx].value);
-    timeoutCall[0]();
-    const confirmIdx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 5000);
-    expect(confirmIdx).toBeGreaterThanOrEqual(0);
-    clearTimeout(setTimeoutSpy.mock.results[confirmIdx].value);
-    setTimeoutSpy.mock.calls[confirmIdx][0]();
-
-    const res = await pending;
-    const deployedId = lastDeployInstanceId();
-    const directory = path.join(testState.serversDir, deployedId);
-    expect(res.status).toBe(502);
-    expect(res.body.message).toContain('未确认进程退出');
-    expect(manager.getInstance(deployedId)).toBeUndefined();
-    expect(InstanceModel.create).not.toHaveBeenCalled();
-    expect(fs.existsSync(directory)).toBe(true);
-    expect(fs.existsSync(path.join(directory, 'instance.json'))).toBe(false);
+    child.stdout.emit(
+      'data',
+      Buffer.from('[12:00:00] [Server thread/INFO]: Done (2.3s)! For help, type "help"\n'),
+    );
+    expect(instance.startupState).toBe('ready');
+    expect(manager.emit).toHaveBeenCalledWith(
+      'instance:status',
+      expect.objectContaining({ instanceId: id, event: 'ready' }),
+    );
   });
 
-  it('首启 60s 超时 → 按进程组终止（kill(-pid, SIGKILL)）+ 单进程兜底 + 部署完成', async () => {
-    // 进程树终止按 process.platform 分支：win32 走 taskkill /T，其他平台走 kill(-pid)。
-    // 本用例断言的是后者，固定 platform 才能在任意宿主覆盖该分支（CI 在 Linux 真跑同一路径）。
-    const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  it('已注册且等待 spawn 的 starting 阶段拒绝取消', async () => {
+    const { app, manager } = buildApp();
+    vi.spyOn(process, 'kill').mockReturnValue(true);
+    const { promise: spawning, resolve: onSpawn } = Promise.withResolvers();
+    testState.onRuntimeSpawn = onSpawn;
+    const deploying = request(app)
+      .post('/api/instances/deploy')
+      .send({ ...deployment, eula: true })
+      .then((res) => res);
+    const child = await Promise.race([
+      spawning,
+      deploying.then(() => {
+        throw new Error('部署未启动受管进程');
+      }),
+    ]);
+    const [id] = manager.instances.keys();
+
+    let snapshot;
+    let cancel;
     try {
-      testState.spawnBehavior = 'hang';
-      const killSpy = vi.spyOn(process, 'kill').mockReturnValue(true);
-      const { app } = buildApp();
-
-      const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
-      const pending = request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Timeout Server', eula: true });
-      // supertest Test 为惰性 thenable：Promise.resolve 触发 then → 立即发起请求
-      const inflight = Promise.resolve(pending);
-
-      // 轮询等待 runFirstLaunch 注册 60s 首启定时器（真实 IO 链在 tmp 目录毫秒级完成）
-      let timeoutCall = null;
-      for (let i = 0; i < 200 && !timeoutCall; i++) {
-        await new Promise((r) => setTimeout(r, 5));
-        timeoutCall = setTimeoutSpy.mock.calls.find(([, ms]) => ms === 60000) || null;
-      }
-      expect(timeoutCall, 'runFirstLaunch 应注册 60s 首启定时器').not.toBeNull();
-
-      const callIdx = setTimeoutSpy.mock.calls.findIndex(([, ms]) => ms === 60000);
-      clearTimeout(setTimeoutSpy.mock.results[callIdx].value);
-      timeoutCall[0]();
-
-      const { spawn } = await import('child_process');
-      const firstProcess = spawn.mock.results[0].value;
-      expect(killSpy).toHaveBeenCalledWith(-42424, 'SIGKILL');
-      expect(firstProcess.kill).toHaveBeenCalledWith('SIGKILL');
-      expect(InstanceModel.create).not.toHaveBeenCalled();
-      firstProcess.emit('exit', null, 'SIGKILL');
-
-      const res = await inflight;
-      expect(res.status).toBe(200);
-      expect(res.body.data.warnings).toContainEqual(expect.stringContaining('首次启动超时'));
+      snapshot = await request(app).get('/api/instances/deploy/status');
+      cancel = await request(app).post('/api/instances/deploy/cancel').send({ instanceId: id });
     } finally {
-      Object.defineProperty(process, 'platform', origPlatform);
+      child.emit('spawn');
     }
+    const res = await deploying;
+
+    expect(snapshot.body.data).toMatchObject({
+      deploying: true,
+      instanceId: id,
+      stage: 'starting',
+    });
+    expect(cancel.status).toBe(409);
+    expect(cancel.body.code).toBe(40906);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(res.body.data.started).toBe(true);
+    expect(manager.getInstance(id)?.process).toBe(child);
   });
-  /* 勾了 EULA 就是「我要开服」，不是「我要生成世界」：首启只生成配置就退出，
-     部署完停在「已停止」会让用户以为已经开好、去发地址，结果没人连得上 */
-  describe('勾选 EULA 后部署完成即启动', () => {
-    it('已同意 EULA：部署结束后实例进入运行态', async () => {
-      testState.latestBuild = {
-        downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-      };
-      const { app, manager } = buildApp();
 
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Auto Start', eula: true });
-
-      expect(res.status).toBe(200);
-      const inst = manager.getInstance(res.body.data.id);
-      expect(inst.isRunning).toBe(true);
-      expect(inst.process).not.toBeNull();
-      expect(InstanceModel.update).toHaveBeenCalledWith(res.body.data.id, { status: 'running' });
-    });
-
-    it('未同意 EULA：不启动（不能替用户表达同意）', async () => {
-      testState.latestBuild = {
-        downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-      };
-      const { app, manager } = buildApp();
-
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'No Auto', eula: false });
-
-      expect(res.status).toBe(200);
-      const inst = manager.getInstance(res.body.data.id);
-      expect(inst.isRunning).toBe(false);
-      expect(inst.process).toBeNull();
-    });
-
-    it('自动启动失败不阻断部署（实例已建好，可手动点启动）', async () => {
-      testState.latestBuild = {
-        downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-      };
-      const { app, manager } = buildApp();
-      vi.spyOn(MCServerInstance.prototype, 'start').mockImplementationOnce(() => {
-        throw new Error('测试启动失败');
+  it.each(['同步', '异步'])('自动启动%s失败：保留实例并可手动重试', async (failureMode) => {
+    const { app, manager } = buildApp();
+    const message = failureMode === '同步' ? '测试启动失败' : 'spawn java ENOENT';
+    if (failureMode === '同步') {
+      spawn.mockImplementationOnce(() => {
+        throw new Error(message);
       });
+    } else {
+      testState.runtimeSpawnError = new Error(message);
+    }
+    const res = await request(app)
+      .post('/api/instances/deploy')
+      .send({ ...deployment, eula: true });
 
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Boom', eula: true });
+    expect(res.status).toBe(200);
+    const { id, started, warnings } = res.body.data;
+    expect(started).toBe(false);
+    expect(warnings).toEqual([
+      expect.stringMatching(new RegExp(`未能自动启动.*${message}.*手动启动`)),
+    ]);
+    expect(InstanceModel.getById(id)).toBeDefined();
+    expect(fs.existsSync(path.join(testState.serversDir, id, 'instance.json'))).toBe(true);
+    expect(InstanceModel.update).not.toHaveBeenCalledWith(id, { status: 'running' });
+    const instance = manager.getInstance(id);
+    expect(instance?.startupState).toBe('stopped');
+    expect(instance?.process).toBeNull();
 
-      expect(res.status).toBe(200);
-      // 不阻断部署 ≠ 可以假装启动成功：用户必须知道要去手动点一次
-      expect(res.body.data.started).toBe(false);
-      expect(res.body.data.warnings.join()).toContain('未能自动启动');
-      expect(res.body.data.warnings.join()).toContain('手动启动');
-      expect(manager.getInstance(res.body.data.id).isRunning).toBe(false);
-    });
-
-    it('自动启动异步失败时不登记运行态，保留已部署实例', async () => {
-      testState.runtimeSpawnError = new Error('spawn java ENOENT');
-      const { app, manager } = buildApp();
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: '启动失败', eula: true });
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.started).toBe(false);
-      expect(res.body.data.warnings).toContainEqual(expect.stringContaining('spawn java ENOENT'));
-      expect(manager.getInstance(res.body.data.id)?.isRunning).toBe(false);
-      expect(InstanceModel.update).not.toHaveBeenCalledWith(res.body.data.id, {
-        status: 'running',
-      });
-    });
-
-    it('启动成功时 started 为 true 且没有启动相关警告', async () => {
-      testState.latestBuild = {
-        downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-      };
-      const { app } = buildApp();
-
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'OK', eula: true });
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.started).toBe(true);
-      expect(res.body.data.warnings).toEqual([]);
-    });
-
-    it('未同意 EULA 时 started 为 false 且不编造启动警告（本来就没打算启动）', async () => {
-      testState.latestBuild = {
-        downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-      };
-      const { app } = buildApp();
-
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'NoEula', eula: false });
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.started).toBe(false);
-      expect(res.body.data.warnings).toEqual([]);
-    });
-  });
-  /* 自动启动要等 JVM 起来（实测约 2 分钟）。排在 complete 之后会让进度条先消失、
-     界面静默一两分钟，用户以为卡死 */
-  describe('自动启动的进度阶段', () => {
-    it('发出 starting 且排在 complete 之前', async () => {
-      testState.latestBuild = {
-        downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-      };
-      const { app, manager } = buildApp();
-
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'Stage Order', eula: true });
-
-      expect(res.status).toBe(200);
-      const stages = manager.emit.mock.calls
-        .filter((c) => c[0] === 'deployProgress')
-        .map((c) => c[1].stage);
-      const startingAt = stages.indexOf('starting');
-      const completeAt = stages.indexOf('complete');
-      expect(startingAt).toBeGreaterThanOrEqual(0);
-      expect(completeAt).toBeGreaterThan(startingAt);
-    });
-
-    it('未同意 EULA 时不发 starting（不会启动，就没有启动阶段）', async () => {
-      testState.latestBuild = {
-        downloads: { application: { url: 'https://piston-data.mojang.com/jar/server.jar' } },
-      };
-      const { app, manager } = buildApp();
-
-      const res = await request(app)
-        .post('/api/instances/deploy')
-        .send({ type: 'vanilla', mcVersion: '1.21.4', instanceName: 'No Stage', eula: false });
-
-      expect(res.status).toBe(200);
-      const stages = manager.emit.mock.calls
-        .filter((c) => c[0] === 'deployProgress')
-        .map((c) => c[1].stage);
-      expect(stages).not.toContain('starting');
-      expect(stages).toContain('complete');
-    });
+    testState.runtimeSpawnError = null;
+    const retry = await request(app).post(`/api/instances/${id}/start`).send({});
+    expect(retry.status).toBe(200);
+    expect(instance.startupState).toBe('starting');
+    expect(instance.process).toBe(spawn.mock.results.at(-1).value);
   });
 });
 
@@ -1865,8 +1694,6 @@ describe('POST /instances/deploy · 面板自供 Java', () => {
       .map((c) => c[1]);
     expect(events.find((p) => p.stage === 'error').error).toContain('无法自动准备 Java 21');
     // 一个后续阶段都不该出现：失败即终态，不能假装继续
-    expect(events.some((p) => ['first_launch', 'starting', 'complete'].includes(p.stage))).toBe(
-      false,
-    );
+    expect(events.some((p) => ['starting', 'complete'].includes(p.stage))).toBe(false);
   });
 });

@@ -1,12 +1,12 @@
 /**
- * AppSidebar 实例迷你卡的「是否实时」标记（刷新时机这条结果说明的落点）：
+ * AppSidebar 服务器迷你卡的「是否实时」标记（刷新时机这条结果说明的落点）：
  * - 推送连通说「实时」，未连通说「每 N 秒刷新」；实时通道断开或详情未到时两者都不写
  * - 完整解释走 title 与 sr-only，可见文本只留短语（该行是 2xs mono 元数据档）
  * - 该卡只在展开态渲染（桌面收起时整块不渲染；移动抽屉恒展开态）
  * 这里直接渲染 AppSidebar 而不是整壳：AppShell 会挂 useServerSocket，jsdom 里连不上
  * mock 的 WS 会把 socketConnected 翻回 false，通道门控那几条会跟着随机转红。
  * rail 与移动抽屉各渲染一份迷你卡 ⇒ 查询必须限定在其中一份之内，否则撞 strict 模式。
- * MSW 拦截实例列表与详情（结构占位虚构数据，严禁真实服务器信息）
+ * MSW 拦截服务器列表与详情（结构占位虚构数据，严禁真实服务器信息）
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -59,7 +59,7 @@ function renderSidebar(props?: { collapsed?: boolean; mobileNavOpen?: boolean })
   return qc
 }
 
-/** 列表里一个运行中实例；capabilities 传 'unknown' 时详情请求悬而不决（模拟详情未到） */
+/** 列表里一个运行中服务器；capabilities 传 'unknown' 时详情请求悬而不决（模拟详情未到） */
 function readyWithMiniCard(
   capabilities: { rcon: boolean; msmp: boolean; msmpPush: boolean } | 'unknown',
   summaryState: InstanceStatus['startupState'] = 'ready',
@@ -70,7 +70,7 @@ function readyWithMiniCard(
       instancesOk([
         {
           id: 'demo-1',
-          name: '演示实例',
+          name: '演示服务器',
           isRunning: true,
           startupState: summaryState,
           playerCount: 3,
@@ -86,10 +86,10 @@ function readyWithMiniCard(
   useServerStore.setState({ instanceId: 'demo-1', socketConnected: true })
 }
 
-describe('AppSidebar 实例迷你卡的刷新时机标记', () => {
+describe('AppSidebar 服务器迷你卡的刷新时机标记', () => {
   beforeEach(() => {
     localStorage.clear()
-    // 逐例清零，避免上一例的选中的实例/通道态渗进下一例
+    // 逐例清零，避免上一例的选中的服务器/通道态渗进下一例
     useServerStore.setState({ instanceId: null, socketConnected: false, hasConnectedOnce: false })
   })
 
@@ -122,7 +122,7 @@ describe('AppSidebar 实例迷你卡的刷新时机标记', () => {
     )
   })
 
-  it('实例详情未到 ⇒ 状态行不写刷新时机：宁可不说，也不说错', async () => {
+  it('服务器详情未到 ⇒ 状态行不写刷新时机：宁可不说，也不说错', async () => {
     readyWithMiniCard('unknown')
     renderSidebar()
 

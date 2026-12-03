@@ -218,7 +218,7 @@ describe('InstanceControls phase 中间态', () => {
     expect(screen.getByRole('button', { name: '启动' })).toBeDisabled()
   })
 
-  it('无 phase（原行为）：运行中实例停止可用且可触发确认', () => {
+  it('无 phase（原行为）：运行中服务器停止可用且可触发确认', () => {
     setStatus(true)
     renderControls()
 
@@ -229,7 +229,7 @@ describe('InstanceControls phase 中间态', () => {
     expect(stopMutate).not.toHaveBeenCalled()
   })
 
-  it('非当前实例的 phase 不影响当前实例按钮（多实例隔离）', () => {
+  it('非当前服务器的 phase 不影响当前服务器按钮（多服务器隔离）', () => {
     setStatus(true)
     setPhase({ 'inst-other': 'stopping' })
     renderControls()

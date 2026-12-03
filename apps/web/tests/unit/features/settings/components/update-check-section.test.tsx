@@ -45,7 +45,7 @@ function ok(data: unknown) {
 }
 
 function renderSection() {
-  // 每个用例一份新 client：共享实例会把上一个用例的缓存带进来
+  // 每个用例一份新 client：共享服务器会把上一个用例的缓存带进来
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>

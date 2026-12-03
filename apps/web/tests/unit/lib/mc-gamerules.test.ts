@@ -24,7 +24,7 @@ const findLegacy = (name: string): GameruleDef => LEGACY_GAMERULES.find((d) => d
 
 // ── 官方 oracle 夹具（**实测样本**，非文档抄录）──────────────────────────────
 //
-// 版本：Minecraft **26.3**（官方 server.jar，java 25，`-Xmx1G`，一次性 /tmp 实例，flat 新世界）
+// 版本：Minecraft **26.3**（官方 server.jar，java 25，`-Xmx1G`，一次性 /tmp 服务器，flat 新世界）
 // 取法（两个命令的原文，均经 RCON 下发）：
 //   ① 全量规则名 —— `help gamerule`
 //      回的是 Brigadier 用法列表（每条形如 `/gamerule advance_time [<value>]`，带
@@ -122,7 +122,7 @@ const OFFICIAL_26_3_INT_BOUNDS: Readonly<Record<string, { min: number; max: numb
 }
 
 /**
- * 1.21.11 实测边界（官方 server.jar，一次性 flat 实例，RCON；新命名体系的最早 release）。
+ * 1.21.11 实测边界（官方 server.jar，一次性 flat 服务器，RCON；新命名体系的最早 release）。
  * 探法与 26.3 同：每条键试 min-1 / min / max / max+1，判据是服务端回包
  * （`Integer must not be less than N` / `must not be more than N` / `Invalid integer`）。
  * 规则名：`help gamerule` 回 116 条用法 = 58 条裸 snake_case 名 + 58 条 `minecraft:` 前缀重复项，
@@ -355,7 +355,7 @@ describe('守卫二：数值型规则的取值区间（边界来自 1.21.11 与 
     }
   })
 
-  it('逐条对照服务端回包里的越界实例（random_tick_speed -1 / 雪高 9）', () => {
+  it('逐条对照服务端回包里的越界服务器（random_tick_speed -1 / 雪高 9）', () => {
     expect(gameruleValueError(findNew('random_tick_speed'), '-1')).toContain('不得小于 0')
     expect(gameruleValueError(findNew('max_snow_accumulation_height'), '9')).toContain('不得大于 8')
     // 实测反例：players_sleeping_percentage 接受 101（没有 0–100 上限）、火蔓延半径接受 -1

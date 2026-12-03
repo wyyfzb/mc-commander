@@ -18,7 +18,7 @@ interface TerminalState {
   instanceId: string | null
   suppressBackfill: boolean
 
-  /** 实例切换：清空旧实例日志 + 重置标记 */
+  /** 服务器切换：清空旧服务器日志 + 重置标记 */
   setInstance: (instanceId: string | null) => void
   /** 历史日志填充（仅空缓冲时） */
   fillHistory: (

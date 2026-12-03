@@ -234,7 +234,14 @@ function assertPublicLock(dir) {
 }
 
 function sh(cmd, args, opts = {}) {
-  return execFileSync(cmd, args, { cwd: REPO, stdio: 'inherit', ...opts })
+  // Windows 上 npm 只有 .cmd 包装：Node 24 起 .cmd 必须经 shell 启动（否则 EINVAL）
+  const viaShell = process.platform === 'win32' && cmd === 'npm'
+  return execFileSync(cmd, args, {
+    cwd: REPO,
+    stdio: 'inherit',
+    ...(viaShell ? { shell: true } : {}),
+    ...opts,
+  })
 }
 
 function copyInto(dest, src) {

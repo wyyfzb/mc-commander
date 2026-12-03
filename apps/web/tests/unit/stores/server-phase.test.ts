@@ -1,6 +1,6 @@
 /**
  * server store phase 中间态单测
- * - setPhase 置入 starting/stopping（按实例隔离，多实例并行互不覆盖）
+ * - setPhase 置入 starting/stopping（按服务器隔离，多服务器并行互不覆盖）
  * - setPhase(id, null) 清除（清除不存在的 key 无害且不新建键）
  */
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -20,7 +20,7 @@ describe('server store phase 中间态', () => {
     expect(useServerStore.getState().phase['inst-1']).toBe('stopping')
   })
 
-  it('多实例并行：各自 phase 互不覆盖', () => {
+  it('多服务器并行：各自 phase 互不覆盖', () => {
     const { setPhase } = useServerStore.getState()
     setPhase('inst-1', 'starting')
     setPhase('inst-2', 'stopping')
@@ -30,7 +30,7 @@ describe('server store phase 中间态', () => {
     expect(phase['inst-2']).toBe('stopping')
   })
 
-  it('清除单个实例：其余实例保留', () => {
+  it('清除单个服务器：其余服务器保留', () => {
     const { setPhase } = useServerStore.getState()
     setPhase('inst-1', 'starting')
     setPhase('inst-2', 'stopping')
@@ -47,7 +47,7 @@ describe('server store phase 中间态', () => {
     expect(useServerStore.getState().phase).toEqual({})
   })
 
-  it('重复置入同实例同态：幂等', () => {
+  it('重复置入同服务器同态：幂等', () => {
     const { setPhase } = useServerStore.getState()
     setPhase('inst-1', 'starting')
     setPhase('inst-1', 'starting')

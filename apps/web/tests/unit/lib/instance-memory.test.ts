@@ -1,5 +1,5 @@
 /**
- * 实例内存账本：决定「还能分多少」的口径必须钉死，否则面板会给出装不下的档位。
+ * 服务器内存账本：决定「还能分多少」的口径必须钉死，否则面板会给出装不下的档位。
  */
 import { describe, it, expect } from 'vitest'
 import {
@@ -61,7 +61,7 @@ describe('instance-memory', () => {
     expect(sumAllocatedGB(['4G', 2048, null, 'bad'])).toBe(6)
   })
 
-  it('memoryBudget：扣掉其他实例的 -Xmx（不按运行状态打折）', () => {
+  it('memoryBudget：扣掉其他服务器的 -Xmx（不按运行状态打折）', () => {
     const budget = memoryBudget(16, ['4G', '2G'])
     expect(budget).toEqual({
       totalGB: 16,
@@ -73,7 +73,7 @@ describe('instance-memory', () => {
     })
   })
 
-  it('memoryBudget：超卖时不返回负数（两个 4G 实例已占满 7.4 GB 的机器）', () => {
+  it('memoryBudget：超卖时不返回负数（两个 4G 服务器已占满 7.4 GB 的机器）', () => {
     expect(memoryBudget(7.4, ['4G', '4G']).availableGB).toBe(0)
   })
 
@@ -83,17 +83,17 @@ describe('instance-memory', () => {
   })
 
   it('remainingMemoryHint：报余量而不是「还能开几个」，分完时给出处置动作', () => {
-    expect(remainingMemoryHint(memoryBudget(16, ['4G']))).toBe('还能分给新实例 10.0 GB')
+    expect(remainingMemoryHint(memoryBudget(16, ['4G']))).toBe('还能分给新服务器 10.0 GB')
     expect(remainingMemoryHint(memoryBudget(7.4, ['4G', '4G']))).toBe(
-      '内存已分完（2 个实例共分配 8 GB），再加需先卸载',
+      '内存已分完（2 个服务器共分配 8 GB），再加需先卸载',
     )
-    /* 读数缺失时不编结论：说「已分完」是个拿不到依据的断言，用户会照着去卸载实例。
+    /* 读数缺失时不编结论：说「已分完」是个拿不到依据的断言，用户会照着去卸载服务器。
        调用点渲染 null 时整行不出现，只是比平时少一行信息 */
     expect(remainingMemoryHint(memoryBudget(0, []))).toBeNull()
   })
 
   it('recommendNewInstanceGB：按可分配量的一半给，取最近档并封顶到当前余量', () => {
-    // 可用 14 GB（= 可分配量，无其他实例）→ 7 GB → 就近 8G 档
+    // 可用 14 GB（= 可分配量，无其他服务器）→ 7 GB → 就近 8G 档
     expect(recommendNewInstanceGB(14, 14)).toBe(8)
     // 可分配 14 GB 但已被别处占走 6 GB → 目标 7 GB，受可用量 8 GB 封顶 ⇒ 8G
     expect(recommendNewInstanceGB(8, 14)).toBe(8)

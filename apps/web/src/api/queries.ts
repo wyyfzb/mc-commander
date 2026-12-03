@@ -4,8 +4,21 @@
  * 提供 key 工厂 + 基础 hook（overview/system-stats/logs 等）；
  * 各领域 queries.ts 见 features/<domain>/queries.ts
  */
-import { useQuery, type UseQueryOptions } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryOptions,
+} from '@tanstack/react-query'
 import { apiGet } from './client'
+import {
+  apiGetNotifications,
+  apiMarkNotificationsRead,
+  apiMarkNotificationsReadAll,
+  apiUndoNotificationsReadAll,
+  type NotificationsQuery,
+} from './notifications'
 import { fetchAuthCapabilities } from './auth'
 import { fetchHttpsStatus } from './https'
 import { useConnectionStore } from '@/stores/connection'
@@ -54,7 +67,7 @@ export const queryKeys = {
   instances: () => [...queryKeys.all, 'instances'] as const,
   instance: (id: string) => [...queryKeys.all, 'instances', id] as const,
   /** 部署进度兜底快照（单例查询：全局至多一条在途部署；置于 'deploy' 段下避免与
-   *  per-instance 的 ['mcs','instances',id] 前缀冲突——同名实例 id 会撞缓存条目） */
+   *  per-instance 的 ['mcs','instances',id] 前缀冲突——同名服务器 id 会撞缓存条目） */
   deployStatus: () => [...queryKeys.all, 'deploy', 'status'] as const,
   logs: (id: string) => [...queryKeys.all, 'logs', id] as const,
   players: (id: string, filters?: { q?: string; mode?: string }) =>
@@ -65,13 +78,15 @@ export const queryKeys = {
   taskHistory: (taskId: number) => [...queryKeys.all, 'tasks', 'history', taskId] as const,
   plugins: (id: string, kind: MarketKind = 'plugin') =>
     [...queryKeys.all, 'plugins', id, kind] as const,
-  /** 市场装载目标（实例类型决定的「插件/模组」）：实例切换即失效 */
+  /** 市场装载目标（服务器类型决定的「插件/模组」）：服务器切换即失效 */
   marketProfile: (id: string) => [...queryKeys.all, 'market-profile', id] as const,
   files: (id: string, dir: string) => [...queryKeys.all, 'files', id, dir] as const,
   /** 文件内容（按完整文件路径细分） */
   fileContent: (id: string, filePath: string) =>
     [...queryKeys.all, 'files', id, 'content', filePath] as const,
   world: (id: string) => [...queryKeys.all, 'world', id] as const,
+  /** 上一代存档回退可用性：只读 level.dat 系文件 stat，不跟 world 的 30s 轮询跑 */
+  worldRollback: (id: string) => [...queryKeys.all, 'world-rollback', id] as const,
   properties: (id: string) => [...queryKeys.all, 'properties', id] as const,
   /** 游戏规则当前值：独立键，**不挂在 world 前缀下**——world 是 30s 轮询的属性域，
    *  规则读值是一次 RCON 名单 + 逐条读值，跟着轮询跑等于每 30s 给服务器发一遍命令 */
@@ -79,12 +94,18 @@ export const queryKeys = {
   crashArtifact: (id: string) => [...queryKeys.all, 'crash-artifact', id] as const,
   crashHistory: (id: string) => [...queryKeys.all, 'crash-history', id] as const,
   datapacks: (id: string) => [...queryKeys.all, 'datapacks', id] as const,
-  pushChannel: (id: string) => [...queryKeys.all, 'push-channel', id] as const,
   auditLogs: (params?: AuditQueryParams) => [...queryKeys.all, 'audit-logs', params ?? {}] as const,
   commandHistory: (params?: AuditQueryParams) =>
     [...queryKeys.all, 'command-history', params ?? {}] as const,
   webhooks: () => [...queryKeys.all, 'webhooks'] as const,
   webhookDeliveries: (id: number) => [...queryKeys.all, 'webhooks', id, 'deliveries'] as const,
+  /**
+   * 收件箱根键：WS 失效帧与标读提交后按它整体失效。
+   * 页面内具体查询按**面板身份**细分（见 useNotificationInbox 的 scope），
+   * 换面板/换会话时旧缓存不会被读到。
+   */
+  notificationsRoot: () => [...queryKeys.all, 'notifications'] as const,
+  notifications: (scope: string) => [...queryKeys.notificationsRoot(), scope] as const,
   checkUpdate: () => [...queryKeys.all, 'check-update'] as const,
   /** 面板 /health 的版本号；按面板地址细分（换面板必须重取） */
   panelHealth: (baseUrl: string) => [...queryKeys.all, 'panel-health', baseUrl] as const,
@@ -98,7 +119,7 @@ export const queryKeys = {
    */
   authCapabilities: (baseUrl: string, credential: string) =>
     [...queryKeys.all, 'auth-capabilities', baseUrl, credential] as const,
-  /** 归档快照清点（全局面：不属于某个实例，卸载实例后遗留的快照都在这里） */
+  /** 归档快照清点（全局面：不属于某个服务器，卸载服务器后遗留的快照都在这里） */
   archivedSnapshots: () => [...queryKeys.all, 'archived-snapshots'] as const,
   /** 内置 HTTPS 状态（传输加密面板） */
   httpsStatus: () => [...queryKeys.all, 'https-status'] as const,
@@ -146,7 +167,7 @@ export function useSystemStats() {
   })
 }
 
-/** 实例全量状态（WS 优先模式 30s 保底轮询；WS 事件即时更新走 server store） */
+/** 服务器全量状态（WS 优先模式 30s 保底轮询；WS 事件即时更新走 server store） */
 /**
  * 最新一份崩溃诊断产物（MC 崩溃报告或 JVM 崩溃日志）。
  *
@@ -210,7 +231,7 @@ export function useInstanceStatus(instanceId: string | null) {
   })
 }
 
-/** 实例列表（顶栏实例选择器数据源） */
+/** 服务器列表（顶栏服务器选择器数据源） */
 export function useInstances() {
   const config = useConnectionStore()
   return useQuery({
@@ -221,7 +242,7 @@ export function useInstances() {
   })
 }
 
-/** 实例历史日志（终端初始化源；条目 {text,type}） */
+/** 服务器历史日志（终端初始化源；条目 {text,type}） */
 export function useInstanceLogs(instanceId: string, lines = 200) {
   const config = useConnectionStore()
   return useQuery({
@@ -252,6 +273,105 @@ export function useCommandHistory(params: AuditQueryParams = {}) {
     queryFn: ({ signal }) => apiGetCommandHistoryPage(config, params, signal),
     enabled: config.status === 'ready',
     placeholderData: (prev) => prev,
+  })
+}
+
+/** 收件箱单页条数：顶栏徽标与抽屉共用一页，抽屉翻页走 beforeId 游标 */
+export const NOTIFICATION_PAGE_SIZE = 50
+
+/** 查询键里的面板身份：地址 + 授权代次（会话 id，不含令牌本身） */
+function notificationScope(baseUrl: string, sessionId: string | undefined): string {
+  return `${baseUrl}|${sessionId ?? 'api-key'}`
+}
+
+/** 徽标摘要：只要首页计数，不随抽屉的视图/筛选变化而重复拉全量列表 */
+export function useNotificationSummary() {
+  const config = useConnectionStore()
+  const session = useAuthStore((s) => s.session)
+  const scope = notificationScope(config.baseUrl, session?.sessionId)
+  return useQuery({
+    queryKey: [...queryKeys.notificationsRoot(), 'summary', scope] as const,
+    queryFn: ({ signal }) => apiGetNotifications(config, { limit: 1 }, signal),
+    enabled: config.status === 'ready',
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    retry: false,
+  })
+}
+
+/**
+ * 收件箱（服务端权威）。
+ *
+ * 视图与服务器筛选进查询键：切筛选是另一份列表，不能复用上一份的页游标。
+ * `unreadCount` / `unreadRecords` 由服务端按**当前筛选**全量计数（不受分页影响），
+ * 批量标读的可用性与徽标因此与列表同一口径。
+ * WS 的 `notificationsChanged` 只做失效，不携带正文与计数——所以回焦也必须重取
+ * （全局默认关闭了 refetchOnWindowFocus，此处单独打开）。
+ */
+export function useNotificationInbox({
+  view = 'all',
+  instanceId = null,
+}: {
+  view?: NotificationsQuery['view']
+  instanceId?: string | null
+} = {}) {
+  const config = useConnectionStore()
+  const session = useAuthStore((s) => s.session)
+  const scope = notificationScope(config.baseUrl, session?.sessionId)
+  return useInfiniteQuery({
+    queryKey: [...queryKeys.notifications(scope), view ?? 'all', instanceId] as const,
+    queryFn: ({ pageParam, signal }) =>
+      apiGetNotifications(
+        config,
+        {
+          limit: NOTIFICATION_PAGE_SIZE,
+          view,
+          ...(instanceId ? { instanceId } : {}),
+          ...(pageParam != null ? { beforeId: pageParam } : {}),
+        },
+        signal,
+      ),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (last) => {
+      const oldest = last.items[last.items.length - 1]
+      return last.hasMore && oldest ? oldest.id : undefined
+    },
+    enabled: config.status === 'ready',
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    // 403（只读凭据）与网络错误都不会因重试变好，重试只会放大失败流量
+    retry: false,
+  })
+}
+
+/** 单条/批量标读：只改 read_at，提交后整体失效以收敛跨标签状态 */
+export function useMarkNotificationsRead() {
+  const config = useConnectionStore()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (ids: number[]) => apiMarkNotificationsRead(config, ids),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.notificationsRoot() }),
+  })
+}
+
+/** 按水位把当前筛选的记录标读；水位由调用点取提交时快照（当页最新一条的 id） */
+export function useMarkAllNotificationsRead() {
+  const config = useConnectionStore()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { beforeId: number; view?: 'anomaly' | 'all'; instanceId?: string }) =>
+      apiMarkNotificationsReadAll(config, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.notificationsRoot() }),
+  })
+}
+
+/** 撤销一次批量标读：只回滚该批次令牌标读的行，随后失效让列表与徽标一起收敛 */
+export function useUndoNotificationsReadAll() {
+  const config = useConnectionStore()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { batch: string }) => apiUndoNotificationsReadAll(config, body),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.notificationsRoot() }),
   })
 }
 

@@ -85,7 +85,7 @@ describe('危险按钮变体（唯一声明源）', () => {
     expect(tokens(btn.className)).toContain('border-mcs-error-border-strong')
   })
 
-  it('实例卡「停止」走实底档（中断服务的后果重于导航）', () => {
+  it('服务器卡「停止」走实底档（中断服务的后果重于导航）', () => {
     const code = readFileSync(
       join(WEB_DIR, 'src/features/instances/components/instance-cards.tsx'),
       'utf-8',

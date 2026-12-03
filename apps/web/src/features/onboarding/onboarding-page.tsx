@@ -3,7 +3,7 @@
  * - 部署方式按**发布物实际提供的能力**陈列三选一：已有服务端 / Linux 一键部署 / Windows 手动部署；
  *   Docker 官方不提供镜像，压成卡片区下方一行说明（不占卡片位、不泄漏内部术语）
  * - 连接表单复用 ConnectionForm variant onboarding；保存成功（setConfig → status ready）→ 跳转 /dashboard
- * - 连接成功后的三步清单（部署实例 / 确认 RCON / 加首位白名单）是**静态说明**，不是分步向导：
+ * - 连接成功后的三步清单（部署服务器 / 确认 RCON / 加首位白名单）是**静态说明**，不是分步向导：
  *   默认路径是「已有服务端」，一次连接即进面板，不该再插步骤页
  * - 路由保护：本页 requireUnconfigured 在已有可用凭据时 redirect /dashboard；
  *   反向守卫（无凭据）由 AppShell 的 requireConfigured 把受保护页打回 /login（见 routes.tsx）
@@ -66,12 +66,12 @@ const LINUX_POINTS = [
  */
 const POST_CONNECT_STEPS = [
   {
-    title: '部署实例',
-    detail: '在「实例」页建第一个服务端，选版本、等下载，首启接受 EULA。',
+    title: '部署服务器',
+    detail: '在「服务器」页建第一个服务端，选版本、等下载，首启接受 EULA。',
   },
   {
     title: '确认 RCON',
-    detail: 'enable-rcon 与 rcon.password 配好后重启实例，否则实时数据不可用。',
+    detail: 'enable-rcon 与 rcon.password 配好后重启服务器，否则实时数据不可用。',
   },
   {
     title: '加首位白名单',

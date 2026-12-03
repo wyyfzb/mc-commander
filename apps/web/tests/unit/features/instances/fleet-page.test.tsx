@@ -25,7 +25,7 @@ afterAll(() => server.close())
 
 function InstancePageStub() {
   const { search } = useLocation()
-  return <div>实例页 {search}</div>
+  return <div>服务器页 {search}</div>
 }
 
 function renderPage() {
@@ -51,7 +51,7 @@ function renderPage() {
   return render(<RouterProvider router={router} />)
 }
 
-/** 用给定的实例清单替换列表端点（虚构数据） */
+/** 用给定的服务器清单替换列表端点（虚构数据） */
 function useInstances(list: InstanceStatus[]) {
   server.use(http.get('*/api/v1/instances', () => okJson(list)))
 }
@@ -80,7 +80,7 @@ beforeEach(() => {
 })
 
 describe('FleetPage · 清单', () => {
-  it('一屏列出全部实例：每台一行，名称可点开', async () => {
+  it('一屏列出全部服务器：每台一行，名称可点开', async () => {
     useInstances([
       status({ id: 'alpha', name: 'Steve 的服' }),
       status({ id: 'beta', name: 'Alex 的服' }),
@@ -91,11 +91,11 @@ describe('FleetPage · 清单', () => {
     expect(await screen.findByRole('button', { name: '打开 Steve 的服' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '打开 Alex 的服' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '打开 TEST-NET 服' })).toBeInTheDocument()
-    // 一行一实例：三个按钮分处三行（而非同一张卡里堆叠）
+    // 一行一服务器：三个按钮分处三行（而非同一张卡里堆叠）
     expect(screen.getAllByRole('row')).toHaveLength(4) // 表头 + 3 行
   })
 
-  it('需关注实例排在前面，并在「需关注」列给结论', async () => {
+  it('需关注服务器排在前面，并在「需关注」列给结论', async () => {
     useInstances([
       status({ id: 'ok', name: '甲 健康' }),
       status({
@@ -117,21 +117,21 @@ describe('FleetPage · 清单', () => {
     expect(within(rows[2]!).getByText('无')).toBeInTheDocument()
   })
 
-  it('可用键盘从反复退出标记进入对应实例卡', async () => {
+  it('可用键盘从反复退出标记进入对应服务器卡', async () => {
     const user = userEvent.setup()
     useInstances([status({ id: 'beta:test', name: '虚构乙服', circuitBreakerTripped: true })])
     renderPage()
 
-    const action = await screen.findByRole('button', { name: '查看 虚构乙服 反复退出的实例卡' })
+    const action = await screen.findByRole('button', { name: '查看 虚构乙服 反复退出的服务器卡' })
     screen.getByRole('button', { name: '打开 虚构乙服' }).focus()
     await user.tab()
     expect(action).toHaveFocus()
     await user.keyboard('{Enter}')
-    expect(await screen.findByText('实例页 ?focus=beta%3Atest')).toBeInTheDocument()
+    expect(await screen.findByText('服务器页 ?focus=beta%3Atest')).toBeInTheDocument()
   })
 
   it('启停中间态照实说「启动中/停止中」，不沿用旧的运行状态', async () => {
-    useInstances([status({ id: 'demo', name: '演示实例', isRunning: false })])
+    useInstances([status({ id: 'demo', name: '演示服务器', isRunning: false })])
     useServerStore.setState({ instanceId: 'demo', phase: { demo: 'starting' } })
     renderPage()
 
@@ -139,7 +139,7 @@ describe('FleetPage · 清单', () => {
     expect(screen.queryByText('已停止')).toBeNull()
   })
 
-  it('点击实例名切到该实例并进仪表盘', async () => {
+  it('点击服务器名切到该服务器并进仪表盘', async () => {
     useInstances([status({ id: 'other', name: '另一台' })])
     renderPage()
 
@@ -156,7 +156,7 @@ describe('FleetPage · 页头与汇总', () => {
     expect(await screen.findByText('暂无故障或告警')).toBeInTheDocument()
   })
 
-  it('有故障实例时页头同时给出故障台数与需关注台数', async () => {
+  it('有故障服务器时页头同时给出故障台数与需关注台数', async () => {
     useInstances([
       status({ id: 'e1', name: '甲', circuitBreakerTripped: true, consecutiveCrashes: 3 }),
       status({ id: 'w1', name: '乙', tps: 16 }),
@@ -167,7 +167,7 @@ describe('FleetPage · 页头与汇总', () => {
     expect(screen.getByText('2 台需关注')).toBeInTheDocument()
   })
 
-  it('表格和汇总区分四态，只统计已就绪实例的在线玩家', async () => {
+  it('表格和汇总区分四态，只统计已就绪服务器的在线玩家', async () => {
     useInstances([
       status({ id: 'r1', name: '已就绪服', playerCount: 3, maxMemory: '2G' }),
       status({ id: 's1', name: '已停止服', isRunning: false, playerCount: 7, maxMemory: '2G' }),
@@ -190,14 +190,14 @@ describe('FleetPage · 页头与汇总', () => {
     ])
     renderPage()
 
-    const readyCard = within(screen.getByText('已就绪实例').closest('section')!)
+    const readyCard = within(screen.getByText('已就绪服务器').closest('section')!)
     expect(await readyCard.findByText('1 台启动中 · 1 台就绪未知 · 1 台已停止')).toBeInTheDocument()
     expect(readyCard.getByText('1')).toBeInTheDocument()
     const playersCard = within(screen.getByText('在线玩家').closest('section')!)
-    expect(playersCard.getByText('仅统计 1 台已就绪实例')).toBeInTheDocument()
+    expect(playersCard.getByText('仅统计 1 台已就绪服务器')).toBeInTheDocument()
     expect(playersCard.getByText('3')).toBeInTheDocument()
     expect(screen.getByText('暂无故障或告警')).toBeInTheDocument()
-    expect(screen.queryByText('全部实例健康')).not.toBeInTheDocument()
+    expect(screen.queryByText('全部服务器健康')).not.toBeInTheDocument()
 
     for (const [name, label, players, tps] of [
       ['已就绪服', '已就绪', '3/20', '20.0'],
@@ -216,21 +216,21 @@ describe('FleetPage · 页头与汇总', () => {
     expect(screen.getByText('8.0 GB')).toBeInTheDocument()
   })
 
-  it('只有未知就绪实例时不把在线人数显示成零', async () => {
+  it('只有未知就绪服务器时不把在线人数显示成零', async () => {
     useInstances([status({ id: 'u1', name: '未知服', startupState: 'unknown', playerCount: 9 })])
     renderPage()
 
     const playersCard = within(screen.getByText('在线玩家').closest('section')!)
-    expect(await playersCard.findByText('暂无已就绪实例')).toBeInTheDocument()
+    expect(await playersCard.findByText('暂无已就绪服务器')).toBeInTheDocument()
     expect(playersCard.getByText('—')).toBeInTheDocument()
   })
 
   it('已就绪但 TPS 无样本时保留在线数，不显示默认 TPS 或健康结论', async () => {
-    useInstances([status({ id: 'demo', name: '演示实例', tps: null })])
+    useInstances([status({ id: 'demo', name: '演示服务器', tps: null })])
     renderPage()
 
     const row = within(
-      (await screen.findByRole('button', { name: '打开 演示实例' })).closest('tr')!,
+      (await screen.findByRole('button', { name: '打开 演示服务器' })).closest('tr')!,
     )
     const cells = row.getAllByRole('cell')
     expect(cells[0]).not.toHaveTextContent('TPS')
@@ -261,7 +261,7 @@ describe('FleetPage · 页头与汇总', () => {
 
 describe('FleetPage · 容器档位（类名契约）', () => {
   it('四项运行指标按容器档 @2xl 上列，版本列按 @3xl 上列', async () => {
-    useInstances([status({ id: 'demo', name: '演示实例' })])
+    useInstances([status({ id: 'demo', name: '演示服务器' })])
     renderPage()
 
     const players = await screen.findByRole('columnheader', { name: '在线' })
@@ -276,31 +276,31 @@ describe('FleetPage · 容器档位（类名契约）', () => {
   })
 
   it('摘要行与指标列同一档开关：窄容器才显示', async () => {
-    useInstances([status({ id: 'demo', name: '演示实例', playerCount: 3, tps: 19.96 })])
+    useInstances([status({ id: 'demo', name: '演示服务器', playerCount: 3, tps: 19.96 })])
     renderPage()
 
     const summary = await screen.findByText('3 人在线 · TPS 20.0 · 内存 3.2 GB')
     // 必须与指标列同档（都 @2xl）：错开会出现「摘要已隐藏、列还没上」的宽度窗口，
-    // 那一段里这台实例的四项指标凭空消失
+    // 那一段里这台服务器的四项指标凭空消失
     expect(summary.className).toContain('@2xl:hidden')
   })
 
   it('汇总卡最窄档就两列（单列四张会把清单挤出首屏）', async () => {
-    useInstances([status({ id: 'demo', name: '演示实例' })])
+    useInstances([status({ id: 'demo', name: '演示服务器' })])
     const { container } = renderPage()
-    await screen.findByText('已就绪实例')
+    await screen.findByText('已就绪服务器')
 
     const grid = container.querySelector('.grid.shrink-0')
     expect(grid).not.toBeNull()
     // 最窄档必须两列：375 视口实测四卡竖排占掉约 45% 屏高，清单要滚动才看得见，
-    // 而「一眼看清全部实例」正是这一页存在的理由
+    // 而「一眼看清全部服务器」正是这一页存在的理由
     expect(grid!.className).toContain('grid-cols-2')
     expect(grid!.className).not.toContain('grid-cols-1')
     expect(grid!.className).toContain('@5xl:grid-cols-4')
   })
 
   it('页根声明 @container（列档按这块实宽切，不按视口）', async () => {
-    useInstances([status({ id: 'demo', name: '演示实例' })])
+    useInstances([status({ id: 'demo', name: '演示服务器' })])
     const { container } = renderPage()
     await screen.findByRole('columnheader', { name: '在线' })
     expect(container.firstElementChild?.className).toContain('@container')
@@ -308,14 +308,14 @@ describe('FleetPage · 容器档位（类名契约）', () => {
 })
 
 describe('FleetPage · 空态与失败', () => {
-  it('无实例时给空态与去部署的入口', async () => {
+  it('无服务器时给空态与去部署的入口', async () => {
     useInstances([])
     renderPage()
-    expect(await screen.findByText('暂无已安装的实例')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '去实例页部署' })).toBeInTheDocument()
+    expect(await screen.findByText('暂无已安装的服务器')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '去服务器页部署' })).toBeInTheDocument()
   })
 
-  it('列表失败且无旧值：清单给错误态而非空态（空态会被读成「没有实例」）', async () => {
+  it('列表失败且无旧值：清单给错误态而非空态（空态会被读成「没有服务器」）', async () => {
     server.use(
       http.get('*/api/v1/instances', () =>
         Response.json(
@@ -326,6 +326,6 @@ describe('FleetPage · 空态与失败', () => {
     )
     renderPage()
     expect(await screen.findByText(/加载失败/)).toBeInTheDocument()
-    expect(screen.queryByText('暂无已安装的实例')).toBeNull()
+    expect(screen.queryByText('暂无已安装的服务器')).toBeNull()
   })
 })

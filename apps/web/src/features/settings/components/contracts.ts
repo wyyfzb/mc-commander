@@ -20,7 +20,7 @@ export interface ConnectionFormProps {
 }
 
 export interface BackupPanelProps {
-  /** 当前实例 id（null 显示无实例空态） */
+  /** 当前服务器 id（null 显示无服务器空态） */
   instanceId: string | null
 }
 

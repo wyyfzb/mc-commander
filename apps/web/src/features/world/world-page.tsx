@@ -1,12 +1,12 @@
 /**
  * WorldPage —— 世界页
  * - 左栏（320px）：世界信息卡（9 行只读 + 存档进度条）+ 维度卡（3 张）
- * - 右栏：Tabs（服务器属性 / 游戏规则）——属性走 PUT /properties 热改通道，
- *   游戏规则走 POST /command（gamerule）RCON 通道，互不干扰
+ * - 右栏：Tabs（服务器属性 / 游戏规则 / 数据包）——属性走 PUT /properties 热改通道，
+ *   游戏规则走类型化写入（MSMP 优先、RCON 兜底），互不干扰
  * - 数据流：useWorldInfo / useServerProperties 30s 轮询；useInstanceStatus 提供
- *   mcVersion（gamerule 双版本选集）与 isRconConnected（RCON 可用性）
+ *   mcVersion（gamerule 双版本选集）与 RCON/MSMP 可用性
  * - URL 深链接：?tab=properties|gamerule（可分享、可刷新保持）
- * - 实例切换：query key 含 instanceId，自动切换；无实例显示空态
+ * - 服务器切换：query key 含 instanceId，自动切换；无服务器显示空态
  */
 import { useState } from 'react'
 import { Archive, RefreshCw } from 'lucide-react'
@@ -49,12 +49,13 @@ export function WorldPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
-  // 无实例门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
+  // 无服务器门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
   if (!instanceId) {
     return <InstanceRequiredState />
   }
 
   const isRconConnected = statusQuery.data?.capabilities.rcon ?? false
+  const msmpAvailable = statusQuery.data?.capabilities.msmp ?? false
   const mcVersion = statusQuery.data?.mcVersion ?? ''
 
   /** 当前 Tab（URL 深链接初始化；非法值回退 properties） */
@@ -189,7 +190,7 @@ export function WorldPage() {
                 instanceId={instanceId}
                 mcVersion={mcVersion}
                 isRconConnected={isRconConnected}
-                onSendCommand={handleSendCommand}
+                msmpAvailable={msmpAvailable}
               />
             </TabsContent>
             <TabsContent

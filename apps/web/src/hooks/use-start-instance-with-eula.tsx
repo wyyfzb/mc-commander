@@ -1,6 +1,6 @@
 /**
  * useStartInstanceWithEula —— 启动指令共享 mutation + EULA 首启特例
- * - 两入口复用：实例页卡片「启动」/ 仪表盘 InstanceControls「启动」
+ * - 两入口复用：服务器页卡片「启动」/ 仪表盘 InstanceControls「启动」
  * - EULA 特例：start 失败含 EULA_NOT_ACCEPTED → 弹同意对话框（中文说明）→
  *   同意后写入 eula.txt（请求体 POST /eula {agreed:true} → 文件内容 eula=true）并自动续启
  * - 回调经 callbacksRef 保留：EULA 续启路径复用入口注册的 onStarted/onSettled
@@ -15,9 +15,9 @@ import { getFriendlyErrorText, getFriendlyErrorMessage } from '@/api/errors'
 import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
 
-/** 启动回调（入口差异化行为：仪表盘轮询等待/实例页即时反馈） */
+/** 启动回调（入口差异化行为：仪表盘轮询等待/服务器页即时反馈） */
 export interface StartInstanceCallbacks {
-  /** 启动请求已受理，Minecraft 就绪由实例状态确认。 */
+  /** 启动请求已受理，Minecraft 就绪由服务器状态确认。 */
   onStarted?: () => void | Promise<void>
   /** 非 EULA 启动错误；未提供时 hook 内 toast 兜底 */
   onStartError?: (err: unknown) => void
@@ -33,7 +33,7 @@ export function isEulaError(err: unknown): boolean {
 export function useStartInstanceWithEula() {
   const config = useConnectionStore()
   const setPhase = useServerStore((s) => s.setPhase)
-  /** 待同意 EULA 的实例（非空即弹窗） */
+  /** 待同意 EULA 的服务器（非空即弹窗） */
   const [eulaTargetId, setEulaTargetId] = useState<string | null>(null)
   const [eulaBusy, setEulaBusy] = useState(false)
   /** 入口注册的回调（EULA 续启时复用同一组 onStarted/onSettled） */
@@ -148,7 +148,7 @@ export function useStartInstanceWithEula() {
   return {
     startInstance,
     startPending: startMutation.isPending,
-    /** 进行中启动的实例 id（配合 startPending 判断按钮 busy） */
+    /** 进行中启动的服务器 id（配合 startPending 判断按钮 busy） */
     pendingStartId: startMutation.variables ?? null,
     eulaBusy,
     eulaDialog,

@@ -1,7 +1,7 @@
 /**
  * MigrateDataSection —— 把某一类数据搬到更大的磁盘。
  *
- * 用户走到这里的唯一场景是「系统盘快满了」。搬运期间实例会被停掉、面板会暂停，
+ * 用户走到这里的唯一场景是「系统盘快满了」。搬运期间服务器会被停掉、面板会暂停，
  * 失败时服务端把配置退回原目录，故本组件只负责收集「搬哪一类、搬到哪」。
  */
 import { useState } from 'react'
@@ -64,7 +64,7 @@ export function MigrateDataSection({ items, loading }: Props) {
         <CardTitle className="flex items-center gap-1.5">
           迁移数据到其他磁盘
           <InfoHint label="为什么需要迁移">
-            实例存档、数据库与备份都放在系统盘上。系统盘空间不足时，可以把它们搬到挂载好的数据盘。
+            服务器存档、数据库与备份都放在系统盘上。系统盘空间不足时，可以把它们搬到挂载好的数据盘。
           </InfoHint>
         </CardTitle>
       </CardHeader>

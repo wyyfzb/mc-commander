@@ -90,10 +90,10 @@ describe('AuditPage 筛选状态 URL 持久化', () => {
   it('URL 带参数挂载：筛选初始值生效（UI 选中态 + 查询参数透传）', async () => {
     renderPage('/audit?action=INSTANCE_UPDATE&start=2026-01-01&end=2026-01-31')
 
-    // 操作类型下拉初始选中「更新实例配置」
+    // 操作类型下拉初始选中「更新服务器配置」
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: '操作类型' })).toHaveTextContent(
-        '操作类型：更新实例配置',
+        '操作类型：更新服务器配置',
       ),
     )
     // 时间起止初始值
@@ -125,7 +125,7 @@ describe('AuditPage 筛选状态 URL 持久化', () => {
 
     // 选择操作类型 → URL 写回
     await user.click(screen.getByRole('combobox', { name: '操作类型' }))
-    await user.click(screen.getByRole('option', { name: '启动实例' }))
+    await user.click(screen.getByRole('option', { name: '启动服务器' }))
     await waitFor(() => expect(router.state.location.search).toBe('?action=INSTANCE_START'))
 
     // 设置时间起止 → URL 依次追加（翻页重置不产生 page 参数：默认第 1 页不留痕）

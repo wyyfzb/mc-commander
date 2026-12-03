@@ -175,7 +175,7 @@ describe('useUpdateProperties', () => {
     })
   })
 
-  it('instanceId=null：mutate 前置拒绝「未选择实例」，不发请求', async () => {
+  it('instanceId=null：mutate 前置拒绝「未选择服务器」，不发请求', async () => {
     const { wrapper } = makeWrapper()
     const { result } = renderHook(() => useUpdateProperties(null), { wrapper })
     await act(async () => {
@@ -183,7 +183,7 @@ describe('useUpdateProperties', () => {
     })
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(result.current.error).not.toBeInstanceOf(ApiError)
-    expect((result.current.error as Error).message).toBe('未选择实例')
+    expect((result.current.error as Error).message).toBe('未选择服务器')
     expect(putHits).toBe(0)
   })
 

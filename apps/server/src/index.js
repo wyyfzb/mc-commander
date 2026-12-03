@@ -19,17 +19,25 @@ import { apiKeyRateLimit, rateLimit } from './middleware/rate_limit.js';
 import { setupStaticServe } from './middleware/static_serve.js';
 import cors from './middleware/cors.js';
 import { setupRoutes } from './routes/index.js';
+import { setNotificationInboxChangeNotifier } from './routes/notifications.js';
 import { MCServerManager } from './services/mc_server.js';
 import { adoptOrphanInstances } from './services/mc-server/adopt.js';
 import { TaskScheduler } from './services/task_scheduler.js';
 import { setupWebSocket } from './websocket.js';
+import { setupNotificationBus } from './services/notification-bus.js';
 import { collectSystemStats } from './utils/system-stats.js';
 import { flushNotificationEvents } from './websocket.js';
 import { MetricsModel } from './db/metrics.model.js';
 import { BackupModel } from './db/backup.model.js';
 import { setupWebhookDispatch } from './services/webhook.service.js';
 import { BackupService, inFlightBackupOps } from './services/backup.service.js';
-import { initDatabase, getDb, InstanceModel, AdminAccountModel } from './db/index.js';
+import {
+  initDatabase,
+  getDb,
+  InstanceModel,
+  AdminAccountModel,
+  PanelPreferenceModel,
+} from './db/index.js';
 import { bootstrapApiKey, isPublicBind } from './utils/credentials.js';
 import { logger } from './utils/logger.js';
 import { createProtocolMux } from './services/tls/mux.js';
@@ -306,6 +314,19 @@ const wsSetup = setupWebSocket(wss, serverManager);
 // 另一方是 /proc/stat 差分，故数值只以 HTTP 为准。返回的 stop 句柄接入停机路径
 const stopSystemStatsBroadcast = wsSetup.startSystemStatsBroadcast();
 
+// 通知收件箱：服务端在事实发生时落库，不依赖浏览器在线；写完后只发一条失效信号
+// 让 admin 重取 REST（不带正文/计数，也不推进实例游标）
+setNotificationInboxChangeNotifier((reason) => wsSetup.broadcastNotificationsChanged(reason));
+
+const notificationBus = setupNotificationBus({
+  serverManager,
+  onChanged: (reason) => wsSetup.broadcastNotificationsChanged(reason),
+  getPreferences: () => PanelPreferenceModel.findAll(),
+});
+notificationBus.prune();
+const notificationPruneTimer = setInterval(() => notificationBus.prune(), 24 * 3600_000);
+notificationPruneTimer.unref();
+
 // 分钟级主机指标落库（60s 一行，48h 保留期）：观测数据面，供 GET /api/v1/metrics
 // 与后续 dashboard「昨日摘要」消费。在线玩家数从全部已加载实例汇总。
 //
@@ -335,6 +356,8 @@ function recordMetricsSample() {
       memoryPercent: stats.memoryPercent,
       playersOnline: countOnlinePlayers(),
     });
+    // 整机告警与指标同拍：本采样不依赖 WS 连接，关闭浏览器后仍能产生告警事实
+    notificationBus.observeHostStats(stats);
     if (Date.now() - lastRetentionSweep > METRICS_SWEEP_INTERVAL_MS) {
       lastRetentionSweep = Date.now();
       const removed = MetricsModel.deleteOlderThan(METRICS_RETENTION_HOURS);
@@ -469,6 +492,7 @@ async function shutdown(signal) {
   taskScheduler.stop();
   stopSystemStatsBroadcast();
   stopMetricsSampler();
+  clearInterval(notificationPruneTimer);
   flushNotificationEvents();
   // 先踢掉全部客户端：wss.close() 要等连接自己断开才回调，而浏览器那页正在等面板退出，
   // 两边互等就是永久挂起——实测面板停在 SIGTERM 之后 85 秒才退出，直到标签页被关掉

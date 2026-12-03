@@ -6,7 +6,7 @@
 /** 操作域分组（筛选下拉按域聚簇，组序=数组序） */
 export const ACTION_GROUPS = [
   {
-    group: '实例',
+    group: '服务器',
     actions: [
       'INSTANCE_CREATE',
       'INSTANCE_UPDATE',
@@ -14,6 +14,7 @@ export const ACTION_GROUPS = [
       'INSTANCE_STOP',
       'INSTANCE_RESTART',
       'INSTANCE_DELETE',
+      'INSTANCE_WORLD_ROLLBACK',
     ],
   },
   { group: '配置', actions: ['CONFIG_CHANGE'] },
@@ -34,12 +35,13 @@ export const ACTION_GROUPS = [
 ] as const
 
 export const ACTION_LABELS: Record<string, string> = {
-  INSTANCE_CREATE: '创建实例',
-  INSTANCE_UPDATE: '更新实例配置',
-  INSTANCE_START: '启动实例',
-  INSTANCE_STOP: '停止实例',
-  INSTANCE_RESTART: '重启实例',
-  INSTANCE_DELETE: '删除实例',
+  INSTANCE_CREATE: '创建服务器',
+  INSTANCE_UPDATE: '更新服务器配置',
+  INSTANCE_START: '启动服务器',
+  INSTANCE_STOP: '停止服务器',
+  INSTANCE_RESTART: '重启服务器',
+  INSTANCE_DELETE: '删除服务器',
+  INSTANCE_WORLD_ROLLBACK: '回退上一代存档',
   CONFIG_CHANGE: '配置修改',
   BACKUP_CREATE: '创建备份',
   BACKUP_RESTORE: '恢复备份',

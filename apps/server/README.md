@@ -333,8 +333,8 @@ WebSocket 经 Subprotocol 鉴权，与 HTTP 同源：`mc-commander-apikey.<key>`
 
 | 方法 | 端点 | 说明 |
 |------|------|------|
-| `GET` | `/api/v1/server-jar/versions?type=` | 获取版本列表（type: vanilla/paper/fabric/forge/purpur） |
-| `POST` | `/api/v1/server-jar/instances/deploy` | 一键部署 MC 实例（下载+配置+首次启动） |
+| `GET` | `/api/v1/versions?type=` | 获取版本列表（type: vanilla/paper/fabric/forge/purpur） |
+| `POST` | `/api/v1/instances/deploy` | 下载、配置并注册实例；显式同意 EULA 时自动启动 |
 
 **部署请求体**:
 ```json
@@ -357,7 +357,8 @@ WebSocket 经 Subprotocol 鉴权，与 HTTP 同源：`mc-commander-apikey.<key>`
 }
 ```
 
-stage 取值：`download` / `download_complete` / `forge_install` / `first_launch` / `complete` / `error`
+stage 取值：`download` / `download_complete` / `prepare_java` / `forge_install` / `starting` / `complete` / `error` / `cancelled`。
+请求体可传 `"eula": true`，同意 EULA 并请求自动启动。回执 `started: true` 表示进程已创建，游戏是否就绪请看实例的 `startupState`。
 
 ### 玩家管理
 
@@ -462,7 +463,7 @@ stage 取值：`download` / `download_complete` / `forge_install` / `first_launc
 | `restoreFailed` | 恢复失败 | 恢复失败（含原因；自动回滚已执行） |
 | `taskExecute` | 定时任务执行 | Cron 触发（**不落库**：前端零消费，避免挤占断线补齐配额） |
 | `taskFailed` | 定时任务失败 | 任务执行失败（command 异步失败/同步 throw/未知类型；**落库**：与 backupFailed 同语义，断线补齐可见） |
-| `deployProgress` | 部署进度 | MC 实例部署期间（下载/配置/首次启动）；进度节流 ≥1% 才发射 |
+| `deployProgress` | 部署进度 | 阶段变化立即广播；同一阶段的重复进度按 15 秒节流 |
 | `error` | 错误事件 | 异常情况 |
 
 ## 项目结构
