@@ -15,7 +15,7 @@
  *   9. 未注册的 mcs-* 工具类：@theme 未注册 → Tailwind 静默不生成任何规则（语义丢失）
  *  10. token 角色越界：填充档（tint/brand）作边框或文字 → 边界不可见（1.00-1.40:1）
  *  11. alpha 修饰符越界：文字/边界档叠加 /NN → 跌破实测对比度下限（3.32:1）
- * 全仓检查（第 12–20 条，含 src/components/ui/ 与 e2e/）：
+ * 跨文件检查（第 12–20 条按各条边界取用；共享扫描集含 src/components/ui/ 与手写 E2E）：
  *  12. 未定义类：源码使用但项目 CSS 未定义、@theme 未注册 → Tailwind 不生成规则（静默无效果）
  *  13. 死类：项目 CSS 定义但全仓 0 使用 → 报错（`@reserved` 注释可豁免）
  *  14. 死 token：semantic.css 定义但全仓 0 消费 → 报错（删除，或加 `@reserved` 注释说明预留原因）
@@ -37,7 +37,7 @@
  *  18. 危险语义色禁半透明底：bg-destructive/<alpha>
  *  19. 内容面 tint 必须不透明
  *  20. 布局属性动画（transition-all）与数字时长档（duration-<数字>），含 ui/ 基座
- * 门禁（第 21–34 条，J23/t27；扫描 src/ 全量，排除项在各条内声明）：
+ * 门禁（第 21–34 条，除第 27/34 条共用跨文件扫描集外，其余只扫 src/）：
  *  21. 卡片面类名（配方）只允许声明在 components/mcs/card.tsx——非卡片面但共用
  *      `shadow-mcs-card` 标记的现场按「登记额度」豁免（额度外的第 N 处即报，豁免的是现场
  *      而非整个文件）
@@ -72,7 +72,7 @@
  *  32. 指针目标 ≥24×24 CSS px（WCAG 2.2 SC 2.5.8）
  *  33. 焦点样式必须用 focus-visible:（focus: 会在鼠标点击时也出环，稀释键盘焦点信号）
  *  34. 禁玻璃拟态：源码与样式表不出现 backdrop 滤镜族（类名 / 内联样式 / CSS 属性；
- *      层级由面档差 + 阴影承担；其它规则都不覆盖这条纪律）。扫描面＝src/ 与 tools/e2e/。
+ *      层级由面档差 + 阴影承担；其它规则都不覆盖这条纪律）。扫描面＝src/ 与手写 E2E。
  * 类名提取覆盖 className="..."、className={cn(...)}、模板字面量、对象映射值（如 tone: 'bg-...'），
  * 不留「只在 className 字面属性里才检查」的盲区。
  * 发现违规 → 输出 文件:行号 → 非零退出码（阻止合并）
@@ -721,15 +721,20 @@ function utilitiesOfRegistration(reg) {
   return []
 }
 
-/** 收集 G9 扫描文件（含 ui/ 与 tools/e2e/） */
+/** 收集跨文件规则共用的产品源码与手写 E2E 文件。 */
 function collectG9Files() {
   const out = []
+  // root 是 apps/web，手写 E2E 在仓库根的 tools/e2e/。
+  const repoRoot = join(root, '..', '..')
+  const e2eDir = join(repoRoot, 'tools', 'e2e')
+  // Playwright 的输出既不受样式约束，也不能为产品类名或 token 提供消费证据。
+  const e2eOutputDirs = new Set([join(e2eDir, 'playwright-report'), join(e2eDir, 'test-results')])
   const walkAll = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === 'node_modules' || entry.name === 'dist') continue
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
-        walkAll(full)
+        if (!e2eOutputDirs.has(full)) walkAll(full)
         continue
       }
       if (!['.tsx', '.ts', '.jsx', '.js', '.css'].includes(extname(entry.name))) continue
@@ -737,10 +742,7 @@ function collectG9Files() {
     }
   }
   walkAll(srcDir)
-  // root 是 apps/web（判定对象）；仓库根在其上两级，e2e 住 tools/e2e/
-  const repoRoot = join(root, '..', '..')
-  const e2eDir = join(repoRoot, 'tools', 'e2e')
-  // 目录缺失或为空即失败：路径漂移会让判定面静默退化为只扫 src/
+  // 目录缺失或没有手写文件即失败：路径漂移会让判定面静默退化为只扫 src/
   if (!existsSync(e2eDir)) {
     console.error(`✗ e2e 扫描目录不存在：${relative(repoRoot, e2eDir)}`)
     process.exit(1)
@@ -993,8 +995,7 @@ for (const f of G9_FILES) {
   })
 }
 
-// ── G21–G27：src/ 全量静态防线 ────────────────────────
-// 前 20 条按各自的扫描集（逐行 1–11 排除 ui/；12–20 含 ui/ 与 e2e/），这些条统一扫 src/ 全量。
+// ── 产品源码专项检查 ────────────────────────
 const GATE_FILES = G9_FILES.filter((f) => f.startsWith(srcDir))
 const GATE_REL = (f) => relative(root, f).split(sep).join('/')
 /** 用例按定义就要断言类名/文案（同 11b/11c 的豁免口径），不进判定面 */

@@ -7,20 +7,46 @@
 # 只升级本脚本自己管理的软链（指向 /opt/node-v* 的那些）。指向别处的（发行版包、用户自装）
 # 一律不动：改它等于改用户的系统环境，且失败时无从判断该恢复到什么状态。
 set -uo pipefail
+umask 077
 
 if [ -z "${MC_COMMANDER_DIR:-}" ]; then
   echo "必须通过 MC_COMMANDER_DIR 指定安装目录" >&2
   exit 2
 fi
 
+readonly TRUSTED_LIB_DIR=/usr/local/lib/mc-commander
+readonly PANEL_UNIT=mc-commander.service
+readonly UPDATE_UNIT=mc-commander-update.service
 INSTALL_DIR="$MC_COMMANDER_DIR"
 LOG_TAG="[panel-node]"
 BIN_DIR=/usr/local/bin
 STATE_FILE="$INSTALL_DIR/.node-upgrade-state"
-mkdir -p "$INSTALL_DIR" 2>/dev/null || true
 
 log() { echo "$LOG_TAG $*"; }
 warn() { echo "$LOG_TAG [WARN] $*" >&2; }
+
+if [ -L "$TRUSTED_LIB_DIR" ] || [ ! -d "$TRUSTED_LIB_DIR" ] ||
+   [ "$(stat -c '%u:%a' -- "$TRUSTED_LIB_DIR")" != 0:755 ]; then
+  warn 'root helper 目录必须是 root 所有的 0755 目录'
+  exit 1
+fi
+
+# 代码更新、恢复和运行环境切换共用此锁，重启或回退结束前不释放。
+exec 9>>"$TRUSTED_LIB_DIR/update.lock" || { warn '无法打开面板维护锁'; exit 1; }
+flock -n 9 || { warn '面板维护锁不可用，本次不升级 Node.js'; exit 1; }
+if [ -e "$TRUSTED_LIB_DIR/install-pending" ] || [ -e "$TRUSTED_LIB_DIR/update-transaction" ]; then
+  warn '首次安装未完成或面板更新待恢复，本次不升级 Node.js'
+  exit 1
+fi
+# 引导组件未全部就绪时，不能用 Node 重启绕过面板更新的启动保护。
+if [ ! -d "$INSTALL_DIR" ] ||
+   [ "$(systemctl show -p WorkingDirectory --value "$PANEL_UNIT")" != "$INSTALL_DIR" ] ||
+   ! grep -qxF 'readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1' "$TRUSTED_LIB_DIR/panel-update.sh" 2>/dev/null ||
+   [[ "$(systemctl show -p ExecStartPre --value "$PANEL_UNIT")" != *"$TRUSTED_LIB_DIR/panel-update.sh --check-start"* ]] ||
+   [[ "$(systemctl show -p ExecStopPost --value "$UPDATE_UNIT")" != *"$TRUSTED_LIB_DIR/panel-update.sh --recover-request"* ]]; then
+  warn '面板未配置受信的事务更新组件；请完成安装或执行 --bootstrap-update'
+  exit 1
+fi
 
 panel_port() {
   local port=25566
@@ -35,8 +61,8 @@ panel_port() {
 start_panel() {
   local deadline=$((SECONDS + 120)) port
   port=$(panel_port)
-  systemctl reset-failed mc-commander 2>/dev/null || true
-  systemctl start mc-commander 2>/dev/null || true
+  systemctl reset-failed "$PANEL_UNIT" 2>/dev/null || true
+  systemctl start "$PANEL_UNIT" 2>/dev/null || true
   while [ "$SECONDS" -lt "$deadline" ]; do
     curl -sf --max-time 3 "http://localhost:$port/health" >/dev/null 2>&1 && return 0
     sleep 3
@@ -77,7 +103,7 @@ restore_and_exit() {
   if start_panel; then
     warn "面板已恢复运行（仍使用原 Node 版本）"
   else
-    warn "面板未能启动，请查看：journalctl -u mc-commander -n 50"
+    warn "面板未能启动，请查看：journalctl -u $PANEL_UNIT -n 50"
   fi
   exit "$code"
 }
@@ -162,7 +188,7 @@ hash -r 2>/dev/null || true
 log "已切换到 $("$BIN_DIR/node" -v)，重启面板"
 
 # 6. 重启并验证；失败回退
-systemctl restart mc-commander
+systemctl restart "$PANEL_UNIT"
 if start_panel; then
   log "面板已在新版本上运行：$("$BIN_DIR/node" -v)"
   rm -f "$STATE_FILE"

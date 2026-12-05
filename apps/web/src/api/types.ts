@@ -25,6 +25,8 @@ export type {
   PanelErrors,
   SystemStats,
   UpdateCheckResult,
+  PanelUpdateAccepted,
+  PanelUpdateStatus,
 } from '@mc-commander/schemas'
 
 // ── 服务器 ──

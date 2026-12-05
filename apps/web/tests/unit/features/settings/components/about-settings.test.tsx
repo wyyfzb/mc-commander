@@ -40,8 +40,8 @@ describe('AboutSettings', () => {
     // 静态介绍
     expect(screen.getByRole('heading', { name: 'MC Commander', level: 3 })).toBeInTheDocument()
     expect(screen.getByText('GitHub 仓库')).toBeInTheDocument()
-    // 更新（默认 MSW：离线且已是最新）
-    expect(await screen.findByText('已是最新版本')).toBeInTheDocument()
+    // 版本查询离线不能判定为已是最新。
+    expect(await screen.findByText('没查到最新版本')).toBeInTheDocument()
     // 运行环境（默认 MSW：健康态）
     expect(await screen.findByText('运行环境正常')).toBeInTheDocument()
   })

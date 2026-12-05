@@ -31,10 +31,22 @@
 
 面向 Linux 服务器，Ubuntu / Debian 优先。Node.js 24+ 与 Java 17/21/25 由脚本自动安装，不用先准备。
 
-1. **复制下面这一整行**（单行，不要拆开——拆开只会执行前半段，什么都不会发生），粘贴到服务器终端回车：
+1. **在 Bash 中运行官方安装脚本**。命令先锁定 GitHub 已公开的版本；下载不完整时不会执行 `sudo`。
 
 ```bash
-rm -f /tmp/deploy-mc-commander.sh && ( curl -fsSL --connect-timeout 10 --max-time 60 -o /tmp/deploy-mc-commander.sh https://gitee.com/wyyfzb/mc-commander/raw/main/apps/server/scripts/deploy-mc-commander.sh || curl -fsSL --connect-timeout 10 --max-time 60 -o /tmp/deploy-mc-commander.sh https://raw.githubusercontent.com/wyyfzb/mc-commander/main/apps/server/scripts/deploy-mc-commander.sh ) && sudo bash /tmp/deploy-mc-commander.sh
+repo=wyyfzb/mc-commander
+work=$(mktemp -d) &&
+release=$(curl -fsS --connect-timeout 10 --max-time 30 -o /dev/null \
+  -w '%{redirect_url}' "https://github.com/$repo/releases/latest") &&
+[[ "$release" =~ ^https://github\.com/wyyfzb/mc-commander/releases/tag/v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+tag=${release##*/} && installer="$work/deploy-mc-commander.sh" &&
+status=$(curl -fsS --connect-timeout 10 --max-time 60 -H 'Accept-Encoding: identity' \
+  -D "$work/headers" -o "$installer" -w '%{http_code}' \
+  "https://raw.githubusercontent.com/$repo/refs/tags/$tag/apps/server/scripts/deploy-mc-commander.sh") &&
+bytes=$(awk '/^HTTP\// { n="" } tolower($1)=="content-length:" { n=$2; sub(/\r$/, "", n) } END { print n }' "$work/headers") &&
+[[ "$status" == 200 && "$bytes" =~ ^[1-9][0-9]*$ ]] &&
+[ "$(wc -c < "$installer")" -eq "$bytes" ] && bash -n "$installer" &&
+sudo VERSION="$tag" bash "$installer"
 ```
 
 2. **等它跑完**：脚本会装系统依赖、下载代码、注册并启动系统服务，最后打印面板地址与一次性 `SETUP_TOKEN`。
@@ -42,11 +54,9 @@ rm -f /tmp/deploy-mc-commander.sh && ( curl -fsSL --connect-timeout 10 --max-tim
 
 > **云服务器还需在控制台安全组放行 25566/TCP**——脚本只处理系统防火墙，云平台那一层它碰不到。打不开时按[常见问题](#常见问题)第一条排查。
 
-装之前确认三件事：机器能访问外网（Gitee 或 GitHub 任一可达）、你有 `sudo` 权限、25566 端口没被别的程序占用。装完面板由 systemd 托管并随开机自启，用 `systemctl status mc-commander` 看状态。
+安装需要 `sudo`、支持 systemd 的 Linux、空闲的 25566 端口，以及到 GitHub 和 npm 公共 registry 的网络连接。面板由专用低权限用户 `mc-commander` 在 `/opt/mc-commander` 运行，使用 `systemctl status mc-commander.service` 查看状态。
 
-脚本会把面板装到 `/opt/mc-commander`，创建专用低权限用户 `mc-commander` 并以它运行服务（25566 是高位端口，不需要 root）。
-
-脚本默认走 Gitee 镜像，失败自动回退 GitHub，两源的代码包与校验摘要同源，下载带 sha256 校验；每处下载都有停滞中止与断点续传。最终仍失败时，按报错提示用 `VERSION=vX.Y.Z` 指定版本，或自行取包解压进安装目录后用 `SKIP_DOWNLOAD=1` 重跑。
+官方版本号和 SHA-256 摘要取自 GitHub；代码包优先从 Gitee 下载，无法下载或摘要不符时从 GitHub 重取同一版本。指定版本可用 `sudo VERSION=vX.Y.Z bash "$installer"`。
 
 一键脚本只面向 Linux；Windows / macOS 走[手动部署](#手动部署)。
 
@@ -107,17 +117,19 @@ rm -f /tmp/deploy-mc-commander.sh && ( curl -fsSL --connect-timeout 10 --max-tim
 
 ## 升级 / 卸载 / 忘记密码
 
-**升级**：重跑[快速开始](#快速开始)里的那条安装命令即可原地升级。脚本幂等，会保留 `.env`、`var/` 下的服务器 / 数据库 / 备份，以及已装依赖，完成后自动重启服务。
+**升级**：进入「设置 → 关于」检查并安装更新，或重新下载并运行[官方安装脚本](#快速开始)。脚本先验包、安装候选依赖并验证 SQLite，然后才重启面板。`.env`、存档、数据库和备份不替换，面板重启不主动停止 Minecraft 实例。
 
-**升级前**：面板自身数据每天自动快照到 `var/backups/panel/`；要额外留服务器还原点，就去侧栏「备份」点一次「立即备份」。
+**升级前**：面板自身数据每天自动快照到 `var/backups/panel/`；需要新的服务器还原点时，在侧栏「备份」点「立即备份」。
 
-**升级后**：刷新面板页面确认版本号（设置 → 连接与外观 → 底部的「关于」），再看一眼服务器列表与备份列表是否完整；服务器的世界存档不受升级影响。
+**升级后**：「设置 → 关于」可查看本次结果；验收通过后，同源页面会自动加载新界面。只查到镜像时，面板不会把镜像版本当作最新版。面板更新和 Node.js 升级不能同时执行。
 
-**回滚**：`sudo VERSION=<旧版本标签> bash /tmp/deploy-mc-commander.sh` 只回退代码，`var/` 下的数据不回退。
+**升级失败**：候选校验失败不会切换在线程序；切换后验收失败会尝试恢复原代码、依赖锁和依赖，并验证旧版健康及首页入口。若恢复未完成，先用 `journalctl -u mc-commander-update.service -n 80` 查看日志，再执行 `sudo /usr/local/lib/mc-commander/panel-update.sh --recover`。不要手工覆盖安装目录；代码回退不回退数据库或存档。
 
-**升级失败**：脚本在下载或校验阶段失败会中止并保留原版本，重跑同一条命令即可；已装好的服务不会停在半新半旧的状态。
+**更新组件**：已有 systemd 安装可用 `sudo VERSION="$tag" bash "$installer" --bootstrap-update` 配置或刷新 root 更新组件，不替换在线面板。`$tag` 必须是支持事务更新的官方已发布版本。
 
-**卸载**：`sudo bash /tmp/deploy-mc-commander.sh --uninstall` 移除面板但保留 `var/` 下的数据；连数据一起删用 `--uninstall --purge`（需二次确认）。脚本已不在 `/tmp` 时，先按快速开始第 1 步重新取一次。
+**本地归档**：先从受信渠道独立核对归档的 SHA-256。已有安装用 `sudo /usr/local/lib/mc-commander/panel-update.sh --apply-archive <归档绝对路径> <SHA-256> vX.Y.Z`；首次安装用 `sudo VERSION="$tag" bash "$installer" --install-archive <归档绝对路径> <SHA-256> vX.Y.Z`，其中 `$tag` 指定提供 root 更新组件的官方版本，`vX.Y.Z` 是归档本身的版本。
+
+**卸载**：`sudo bash "$installer" --uninstall` 移除面板但保留 `var/` 下的数据；连数据一起删用 `--uninstall --purge`（需二次确认）。没有脚本时先按快速开始下载。
 
 卸载不会移除 25566 的防火墙放行规则（可能被其它服务共用），如不再需要请自行清理。
 
@@ -255,11 +267,17 @@ npm run build -w apps/schemas  # 服务端消费契约包产物，先构建
 npm test -w apps/server        # 服务端用例
 npm run dev -w apps/web        # 前端开发服务器（5173，代理到 25566）
 npm run test -w apps/web       # 前端单测
-npm run test:e2e               # Playwright e2e
-bash tools/ci/local-check.sh   # 一键本地检查（格式 + lint + 类型 + 全量测试）
+npm run test:e2e                         # 用 mock 后端和 Vite dev 跑 Playwright E2E
+bash tools/ci/local-check.sh --fast      # 默认：静态检查、依赖审计、契约构建与单测
+npx playwright install chromium          # --parity 需要 Playwright 自带的 Chromium
+bash tools/ci/local-check.sh --parity    # 加跑覆盖率、前端生产构建、体积与预览 E2E
 ```
 
-本地检查脚本支持 `--skip-frontend` 与 `--skip-schemas`，只改一个包时能省掉无关步骤；它覆盖格式、lint、类型、单测与依赖审计，e2e、构建、体积与覆盖率仍在 CI 跑。测试与文档中一律使用虚构数据（`1.2.3.4`、TEST-NET 网段、Steve/Alex），禁止出现真实服务器 IP、API Key 与玩家数据。
+- `--fast` 复用已安装的依赖；`--parity` 总是按根锁重装。两种模式都执行仓库与工具链检查、`better-sqlite3` 读写验证和生产依赖审计。`--skip-schemas` 只省略契约包 lint 与测试，仍为服务端构建契约包；`--skip-web`（也可用 `--skip-frontend`）不影响工具链检查。GitHub 的 workflow 校验、密钥扫描和 PR 标题检查不在本机脚本内。
+- CI 与本机从仓库根执行 `node tools/ci/audit-production.mjs`（可追加 `<cwd>` 指定审计目录）。退出码 `0` 表示通过，`1` 表示发现 high 或 critical，`2` 表示无法判定；后两者都阻断检查。
+- CI 与 `--parity` 使用 Playwright 自带的 Chromium，以 2 个 worker 测试构建产物，不复用已在运行的服务。CI 将 HTML、JSON、trace、首败截图和视频上传到 `playwright-report`；重试用于诊断，重试通过仍会阻断门禁。本地报告分别位于 `tools/e2e/playwright-report/` 和 `tools/e2e/test-results/results.json`。
+
+测试与文档中一律使用虚构数据（`1.2.3.4`、TEST-NET 网段、Steve/Alex），禁止出现真实服务器 IP、API Key 与玩家数据。
 
 架构与设计决策见 [docs/architecture.md](docs/architecture.md)，API 与事件清单见 [apps/server/README.md](apps/server/README.md)。
 

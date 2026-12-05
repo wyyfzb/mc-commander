@@ -1,10 +1,8 @@
-/**
- * check-design-tokens.mjs 额度/档位采集内核的单测（第 21/27 条额度 + 第 23 条角色档位表）。
- *
- * 为什么要有：这些判定必须有单测钉住——额度记错一位会静默放行
- * 额度外的第 N 处、档位表解析错会让标题档位发散的页面静默通过，探针都发现不了。
- * 纯逻辑用例（node 环境）。
- */
+/** 设计 token 门禁的规则内核与 CLI 扫描边界测试。 */
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, it, expect } from 'vitest'
 import {
   baseTierOf,
@@ -23,6 +21,107 @@ import {
   stripComments,
   titleBaseTiers,
 } from '../gates/lib/design-token-rules.mjs'
+
+const gateScript = fileURLToPath(new URL('../gates/check-design-tokens.mjs', import.meta.url))
+const gateFixtureDir = fileURLToPath(new URL('../../.ai/temp/', import.meta.url))
+const e2eSpec = 'tools/e2e/smoke.spec.ts'
+
+/** @param {Record<string, string>} files */
+function runDesignTokenGate(files) {
+  mkdirSync(gateFixtureDir, { recursive: true })
+  const fixture = mkdtempSync(join(gateFixtureDir, 'design-token-scope-fixture-'))
+  try {
+    mkdirSync(join(fixture, 'apps/web/src/components/ui'), { recursive: true })
+    for (const [path, content] of Object.entries({
+      'apps/web/src/index.css': '',
+      'apps/web/src/styles/effects.css': '',
+      'apps/web/src/styles/tokens/semantic.css': '',
+      ...files,
+    })) {
+      const file = join(fixture, path)
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, content)
+    }
+    const result = spawnSync(
+      process.execPath,
+      [gateScript, `--root=${join(fixture, 'apps/web')}`],
+      {
+        cwd: fixture,
+        encoding: 'utf8',
+        timeout: 5_000,
+      },
+    )
+    if (result.error) throw result.error
+    return {
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`.replaceAll('\\', '/'),
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+}
+
+describe('设计 token 门禁扫描边界', () => {
+  it.each(['playwright-report', 'test-results'])(
+    '不扫描 Playwright 输出 %s 中的嵌套 JS/CSS',
+    (dir) => {
+      const result = runDesignTokenGate({
+        [e2eSpec]: '',
+        [`tools/e2e/${dir}/trace/assets/viewer.js`]: 'export const style = { zIndex: 9 }',
+        [`tools/e2e/${dir}/trace/assets/viewer.css`]:
+          '.viewer { z-index: 9; backdrop-filter: blur(1px); }',
+      })
+      expect(result.status, result.output).toBe(0)
+    },
+  )
+
+  it('Playwright 报告里的引用不算自定义类与 token 的消费', () => {
+    const result = runDesignTokenGate({
+      [e2eSpec]: '',
+      'apps/web/src/index.css': '.mcs-scope-probe { display: block; }',
+      'apps/web/src/styles/tokens/semantic.css': ':root { --mcs-scope-probe: 1; }',
+      'tools/e2e/playwright-report/trace/assets/viewer.js':
+        'export const props = { className: "mcs-scope-probe", value: "var(--mcs-scope-probe)" }',
+    })
+    expect(result).toMatchObject({
+      status: 1,
+      output: expect.stringMatching(
+        /mcs-scope-probe 定义但全仓 0 使用[\s\S]*死 token 1 个[\s\S]*--mcs-scope-probe/,
+      ),
+    })
+  })
+
+  it.each([
+    ['Web 产品源码', 'apps/web/src/', 'features/playwright-report/panel.ts', 'src/'],
+    ['手写 E2E 源码', 'tools/e2e/', 'support/test-results/panel.spec.ts', '../../tools/e2e/'],
+  ])('%s中的同名子目录仍检查裸 zIndex 和玻璃拟态', (_, dir, file, reportedDir) => {
+    const result = runDesignTokenGate({
+      [e2eSpec]: '',
+      [`${dir}${file}`]: 'export const style = { zIndex: 9, backdropFilter: "blur(1px)" }',
+    })
+    expect({
+      status: result.status,
+      diagnostics: result.output.split('\n').filter((line) => line.includes(file)),
+    }).toMatchObject({
+      status: 1,
+      diagnostics: [
+        expect.stringContaining(`${reportedDir}${file}:1: 内联 zIndex 数值`),
+        expect.stringContaining(`${reportedDir}${file}:1: 玻璃拟态`),
+      ],
+    })
+  })
+
+  it('仅有 Playwright 产物时仍判定 E2E 扫描目录为空', () => {
+    const result = runDesignTokenGate({
+      'tools/e2e/playwright-report/trace/assets/viewer.js': 'export {}',
+      'tools/e2e/test-results/attachments/probe.js': 'export {}',
+    })
+    expect(result).toMatchObject({
+      status: 1,
+      output: expect.stringContaining('e2e 扫描目录为空：tools/e2e'),
+    })
+  })
+})
 
 describe('额度口径（第 21/27 条共用：额度放行前 N 处现场，不是白名单整个文件）', () => {
   it('额度外的第 N+1 处即报', () => {

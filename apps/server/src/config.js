@@ -19,6 +19,8 @@ function findPackageRoot(from) {
 const PACKAGE_ROOT = findPackageRoot(__dirname);
 dotenv.config({ path: path.join(PACKAGE_ROOT, '.env') });
 
+export const OFFICIAL_UPDATE_REPO = 'wyyfzb/mc-commander';
+
 // 数值环境变量统一收口：parseInt(process.env.X || '默认') 模式兜不住「设置了
 // 非法值」——env 非空即真，parseInt 的 NaN（及前缀截断 "8O"→8 / "3000ms"→3000）
 // 静默进入运行时（如 BACKUP_IN_PROGRESS_TIMEOUT_MS=abc 会使卡死备份记录的重置
@@ -69,6 +71,7 @@ const config = {
   envFilePath: path.join(PACKAGE_ROOT, '.env'),
   // 安装根目录：面板内「彻底删除」要调用随载荷落地的清理脚本
   rootDir: PACKAGE_ROOT,
+  panelUpdateStatusPath: '/usr/local/lib/mc-commander/update-status',
   apiKeyHash: process.env.API_KEY_HASH || '',
   // 只读机器凭据（与 API_KEY_HASH 同款「只存 SHA-256 摘要」）：未配置 = 该通道
   // 不存在（fail-closed，不是「不校验」）。仅可访问白名单内的只读监控端点，
@@ -193,9 +196,8 @@ const config = {
   },
   // 面板重启后自动恢复实例间隔（ms）
   autoStartDelayMs: intFromEnv('AUTO_START_DELAY_MS', '3000'),
-  // 更新检查取 releases/latest 的仓库路径（与部署脚本同源；面板不经 npm 分发）。
-  // fork 后指向自己的仓库，否则永远查到上游版本。
-  repoPath: process.env.UPDATE_REPO || 'wyyfzb/mc-commander',
+  // 自定义源仅用于检查与人工下载，不能改变 root helper 的受信来源。
+  repoPath: process.env.UPDATE_REPO || OFFICIAL_UPDATE_REPO,
   // 内置 HTTPS：与 PORT 同一个端口（首字节分流），故无需另配端口。
   // 默认开启——加密能力装好就在，用户不必先知道它存在；HTTP 通道始终保留
   // 且从不重定向，未装根证书的设备照常可用（否则新用户第一次访问就会撞上

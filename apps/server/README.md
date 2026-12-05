@@ -60,20 +60,7 @@ npm start
 
 ### 一键部署：重跑脚本原地升级
 
-部署脚本幂等，发布新版本后重新执行根 README「快速开始」里的同一条命令即完成升级
-（命令只在那里维护一份，避免两处漂移）。
-
-**升级时自动保留**（脚本同步代码但不覆盖以下内容）：
-
-| 保留项 | 说明 |
-|--------|------|
-| `.env` | 已存在则沿用（配置与 API_KEY_HASH 不重新生成）；仅首次部署时由脚本按内置模板生成（含 `HOST=0.0.0.0` 与 `SETUP_TOKEN`） |
-| `var/data/` | SQLite 数据库与运行时数据 |
-| `var/servers/` | MC 实例目录 |
-| `var/backups/` | 备份快照 |
-| `node_modules/` | 代码同步不覆盖已装依赖；随后 `npm install --omit=dev` 按新 package.json 增量更新 |
-
-升级完成后自动 `systemctl restart mc-commander` 生效。
+在「设置 → 关于」更新，或执行根 README「快速开始」中的官方安装命令。两条路径共用面板更新事务：候选用归档锁执行 `npm ci --omit=dev --ignore-scripts`，在独立目录验证 SQLite 和前端入口，确认面板停止后才切换。`.env`、`var/data/`、`var/servers/`、`var/backups/` 均保留，不主动停止 Minecraft 实例。候选或回退只有在版本、首页和实际 JavaScript 入口通过验收后才报告成功。
 
 > SETUP_TOKEN 仅首次设密使用（一次性，设密成功即作废，升级流程无需配置）。如需重新开启设密保护，手动向 `.env` 添加 `SETUP_TOKEN` 行后重启服务。
 
@@ -91,17 +78,9 @@ sudo bash /tmp/deploy-mc-commander.sh --uninstall
 要连数据一起删用 `--uninstall --purge`（需交互确认，`--yes` 可跳过）。
 端口 `25566` 的防火墙放行不会自动移除（可能被其它服务共用）。
 
-### 回滚路径
+### 中断恢复与指定版本
 
-脚本默认取**最新发布版**（`VERSION=latest`）。回滚到旧版本时把 `VERSION` 指定为旧标签：
-
-```bash
-sudo VERSION=<旧版本标签> bash /tmp/deploy-mc-commander.sh
-```
-
-`BRANCH` 是该变量的旧名，仍作兼容别名生效（既有 `BRANCH=v1.2.0` 形式的调用不会被打断）。
-
-`.env`、`var/data/`、`var/servers/`、`var/backups/` 不受回滚影响（数据不回退，仅回退代码）。
+未提交的切换阻止面板启动。用 root helper 的 `--recover` 完成恢复，不直接覆盖在线文件。指定发行版、本地归档和更新组件 bootstrap 的命令见[根 README 的升级说明](../../README.md#升级--卸载--忘记密码)。恢复只处理代码、依赖锁和依赖，不改变 `.env`、数据库、存档或备份。
 
 ### sha256 校验文件使用顺序
 

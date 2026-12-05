@@ -24,7 +24,9 @@ vi.mock('../src/routes/server-jar.js', () => ({
   createServerJarRoutes: vi.fn(() => express.Router()),
 }));
 
+import fs from 'node:fs';
 import { setupRoutes } from '../src/routes/index.js';
+import config from '../src/config.js';
 
 describe('GET /health', () => {
   let app;
@@ -56,6 +58,41 @@ describe('GET /health', () => {
     expect(res.body.data).not.toHaveProperty('instanceCount');
     expect(res.body.data).not.toHaveProperty('nodeVersion');
     expect(res.body.data).not.toHaveProperty('uptime');
+  });
+
+  it('候选未验收或恢复失败时禁止刷新，且健康检查不暴露操作身份', async () => {
+    const readFile = fs.readFileSync;
+    const now = Math.floor(Date.now() / 1000);
+    let status = '';
+    const read = vi
+      .spyOn(fs, 'readFileSync')
+      .mockImplementation((file, ...options) =>
+        file === config.panelUpdateStatusPath
+          ? `version=1\noperationId=57e91bc7-5903-42e4-95b2-4ec49d795cca\ntargetTag=v9.9.1\nstartedAt=${now}\nupdatedAt=${now}\n${status}`
+          : readFile(file, ...options),
+      );
+    try {
+      setupRoutes(app, mockManager);
+      status = 'state=running\nstage=start\nfinishedAt=\n';
+      const running = await request(app).get('/health');
+      expect(running.headers['x-panel-reload-blocked']).toBe('1');
+      expect(running.headers['cache-control']).toBe('no-store');
+      expect(Object.keys(running.body.data).sort()).toEqual(['status', 'version']);
+
+      status = `state=failed\nstage=rollback\nfinishedAt=${now}\n`;
+      const recoveryFailed = await request(app).get('/health');
+      expect(recoveryFailed.headers['x-panel-reload-blocked']).toBe('1');
+
+      status = `state=rolled_back\nstage=rollback\nfinishedAt=${now}\nrollbackHealthVersion=9.9.0\n`;
+      const recovered = await request(app).get('/health');
+      expect(recovered.headers['x-panel-reload-blocked']).toBeUndefined();
+
+      status = `state=succeeded\nstage=done\nfinishedAt=${now}\nhealthVersion=9.9.1\n`;
+      const finished = await request(app).get('/health');
+      expect(finished.headers['x-panel-reload-blocked']).toBeUndefined();
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('should not call getAllInstances / toStatus scan', async () => {

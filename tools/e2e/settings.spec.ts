@@ -379,4 +379,157 @@ test.describe('设置页', () => {
     await expect(page.getByText('运行环境正常')).toBeVisible()
     await maybeShot(page, 'settings-about-dark.png')
   })
+
+  test('关于：只查到镜像版本时不给出自动更新入口', async ({ page }) => {
+    await setupConnection(page)
+    await page.route('**/api/v1/check-update', (route) =>
+      route.fulfill({
+        json: panelEnvelope({
+          current: APP_VERSION,
+          latest: '9.9.1',
+          hasUpdate: false,
+          mirrorOnly: true,
+        }),
+      }),
+    )
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.goto('/settings/about')
+    await expect(page.getByText('没查到最新版本')).toBeVisible()
+    await expect(page.getByText(/镜像可见 v9\.9\.1/)).toBeVisible()
+    await expect(page.getByRole('button', { name: '重试' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '立即更新' })).toHaveCount(0)
+    if (process.env.E2E_SHOT) await page.getByText(/镜像可见 v9\.9\.1/).scrollIntoViewIfNeeded()
+    await maybeShot(page, 'settings-about-mirror-only.png')
+  })
+
+  test('关于：已打开的页面也等待面板验收，期间不能升级 Node.js', async ({ page }) => {
+    await setupConnection(page)
+    let verified = true
+    let releaseRequests = 0
+    let runtimeRequests = 0
+    await page.route('**/api/v1/panel/update-readiness', (route) =>
+      route.fulfill({
+        json: panelEnvelope({
+          current: APP_VERSION,
+          updateBlocked: verified ? null : 'in_progress',
+        }),
+      }),
+    )
+    await page.route('**/api/v1/check-update', (route) => {
+      releaseRequests += 1
+      return route.fulfill({
+        json: panelEnvelope({ current: APP_VERSION, latest: APP_VERSION, hasUpdate: false }),
+      })
+    })
+    await page.route('**/api/v1/panel/runtime', (route) =>
+      route.fulfill({
+        json: panelEnvelope({
+          current: 'v24.0.0',
+          latest: 'v24.99.0',
+          hasUpdate: true,
+          managed: true,
+          reason: null,
+        }),
+      }),
+    )
+    await page.route('**/api/v1/panel/runtime-upgrade', (route) => {
+      runtimeRequests += 1
+      return route.fulfill({ json: panelEnvelope(null) })
+    })
+    await page.goto('/settings/about')
+    await expect(page.getByText('已是最新版本')).toBeVisible()
+    const upgrade = page.getByRole('button', { name: '升级并重启', exact: true })
+    await expect(upgrade).toBeEnabled()
+
+    verified = false
+    await expect(page.getByText('面板更新进行中')).toBeVisible()
+    await expect(page.getByText('已是最新版本')).toHaveCount(0)
+    await expect(upgrade).toBeDisabled()
+    await expect(page.getByText(/等面板更新确认结果后/)).toBeVisible()
+    expect(releaseRequests).toBe(1)
+    if (process.env.E2E_SHOT) await upgrade.scrollIntoViewIfNeeded()
+    await maybeShot(page, 'settings-about-maintenance-observer.png')
+
+    verified = true
+    await expect(page.getByText('已是最新版本')).toBeVisible()
+    await upgrade.click()
+    const confirmation = page.getByRole('dialog', { name: '升级 Node.js 并重启面板？' })
+    await expect(confirmation).toBeVisible()
+    await confirmation.getByRole('button', { name: '取消' }).click()
+    await expect(upgrade).toBeFocused()
+    expect(runtimeRequests).toBe(0)
+    await upgrade.press('Enter')
+    await confirmation.getByRole('button', { name: '升级并重启面板' }).click()
+    await expect(page.getByText('已提交运行环境升级请求')).toBeVisible()
+    expect(runtimeRequests).toBe(1)
+  })
+
+  test('关于：面板候选通过存活探测后，仍等本次事务给出回退结果', async ({ page }) => {
+    await setupConnection(page)
+    const operationId = '57e91bc7-5903-42e4-95b2-4ec49d795cca'
+    const targetTag = 'v9.9.1'
+    let rolledBack = false
+    await page.route('**/api/v1/check-update', (route) =>
+      route.fulfill({
+        json: panelEnvelope({ current: APP_VERSION, latest: '9.9.1', hasUpdate: true }),
+      }),
+    )
+    await page.route('**/api/v1/panel/update', (route) =>
+      route.fulfill({ json: panelEnvelope({ operationId, targetTag, startConfirmed: true }) }),
+    )
+    await page.route('**/health', (route) =>
+      route.fulfill({
+        headers: rolledBack ? {} : { 'X-Panel-Reload-Blocked': '1' },
+        json: panelEnvelope({ status: 'ok', version: rolledBack ? APP_VERSION : '9.9.1' }),
+      }),
+    )
+    await page.route('**/api/v1/panel/update-status?*', (route) => {
+      const query = new URL(route.request().url()).searchParams
+      expect(query.get('operationId')).toBe(operationId)
+      return route.fulfill({
+        json: panelEnvelope({
+          available: true,
+          operationId,
+          targetTag,
+          state: rolledBack ? 'rolled_back' : 'running',
+          stage: rolledBack ? 'rollback' : 'start',
+          message: rolledBack ? null : '正在验收候选面板',
+          error: null,
+          startedAt: 100,
+          updatedAt: 101,
+          finishedAt: rolledBack ? 101 : null,
+          healthVersion: null,
+          rollbackHealthVersion: rolledBack ? APP_VERSION : null,
+        }),
+      })
+    })
+    await page.goto('/settings/about')
+    const update = page.getByRole('button', { name: '立即更新' })
+    await expect(update).toBeInViewport()
+    await update.click()
+    const dialog = page.getByRole('dialog', { name: '更新面板到 v9.9.1？' })
+    await expect(dialog.getByText(/管理连接会短暂中断/)).toBeVisible()
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(update).toBeFocused()
+    await update.press('Enter')
+    await dialog.getByRole('button', { name: '更新并重启面板' }).click()
+    await expect(page.getByText('正在验收候选面板')).toBeInViewport()
+    await expect(page.getByText(/已更新到|正在自动重新加载/)).toHaveCount(0)
+    await maybeShot(page, 'settings-about-validating.png')
+
+    await page.getByRole('link', { name: '连接与外观' }).click()
+    await expect(page).toHaveURL(/\/settings\/device/)
+    rolledBack = true
+    await page.getByRole('link', { name: '关于' }).click()
+    await expect(page.getByText(`已回退到 v${APP_VERSION}`)).toBeVisible()
+    await page.reload()
+    await expect(page.getByText(`已回退到 v${APP_VERSION}`)).toBeInViewport()
+    await maybeShot(page, 'settings-about-rolled-back.png')
+    await page.getByRole('button', { name: '重新检查版本' }).click()
+    await expect(page.getByRole('button', { name: '立即更新' })).toBeVisible()
+  })
 })
+
+function panelEnvelope(data: unknown) {
+  return { status: 'ok', code: 0, message: 'OK', timestamp: new Date().toISOString(), data }
+}
