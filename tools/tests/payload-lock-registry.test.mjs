@@ -72,8 +72,22 @@ describe('findForeignResolved', () => {
     expect(findForeignResolved(lock)).toHaveLength(1)
   })
 
-  it('不带 link 的裸路径被拦下（判不了来源就不放行）', () => {
+  it('不带 link 的裸路径被拒绝', () => {
     expect(findForeignResolved(lockWith({ resolved: 'mc-schemas' }))).toHaveLength(1)
     expect(findForeignResolved(lockWith({ resolved: 'not-a-url' }))).toHaveLength(1)
+  })
+
+  it('公共源必须使用 HTTPS', () => {
+    expect(
+      findForeignResolved(lockWith({ resolved: 'http://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz' })),
+    ).toHaveLength(1)
+  })
+
+  it('本地链接只允许指向随包交付的契约目录', () => {
+    expect(findForeignResolved(lockWith({ resolved: 'other-package', link: true }))).toHaveLength(1)
+  })
+
+  it('无法读取锁文件条目时不能判定来源合规', () => {
+    expect(findForeignResolved('{}')).toEqual(['package-lock.json 缺少有效的 packages'])
   })
 })

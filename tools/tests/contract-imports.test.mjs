@@ -82,8 +82,32 @@ describe('findUnlinkableContractImports', () => {
     ).toEqual([])
   })
 
-  it('与契约包无关的导入不在判定面内（本地模块由 Node 自行解析或跳过）', () => {
+  it('与契约包无关的导入不在判定面内', () => {
     const dist = distWith(REAL)
     expect(check('import { anything } from "./local.js"\n', dist)).toEqual([])
+  })
+
+  const mixedImports = `
+    import { readFileSync } from 'node:fs'
+    import router, { getVersion } from './local.js'
+    import { getSettings } from './local.js'
+    export { render } from 'fixture-library'
+  `
+
+  it('普通来源各自的默认导入、具名导入与转导出不遮挡合法契约', () => {
+    const dist = distWith(REAL)
+    const code = `${mixedImports}\nimport { PANEL_PORT } from '@mc-commander/schemas'`
+    expect(check(code, dist)).toEqual([])
+  })
+
+  it('存在多个普通来源时仍准确报告契约包缺项', () => {
+    const dist = distWith(REAL)
+    const code = `${mixedImports}\nimport { MISSING } from '@mc-commander/schemas'`
+    expect(check(code, dist)).toEqual([
+      {
+        rel: 'a.js',
+        reason: expect.stringContaining("does not provide an export named 'MISSING'"),
+      },
+    ])
   })
 })

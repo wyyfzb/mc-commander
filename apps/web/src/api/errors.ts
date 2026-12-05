@@ -111,6 +111,8 @@ export const ErrorCode = {
   WEBHOOK_TEST_FAILED: 50010,
 
   // 升级
+  PANEL_UPDATE_IN_PROGRESS: 40925,
+  PANEL_UPDATE_NOT_NEWER: 40926,
   UPGRADE_IN_PROGRESS: 40907,
   /** 取消升级但无可取消对象（升级已终态/已被取消/服务端重启后注册表为空） */
   UPGRADE_NOT_IN_PROGRESS: 40908,

@@ -7,23 +7,127 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { Router } from 'express';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { error, ErrorCodes } from '../utils/response.js';
 import { validatedSuccess } from '../middleware/validate.js';
 import {
+  compareVersions,
   nullDataSchema,
   panelDataResponseSchema,
   panelRemovalPreviewSchema,
   panelRuntimeStatusSchema,
+  panelUpdateAcceptedSchema,
+  panelUpdateOperationIdSchema,
+  panelUpdateReadinessSchema,
+  panelUpdateStatusSchema,
+  panelUpdateTagSchema,
 } from '@mc-commander/schemas';
 import { recordAudit, AuditActions } from '../utils/audit.js';
 import { logger } from '../utils/logger.js';
+import { getServerVersion } from '../utils/version.js';
 import { AdminAccountModel, AdminRecoveryCodeModel } from '../db/index.js';
 import { verifyPassword } from '../utils/password.js';
 import { verifyTotpCode, normalizeTotpCode } from '../utils/totp.js';
-import config from '../config.js';
+import config, { OFFICIAL_UPDATE_REPO } from '../config.js';
+import { surveyData, collectExportSources } from '../services/panel-lifecycle.js';
+
+const UPDATE_UNIT = 'mc-commander-update.service';
+const NODE_UPGRADE_UNIT = 'mc-commander-node.service';
+const UPDATE_WINDOW_MS = 15 * 60_000;
+// 请求必须先超过 helper 的拒收窗口，才能由下一次提交替换。
+const REQUEST_EXPIRY_MS = 16 * 60_000;
+
+function readPanelUpdateStatus() {
+  try {
+    const entries = fs
+      .readFileSync(config.panelUpdateStatusPath, 'utf8')
+      .split(/\r?\n/)
+      .flatMap((line) => {
+        const at = line.indexOf('=');
+        return at > 0 ? [[line.slice(0, at), line.slice(at + 1)]] : [];
+      });
+    const values = Object.fromEntries(entries);
+    if (values.version !== '1') return null;
+    const result = panelUpdateStatusSchema.safeParse({
+      ...values,
+      available: true,
+      message: values.message || null,
+      error: values.error || null,
+      startedAt: Number(values.startedAt),
+      updatedAt: Number(values.updatedAt),
+      finishedAt: values.finishedAt ? Number(values.finishedAt) : null,
+      healthVersion: values.healthVersion || null,
+      rollbackHealthVersion: values.rollbackHealthVersion || null,
+    });
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readPanelUpdateBlock(status = readPanelUpdateStatus()) {
+  if (status?.state === 'queued' || status?.state === 'running') return 'in_progress';
+  // 回退未通过验收时，存活的进程仍可能是未经确认的候选面板。
+  if (status?.state === 'failed' && status.stage === 'rollback') return 'rollback_unverified';
+  return null;
+}
+
+function isPanelUpdateActive(status = readPanelUpdateStatus()) {
+  return (
+    status?.available === true &&
+    (status.state === 'queued' || status.state === 'running') &&
+    Date.now() - status.updatedAt * 1000 < UPDATE_WINDOW_MS
+  );
+}
+
+function unlinkUpdateRequest(requestPath) {
+  try {
+    fs.unlinkSync(requestPath);
+  } catch (err) {
+    if (err.code !== 'ENOENT') logger.warn('清理面板更新请求失败:', err.message);
+  }
+}
+
+function isUnitInFlight(unit) {
+  const state = spawnSync('/usr/bin/systemctl', ['show', '-p', 'ActiveState', '--value', unit], {
+    encoding: 'utf8',
+    timeout: 2_000,
+  });
+  // 状态只用于提前反馈；固定 root helper 的共享锁才是最终互斥判据。
+  return (
+    state.status === 0 &&
+    /^(active|activating|deactivating|reloading|refreshing)$/.test(state.stdout?.trim())
+  );
+}
+
+function hasPendingUpdateRequest() {
+  try {
+    const request = fs.lstatSync(path.join(config.rootDir, '.update-request'));
+    return request.isFile() && Date.now() - request.mtimeMs < REQUEST_EXPIRY_MS;
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return false;
+  }
+}
+
+export function readPanelVersionBlock() {
+  // helper 先发布在途状态，再消费请求；按同一顺序读取会漏掉交接窗口。
+  const pending = hasPendingUpdateRequest();
+  return readPanelUpdateBlock() ?? (pending ? 'in_progress' : null);
+}
+
+function removeExpiredUpdateRequest(requestPath) {
+  try {
+    if (Date.now() - fs.lstatSync(requestPath).mtimeMs >= REQUEST_EXPIRY_MS) {
+      unlinkUpdateRequest(requestPath);
+    }
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+}
 
 /** 两类失败都是安装侧缺件，用户改不了，只能告诉他该走哪条路 */
 function removalTriggerMessage(raw) {
@@ -49,7 +153,6 @@ function verifySecondFactor(state, rawCode) {
   if (AdminRecoveryCodeModel.verifyAndConsume(rawCode)) return { ok: true };
   return { ok: false };
 }
-import { surveyData, collectExportSources } from '../services/panel-lifecycle.js';
 
 export function createPanelRoutes() {
   const router = Router();
@@ -151,85 +254,146 @@ export function createPanelRoutes() {
     }),
   );
 
-  // POST /api/v1/panel/update - 面板内自更新
-  //
-  // 更新要把 node_modules 清空重建，而面板自己就是那个「依赖被抽走却还在服务」
-  // 的进程；它一旦中途退出，就再没有东西能执行回滚。故由 sudo 触发安装时预置的
-  // root 一次性单元，在面板进程之外完成「停 → 换代码 → 重装依赖 → 起 → 验版本」。
-  //
-  // 版本号只接受形如 v0.10.4 的 tag：它会被拼进下载 URL，
-  // 放任任意字符串等于把 URL 拼接的入口交给请求方。
+  // 无回执的页面也要确认当前进程已验收；轮询只读本机，不查发布源。
+  router.get(
+    '/panel/update-readiness',
+    asyncHandler(async (_req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.json(
+        validatedSuccess(panelUpdateReadinessSchema, {
+          current: getServerVersion(),
+          updateBlocked: readPanelVersionBlock(),
+        }),
+      );
+    }),
+  );
+
+  // GET /api/v1/panel/update-status - 读取 root helper 写入的本次更新终态。
+  // operationId 必须由调用方带回，避免把上一次操作的成功误认成当前点击的成功。
+  router.get(
+    '/panel/update-status',
+    asyncHandler(async (req, res) => {
+      const id = panelUpdateOperationIdSchema.safeParse(req.query.operationId);
+      if (!id.success) {
+        return res.status(400).json(error(ErrorCodes.VALIDATION_ERROR, 'operationId 格式不正确'));
+      }
+      const status = readPanelUpdateStatus();
+      res.set('Cache-Control', 'no-store');
+      res.json(
+        validatedSuccess(
+          panelUpdateStatusSchema,
+          status?.operationId === id.data ? status : { available: false, operationId: id.data },
+        ),
+      );
+    }),
+  );
+
+  // 单元名固定，目标 tag 与操作标识通过请求文件交给独立的更新进程。
   router.post(
     '/panel/update',
     asyncHandler(async (req, res) => {
-      const tag = String(req.body?.tag ?? '').trim();
-      if (!/^v\d+\.\d+\.\d+$/.test(tag)) {
+      const target = panelUpdateTagSchema.safeParse(req.body?.tag);
+      if (!target.success) {
         return res
           .status(400)
           .json(error(ErrorCodes.VALIDATION_ERROR, '版本号格式不正确（应形如 v0.10.4）'));
       }
-
-      // 目标版本经请求文件传：单元名必须固定（sudoers 的 command 参数禁止通配符，
-      // 按 tag 授权不同实例的做法整份文件会被拒载）
-      const requestPath = path.join(config.rootDir, '.update-request');
-      try {
-        fs.writeFileSync(requestPath, `${tag}\n`, { mode: 0o600 });
-      } catch (err) {
-        logger.error('写入更新请求失败:', err.message);
+      if (config.repoPath !== OFFICIAL_UPDATE_REPO) {
         return res
-          .status(500)
-          .json(error(ErrorCodes.SERVER_ERROR, '无法写入更新请求，请检查安装目录权限'));
+          .status(400)
+          .json(error(ErrorCodes.VALIDATION_ERROR, '自定义发布源仅支持手动更新'));
+      }
+      const tag = target.data;
+      const status = readPanelUpdateStatus();
+      if (readPanelUpdateBlock(status) === 'rollback_unverified') {
+        return res
+          .status(409)
+          .json(
+            error(ErrorCodes.PANEL_UPDATE_IN_PROGRESS, '上次更新尚未确认回退，请先查看更新日志'),
+          );
+      }
+      if (isPanelUpdateActive(status)) {
+        return res.status(409).json(error(ErrorCodes.PANEL_UPDATE_IN_PROGRESS));
+      }
+      if ((compareVersions(tag, getServerVersion()) ?? 0) <= 0) {
+        return res.status(409).json(error(ErrorCodes.PANEL_UPDATE_NOT_NEWER));
+      }
+      if (isUnitInFlight(NODE_UPGRADE_UNIT)) {
+        return res
+          .status(409)
+          .json(error(ErrorCodes.PANEL_UPDATE_IN_PROGRESS, '运行环境正在升级，请完成后再更新面板'));
       }
 
-      const unit = 'mc-commander-update.service';
-      // `sudo -l <可执行文件> <参数…>`：首个参数是路径、其后是参数，不能再写一遍命令名
-      const probe = spawnSync(
-        'sudo',
-        ['-n', '-l', '/usr/bin/systemctl', 'start', '--no-block', unit],
-        { encoding: 'utf8', timeout: 10000 },
-      );
+      const args = ['/usr/bin/systemctl', 'start', '--no-block', UPDATE_UNIT];
+      const probe = spawnSync('sudo', ['-n', '-l', ...args], { encoding: 'utf8', timeout: 10_000 });
       if (probe.status !== 0) {
         const raw = `${probe.stderr || probe.stdout || ''}`.trim() || `退出码 ${probe.status}`;
         logger.error(`[Panel] 无自更新权限：${raw}`);
-        try {
-          fs.unlinkSync(requestPath);
-        } catch {
-          /* 已不存在 */
-        }
         return res
           .status(500)
           .json(
             error(
               ErrorCodes.SERVER_ERROR,
-              '面板没有自更新的权限（sudo 白名单缺失）。请重新运行一次部署脚本以补齐权限。',
+              '面板没有自更新的权限（sudo 白名单缺失）。请重新运行部署脚本以配置权限。',
             ),
           );
       }
 
-      recordAudit({
-        action: AuditActions.PANEL_STOP,
-        targetType: 'panel',
-        targetId: 'panel',
-        detail: { action: 'update', tag },
-      });
+      const operationId = randomUUID();
+      const requestPath = path.join(config.rootDir, '.update-request');
+      const requestTmp = `${requestPath}.${operationId}.tmp`;
+      try {
+        removeExpiredUpdateRequest(requestPath);
+        const requestedAt = Math.floor(Date.now() / 1000);
+        fs.writeFileSync(
+          requestTmp,
+          `${tag}\noperationId=${operationId}\nrequestedAt=${requestedAt}\n`,
+          {
+            mode: 0o600,
+            flag: 'wx',
+          },
+        );
+        // 文件完成后才可见；硬链接不会覆盖仍未被 helper 消费的请求。
+        fs.linkSync(requestTmp, requestPath);
+      } catch (err) {
+        if (err.code === 'EEXIST') {
+          return res.status(409).json(error(ErrorCodes.PANEL_UPDATE_IN_PROGRESS));
+        }
+        logger.error('写入更新请求失败:', err.message);
+        return res
+          .status(500)
+          .json(error(ErrorCodes.SERVER_ERROR, '无法写入更新请求，请检查安装目录权限'));
+      } finally {
+        unlinkUpdateRequest(requestTmp);
+      }
 
-      // --no-block：oneshot 默认要等脚本跑完才返回，而脚本第一步就是停掉本进程，
-      // 不等它回话用户才能拿到「已开始更新」这个结论
-      const trigger = spawnSync('sudo', ['-n', '/usr/bin/systemctl', 'start', '--no-block', unit], {
-        encoding: 'utf8',
-        timeout: 15_000,
-      });
-      if (trigger.status !== 0) {
+      const trigger = spawnSync('sudo', ['-n', ...args], { encoding: 'utf8', timeout: 15_000 });
+      const confirmed =
+        trigger.status === 0 || readPanelUpdateStatus()?.operationId === operationId;
+      // systemctl 超时不能证明入队失败；保留请求，让调用方按操作标识查询。
+      if (!confirmed && trigger.error?.code !== 'ETIMEDOUT') {
+        unlinkUpdateRequest(requestPath);
         const raw = (trigger.stderr || trigger.error?.message || '').trim().split('\n')[0];
         logger.error('panel update trigger failed:', raw || `exit ${trigger.status}`);
         return res
           .status(500)
-          .json(error(ErrorCodes.SERVER_ERROR, `无法启动更新流程：${raw || '未知原因'}`));
+          .json(error(ErrorCodes.SERVER_ERROR, '未确认更新单元已启动，请检查服务器日志后重试'));
       }
-
-      res.json(
-        validatedSuccess(nullDataSchema, null, '已开始更新，面板会短暂断开，完成后自动恢复'),
-      );
+      recordAudit({
+        action: AuditActions.PANEL_STOP,
+        targetType: 'panel',
+        targetId: 'panel',
+        detail: { action: 'update', tag, operationId },
+      });
+      res
+        .status(confirmed ? 200 : 202)
+        .json(
+          validatedSuccess(
+            panelUpdateAcceptedSchema,
+            { operationId, targetTag: tag, startConfirmed: confirmed },
+            confirmed ? '已受理更新请求' : '更新请求已记录，尚未确认更新单元接收',
+          ),
+        );
     }),
   );
 
@@ -459,7 +623,12 @@ export function createPanelRoutes() {
   router.post(
     '/panel/runtime-upgrade',
     asyncHandler(async (_req, res) => {
-      const unit = 'mc-commander-node.service';
+      if (readPanelVersionBlock() || isUnitInFlight(UPDATE_UNIT)) {
+        return res
+          .status(409)
+          .json(error(ErrorCodes.PANEL_UPDATE_IN_PROGRESS, '请等待面板更新验收后再升级运行环境'));
+      }
+      const unit = NODE_UPGRADE_UNIT;
       const probe = spawnSync(
         'sudo',
         ['-n', '-l', '/usr/bin/systemctl', 'start', '--no-block', unit],
@@ -498,11 +667,7 @@ export function createPanelRoutes() {
       }
 
       res.json(
-        validatedSuccess(
-          nullDataSchema,
-          null,
-          '已开始升级运行环境，面板会重启一次；失败会自动退回原版本',
-        ),
+        validatedSuccess(nullDataSchema, null, '已提交运行环境升级请求；是否完成请以实际状态为准'),
       );
     }),
   );

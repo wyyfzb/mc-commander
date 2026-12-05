@@ -30,6 +30,9 @@ import {
   pluginInfoSchema,
   worldInfoSchema,
   systemStatsSchema,
+  panelUpdateAcceptedSchema,
+  panelUpdateReadinessSchema,
+  panelUpdateStatusSchema,
   NOTIFICATION_EVENT_TYPES,
   fileUploadQuerySchema,
   filePathRequestSchema,
@@ -442,6 +445,82 @@ describe('schemas 基础校验', () => {
       uptime: 86400,
     })
     expect(s.diskAlert).toBeUndefined()
+  })
+})
+
+describe('面板更新契约', () => {
+  const operation = {
+    operationId: '57e91bc7-5903-42e4-95b2-4ec49d795cca',
+    targetTag: 'v9.9.1',
+  }
+  const running = {
+    ...operation,
+    available: true,
+    state: 'running',
+    stage: 'install',
+    message: null,
+    error: null,
+    startedAt: 100,
+    updatedAt: 101,
+    finishedAt: null,
+    healthVersion: null,
+    rollbackHealthVersion: null,
+  }
+
+  it('必须明确报告本机版本和维护状态，未知状态不能当作空闲', () => {
+    const current = '9.9.0'
+    for (const updateBlocked of [null, 'in_progress', 'rollback_unverified']) {
+      expect(panelUpdateReadinessSchema.parse({ current, updateBlocked })).toEqual({
+        current,
+        updateBlocked,
+      })
+    }
+    for (const value of [
+      { current },
+      { current, updateBlocked: 'unknown' },
+      { updateBlocked: null },
+    ]) {
+      expect(panelUpdateReadinessSchema.safeParse(value).success).toBe(false)
+    }
+  })
+
+  it('回执要求有效操作标识、正式版本和接收确认', () => {
+    for (const startConfirmed of [true, false]) {
+      const receipt = { ...operation, startConfirmed }
+      expect(panelUpdateAcceptedSchema.parse(receipt)).toEqual(receipt)
+    }
+    for (const receipt of [
+      operation,
+      { ...operation, operationId: 'invalid', startConfirmed: true },
+      { ...operation, targetTag: 'v09.9.1', startConfirmed: true },
+      { ...operation, targetTag: 'v9.9.1-rc.1', startConfirmed: true },
+    ]) {
+      expect(panelUpdateAcceptedSchema.safeParse(receipt).success).toBe(false)
+    }
+  })
+
+  it.each([
+    ['操作结果暂不可读', { available: false, operationId: operation.operationId }],
+    ['排队中', { ...running, state: 'queued', stage: 'prepare' }],
+    ['执行中', running],
+    ['目标版本已验收', { ...running, state: 'succeeded', finishedAt: 102, healthVersion: '9.9.1' }],
+    [
+      '回退版本已验收',
+      { ...running, state: 'rolled_back', finishedAt: 102, rollbackHealthVersion: '9.9.0' },
+    ],
+    ['失败', { ...running, state: 'failed', finishedAt: 102, error: '摘要不匹配' }],
+  ])('接受%s的状态', (_label, status) => {
+    expect(panelUpdateStatusSchema.parse(status)).toEqual(status)
+  })
+
+  it.each([
+    ['在途却已记完成时间', { finishedAt: 102 }],
+    ['终态没记完成时间', { state: 'failed' }],
+    ['成功但没验目标版本', { state: 'succeeded', finishedAt: 102 }],
+    ['成功但验收版本不同', { state: 'succeeded', finishedAt: 102, healthVersion: '9.9.2' }],
+    ['回退但没验旧版本', { state: 'rolled_back', finishedAt: 102 }],
+  ])('拒绝%s的状态', (_label, overrides) => {
+    expect(panelUpdateStatusSchema.safeParse({ ...running, ...overrides }).success).toBe(false)
   })
 })
 

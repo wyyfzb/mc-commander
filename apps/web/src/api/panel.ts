@@ -1,4 +1,5 @@
 /** 面板自身去留（设置页「危险区」） */
+import type { PanelUpdateAccepted, PanelUpdateStatus } from './types'
 import { apiGet, apiPost, apiDownloadFile, type ConnectionConfig } from './client'
 
 export interface PanelDataItem {
@@ -18,31 +19,20 @@ export function apiPanelData(config: ConnectionConfig) {
   return apiGet<{ items: PanelDataItem[] }>('/api/v1/panel/data', config)
 }
 
-export interface PanelHealth {
-  /** 面板进程当前运行的版本（已去掉 v 前缀，与 __APP_VERSION__ 同口径） */
-  version: string
-}
-
-/**
- * 读取面板 `/health` 的版本号（公开端点，不带凭据）。
- *
- * 不能走 apiGet：`/health` 不在 `/api` 前缀下，也不需要认证；它的用途是判断
- * **面板进程是否已经换成新版本**——更新等待与「页面还是旧界面」的提示都依赖它。
- * 面板重启期间请求失败即视为「还没回来」，由调用方决定继续等多久。
- */
-export async function apiPanelHealth(
-  config: ConnectionConfig,
-  signal?: AbortSignal,
-): Promise<PanelHealth> {
-  const base = config.baseUrl.replace(/\/+$/, '')
-  const res = await fetch(`${base}/health`, { cache: 'no-store', signal })
+/** 只有提供当前页面的面板才能用整页刷新切换资产；未验收的版本不参与判断。 */
+export async function apiPanelHealth(signal?: AbortSignal): Promise<string | null> {
+  const res = await fetch('/health', { cache: 'no-store', signal })
   if (!res.ok) throw new Error(`健康检查失败（HTTP ${res.status}）`)
-  const body = (await res.json()) as { data?: { version?: unknown } }
-  const version = body?.data?.version
-  if (typeof version !== 'string' || version.length === 0) {
-    throw new Error('健康检查响应缺少版本号')
+  if (res.headers.has('X-Panel-Reload-Blocked')) return null
+  const body = await res.json()
+  if (
+    body?.status !== 'ok' ||
+    body.data?.status !== 'ok' ||
+    typeof body.data.version !== 'string'
+  ) {
+    throw new Error('健康检查未返回正常状态和版本')
   }
-  return { version: version.replace(/^v/, '') }
+  return body.data.version.replace(/^v/, '') || null
 }
 
 /**
@@ -89,7 +79,32 @@ export interface RemovalRequest {
  * `tag` 必须形如 v0.10.4——服务端只接受这个形态，它会拼进下载 URL。
  */
 export function applyPanelUpdate(config: ConnectionConfig, tag: string) {
-  return apiPost<null>('/api/v1/panel/update', config, { tag }, { timeoutMs: 30_000 })
+  return apiPost<PanelUpdateAccepted>(
+    '/api/v1/panel/update',
+    config,
+    { tag },
+    { timeoutMs: 30_000 },
+  )
+}
+
+export function apiPanelUpdateReadiness(config: ConnectionConfig, signal: AbortSignal) {
+  return apiGet<unknown>(
+    '/api/v1/panel/update-readiness',
+    config,
+    AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+  )
+}
+
+export function apiPanelUpdateStatus(
+  config: ConnectionConfig,
+  operationId: string,
+  signal: AbortSignal,
+) {
+  return apiGet<PanelUpdateStatus>(
+    `/api/v1/panel/update-status?operationId=${encodeURIComponent(operationId)}`,
+    config,
+    AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+  )
 }
 
 export interface RuntimeStatus {

@@ -888,6 +888,7 @@ function LogSearchCard({ instanceId }: { instanceId: string | null }) {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="输入关键字（至少 2 个字符）…"
             aria-label="搜索归档日志"
+            disabled={!instanceId}
             className="h-7 w-64"
           />
           <Button

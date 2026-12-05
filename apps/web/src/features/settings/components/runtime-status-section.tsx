@@ -7,42 +7,55 @@
  * 只有软链指向本面板安装的 Node 才允许升级：指向别处时只提示原因，
  * 因为改它会破坏用户自己的系统环境。
  */
-import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react'
 import { apiRuntimeStatus, apiUpgradeRuntime } from '@/api/panel'
 import { useConnectionStore } from '@/stores/connection'
-import { Button } from '@/components/ui/button'
 import { Card } from '@/components/mcs/card'
-import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
 import { toast } from 'sonner'
 
-export function RuntimeStatusSection() {
+export function RuntimeStatusSection({ blockedReason }: { blockedReason: string | null }) {
   const config = useConnectionStore()
-  const queryClient = useQueryClient()
-  const [upgrading, setUpgrading] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [requested, setRequested] = useState(false)
+  const queryKey = ['panel-runtime', config.baseUrl] as const
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['panel-runtime'],
+    queryKey,
     queryFn: ({ signal }) => apiRuntimeStatus(config, signal),
     staleTime: 60 * 60_000,
     retry: false,
   })
 
-  // 升级由 root 单元在面板之外执行，成功后面板在新版本上重启；
-  // 故这里不等结果，只把「已开始」告诉用户
+  useEffect(() => {
+    if (!requested) return
+    const timer = window.setTimeout(() => {
+      void refetch().finally(() => setRequested(false))
+    }, 90_000)
+    return () => window.clearTimeout(timer)
+  }, [refetch, requested])
+
+  const disabled = blockedReason !== null || submitting || requested || config.status !== 'ready'
   const startUpgrade = async () => {
-    setUpgrading(true)
+    if (disabled) return
+    setSubmitting(true)
     try {
       await apiUpgradeRuntime(config)
-      toast.success('已开始升级运行环境，面板会重启一次', {
-        description: '完成后自动恢复；失败会退回当前版本。',
-        duration: 10_000,
+      setRequested(true)
+      toast.info('已提交运行环境升级请求', {
+        description: '升级完成前请勿重复操作。',
       })
-      // 升级期间接口会断，稍后再刷新一次状态
-      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['panel-runtime'] }), 90_000)
-    } catch {
-      setUpgrading(false)
+    } catch (err) {
+      toast.error('未能启动运行环境升级', {
+        description: err instanceof Error ? err.message : '请检查面板连接后重试。',
+      })
+    } finally {
+      setSubmitting(false)
+      setConfirming(false)
     }
   }
 
@@ -83,12 +96,27 @@ export function RuntimeStatusSection() {
               运行环境需要更新（{data.current} → {data.latest}）
             </div>
             <div className="text-mcs-xs text-mcs-text-muted">
-              Node.js {data.current} 缺少已发布的安全修复，升级后无需其它操作。
+              {blockedReason ?? `Node.js ${data.current} 有可用更新。`}
             </div>
           </div>
-          <Button size="sm" onClick={() => void startUpgrade()} disabled={upgrading}>
-            {upgrading ? '正在升级…' : '升级并重启'}
-          </Button>
+          <ConfirmDialog
+            open={confirming}
+            onOpenChange={(open) => {
+              if (!submitting) setConfirming(open)
+            }}
+            trigger={
+              <NoticeBannerAction size="sm" disabled={disabled}>
+                {requested ? '已提交升级请求' : '升级并重启'}
+              </NoticeBannerAction>
+            }
+            title="升级 Node.js 并重启面板？"
+            description="升级会重启面板，管理连接会短暂中断。"
+            confirmText="升级并重启面板"
+            confirmDisabled={disabled}
+            warning={blockedReason ?? undefined}
+            loading={submitting}
+            onConfirm={() => void startUpgrade()}
+          />
         </div>
       </NoticeBanner>
     )

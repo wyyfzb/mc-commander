@@ -146,7 +146,9 @@ test.describe('站内帮助·排障', () => {
     await page.goto('/help')
 
     const card = page.getByTestId('log-search')
-    await card.getByLabel('搜索归档日志').fill('Unknown item')
+    const query = card.getByLabel('搜索归档日志')
+    await expect(query).toBeEnabled()
+    await query.fill('Unknown item')
     await card.getByRole('button', { name: '搜索' }).click()
 
     await expect(card.getByText(/扫描 3 个归档，命中 1 条/)).toBeVisible()

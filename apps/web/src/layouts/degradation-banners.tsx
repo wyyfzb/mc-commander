@@ -37,23 +37,19 @@ export function DegradationBanners() {
   // 部署进度常驻：向导可关而服务端仍在跑，进度须在关窗后仍可见
   const deploying = useDeployStore((s) => s.deploying)
   const progress = useDeployStore((s) => s.progress)
-  // 面板更新后服务端版本变了、本页 bundle 还是旧版：1 分钟一查（聚焦时也会重取）
-  const health = usePanelHealth({ refetchInterval: 60_000 })
-  const serverVersion = health.data?.version
-  const pageOutdated = connectionReady && serverVersion != null && serverVersion !== __APP_VERSION__
-  /** 本页加载前已经为该版本自动刷新过：刷新后仍是旧界面，才需要手动兜底 */
-  const autoReloadBlocked =
-    pageOutdated && serverVersion != null && hasAttemptedAutoReload(serverVersion)
+  const health = usePanelHealth(connectionReady)
+  const serverVersion = health.isSuccess ? health.data : null
+  const outdatedVersion =
+    connectionReady && serverVersion !== __APP_VERSION__ ? serverVersion : null
+  const autoReloadBlocked = outdatedVersion !== null && hasAttemptedAutoReload(outdatedVersion)
 
-  // 面板换了新版本、本页仍是旧 bundle：自动重新加载，不把刷新留给用户。
-  // 3 秒延迟只为让横幅可被看见；卸载时清定时器，避免快速导航后残留回调。
   useEffect(() => {
-    if (!pageOutdated || serverVersion == null) return
-    const timer = scheduleAutoReload(serverVersion)
+    if (!outdatedVersion || autoReloadBlocked) return
+    const timer = scheduleAutoReload(outdatedVersion)
     return () => {
       if (timer !== null) window.clearTimeout(timer)
     }
-  }, [pageOutdated, serverVersion])
+  }, [outdatedVersion, autoReloadBlocked])
 
   const wsDown = connectionReady && !socketConnected && (hasConnectedOnce || connectStalled)
   const rconDown =
@@ -61,15 +57,15 @@ export function DegradationBanners() {
     status.startupState !== 'starting' &&
     status.capabilities.rcon === false
 
-  if (!deploying && !wsDown && !rconDown && !pageOutdated) return null
+  if (!deploying && !wsDown && !rconDown && !outdatedVersion) return null
 
   return (
     <div className="flex shrink-0 flex-col gap-1.5 px-4 pt-2">
-      {pageOutdated && (
+      {outdatedVersion && (
         <NoticeBanner variant="info" icon={RefreshCw}>
           <span className="flex items-center justify-between gap-3">
             <span className="min-w-0">
-              <b>面板版本 v{serverVersion}</b> ·{' '}
+              <b>面板版本 v{outdatedVersion}</b> ·{' '}
               {autoReloadBlocked
                 ? `当前页面仍是 v${__APP_VERSION__}，自动重新加载没有换上新界面`
                 : `当前页面是 v${__APP_VERSION__}，正在自动重新加载新界面…`}

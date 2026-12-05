@@ -8,6 +8,7 @@ import {
   chmodSync,
   existsSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,9 +17,7 @@ import { isPrivateIp } from '../src/utils/url-guard.js';
 // 安装侧的唯一事实源：卸载清单要与之对拍，任一侧漂移都会红
 import { PAYLOAD } from '../../../tools/deploy/stage-payload.mjs';
 
-// 部署脚本安全回归测试（下载完整性 / systemd 低权限 / NODE_ENV 门控）
-// 部署脚本是 bash 发布脚本，不直接执行（避免真实安装副作用），
-// 采用 bash -n 语法检查 + 静态断言验证安全修复点。
+// 只执行选定的 Bash 片段；系统服务、网络请求和包管理操作均不接触真实环境。
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = path.resolve(__dirname, '../scripts/deploy-mc-commander.sh');
 const script = readFileSync(SCRIPT_PATH, 'utf8');
@@ -39,8 +38,8 @@ const BASH_BIN = process.env.BASH_BIN || 'bash';
  * 报错显示为「expected null to be +0」——把「本机没有 bash」误读成「脚本有语法错误」。
  * 故启动失败必须先单独归因，并把处置办法写进错误信息。
  */
-function runBash(args) {
-  const result = spawnSync(BASH_BIN, args, { encoding: 'utf8' });
+function runBash(args, options = {}) {
+  const result = spawnSync(BASH_BIN, args, { encoding: 'utf8', ...options });
   if (result.error) {
     throw new Error(
       `无法启动 bash（${BASH_BIN}）：${result.error.code || result.error.message}。` +
@@ -60,15 +59,8 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
    * 脚本形态一改断言就静默失效——曾因锚点指向已删除的变量名而假绿。
    */
   function sudoersRule() {
-    const at = script.indexOf('cat > /etc/sudoers.d/mc-commander <<EOF');
-    expect(at, '未能在部署脚本中定位 sudoers 白名单').toBeGreaterThan(-1);
-    const end = script.indexOf('\nEOF', at);
-    expect(end, '未能在部署脚本中定位 sudoers 白名单结尾').toBeGreaterThan(at);
-    const line = script
-      .slice(at, end)
-      .split('\n')
-      .find((l) => l.includes('NOPASSWD:'));
-    expect(line, '白名单里没有 NOPASSWD 规则').toBeTruthy();
+    const line = script.match(/^mc-commander ALL=\(root\) NOPASSWD: [^\n]+$/m)?.[0];
+    expect(line, '未能定位发布的 sudoers 白名单').toBeTruthy();
     return line;
   }
 
@@ -86,25 +78,6 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
         .split('\n')
         .filter((line) => line.includes('| bash') && !line.trim().startsWith('#'));
       expect(execPipes).toHaveLength(0);
-    });
-
-    it('不再内嵌预期 sha256（摘要改从同一 Release 现取）', () => {
-      // 内嵌值会把安装版本钉死在脚本里，与 VERSION 默认 latest 自相矛盾（latest 每次取到的
-      // 内容都不同，固定摘要必然错配）。故整个脚本不得再出现内嵌摘要与 64 位十六进制字面量
-      expect(script).not.toContain('EXPECTED_PACKAGE_SHA256');
-      expect(script).not.toContain('PACKAGE_SHA256=');
-      expect(script).not.toMatch(/[0-9a-f]{64}/);
-    });
-
-    it('代码包与摘要同源：都从 RELEASE_BASE 派生', () => {
-      // 摘要若来自别处，就只能防传输损坏、防不了资产被单方面替换
-      expect(script).toContain('PACKAGE_URL="${PACKAGE_URL:-$RELEASE_BASE/$ASSET_NAME}"');
-      expect(script).toContain('SHA256SUMS_URL="${SHA256SUMS_URL:-$RELEASE_BASE/SHA256SUMS.txt}"');
-    });
-
-    it('按下载地址的 basename 从摘要文件里取目标条目（自定义 URL 同样适用）', () => {
-      expect(script).toContain('PKG_BASENAME=$(basename "$PACKAGE_URL")');
-      expect(script).toMatch(/awk -v f="\$PKG_BASENAME"/);
     });
 
     it('摘要解析能吃两种 sha256sum 行格式（两空格 / 星号二进制前缀）', () => {
@@ -147,219 +120,127 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
       expect(runAwk([`${hash}  custom.tar.gz`], 'custom.tar.gz')).toBe(hash);
     });
 
-    it('摘要中找不到目标资产即中止（不允许静默跳过校验）', () => {
-      expect(script).toContain('SHA256SUMS.txt 中未找到 $PKG_BASENAME 的摘要条目');
-      // 守卫必须发生在比对之前：若把比对包进 `[ -n "$EXPECTED_SHA256" ] && [ ... != ... ]`，
-      // 漏条目时会静默跳过校验而不是中止——那等于没有校验
-      expect(script).toMatch(
-        /if \[ -z "\$EXPECTED_SHA256" \]; then[\s\S]*?exit 1\nfi\nACTUAL_SHA256=/,
-      );
+    const authority = 'https://github.com/wyyfzb/mc-commander/releases';
+    const tagged = `${authority}/download/v0.19.1`;
+    const mirror = 'https://gitee.com/wyyfzb/mc-commander/releases/download/v0.19.1';
+    const asset = 'mc-commander-server.tar.gz';
+
+    function simulateDownload(scenario, env = {}) {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-source-'));
+      try {
+        const resolve = script.match(/^resolve_release\(\) \{[\s\S]*?^\}/m)?.[0];
+        const download = script.match(/^download_release\(\) \{[\s\S]*?^\}/m)?.[0];
+        expect(resolve).toBeTruthy();
+        expect(download).toBeTruthy();
+        const launch = [
+          'set -euo pipefail',
+          'log() { :; }',
+          'warn() { printf "%s\n" "$*" >&2; }',
+          'err() { warn "$*"; }',
+          'sleep() { :; }',
+          'curl() { printf "探测:%s\n" "${@: -1}" >> events; printf "%s" "$FAKE_REDIRECT"; }',
+          'download_with_resume() {',
+          '  local url="$1" out="$2"',
+          '  printf "%s\n" "$url" >> events',
+          '  case "$url" in',
+          '    */SHA256SUMS.txt) [ "$TEST_CASE" != sums-fail ] || return 12; command cp sums "$out" ;;',
+          '    https://gitee.com/*)',
+          '      if [ "$TEST_CASE" = mirror-mismatch ]; then printf bad > "$out"; else printf good > "$out"; fi ;;',
+          '    *) [ ! -e "$out" ] || return 81; printf good > "$out" ;;',
+          '  esac',
+          '}',
+          'TMP_SUMS=downloaded-sums TMP_TGZ=archive ALLOW_SOURCE_FALLBACK=1 PROBE_TIMEOUT=1',
+          resolve,
+          download,
+          'download_release',
+        ].join('\n');
+        const filename =
+          scenario === 'sums-missing'
+            ? 'other.tar.gz'
+            : (env.PACKAGE_URL?.split('/').at(-1) ?? asset);
+        writeFileSync(
+          path.join(dir, 'sums'),
+          `${createHash('sha256').update('good').digest('hex')}  ${filename}\n`,
+        );
+        const r = spawnSync(BASH_BIN, ['-c', launch], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            TEST_CASE: scenario,
+            VERSION: 'latest',
+            FAKE_REDIRECT: `${authority}/tag/v0.19.1`,
+            AUTHORITY_REPO: 'wyyfzb/mc-commander',
+            ASSET_NAME: asset,
+            SOURCE_PREFERENCE: 'gitee',
+            PACKAGE_URL: '',
+            SHA256SUMS_URL: '',
+            ...env,
+          },
+        });
+        if (r.error) throw r.error;
+        const events = path.join(dir, 'events');
+        return {
+          status: r.status,
+          stderr: r.stderr,
+          urls: existsSync(events) ? readFileSync(events, 'utf8').trim().split('\n') : [],
+        };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it('latest 固定到权威 tag，镜像只提供经 GitHub 摘要验证的同版本 tar', () => {
+      const result = simulateDownload('valid');
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.urls).toEqual([
+        `探测:${authority}/latest`,
+        `${tagged}/SHA256SUMS.txt`,
+        `${mirror}/${asset}`,
+      ]);
     });
 
-    it('每一条清理路径都删除全部三个临时文件', () => {
-      // 漏掉 TMP_SUMS 会在安装目录残留 .tmp_SHA256SUMS.txt；逐条断言，防止只锁住其中一条
-      const rmLines = [...script.matchAll(/rm -rf [^\n]*TMP_TGZ[^\n]*/g)].map((m) => m[0]);
-      expect(rmLines.length).toBeGreaterThanOrEqual(8);
-      expect(rmLines.every((l) => l.includes('"$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"'))).toBe(true);
+    it('镜像不匹配时删除该下载，再从同一 GitHub tag 取包', () => {
+      const result = simulateDownload('mirror-mismatch', { VERSION: 'v0.19.1' });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.urls).toEqual([
+        `${tagged}/SHA256SUMS.txt`,
+        `${mirror}/${asset}`,
+        `${tagged}/${asset}`,
+      ]);
     });
 
-    it('摘要下载失败也是 fail-closed（不能因取不到摘要就放行）', () => {
-      const block = script.split('SHA256SUMS.txt 下载失败')[1];
-      expect(block).toBeDefined();
-      expect(block).toContain('exit 1');
-      expect(block).toContain('rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"');
+    it.each(['sums-fail', 'sums-missing'])('权威摘要 %s 时不下载 tar', (scenario) => {
+      const result = simulateDownload(scenario, { VERSION: 'v0.19.1' });
+      expect(result.status).not.toBe(0);
+      expect(result.urls).toEqual([`${tagged}/SHA256SUMS.txt`]);
     });
 
-    it('校验失败即中止并删除全部临时文件（fail-closed）', () => {
-      const failBlock = script
-        .split('代码包 sha256 校验失败')[1]
-        ?.split('\n')
-        .slice(0, 12)
-        .join('\n');
-      expect(failBlock).toBeDefined();
-      expect(failBlock).toContain('exit 1');
-      // 三个临时文件都必须清掉：漏掉 TMP_SUMS 会在安装目录残留 .tmp_SHA256SUMS.txt
-      expect(failBlock).toContain('rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"');
-      expect(failBlock).toContain('ACTUAL_SHA256');
+    it('不能从非权威跳转识别 latest', () => {
+      const result = simulateDownload('redirect', {
+        FAKE_REDIRECT: 'https://example.test/tag/v0.19.1',
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.urls).toEqual(Array(3).fill(`探测:${authority}/latest`));
+      expect(result.stderr).toContain('sudo VERSION=vX.Y.Z bash');
     });
 
-    it('VERSION 默认 latest，BRANCH 保留为兼容别名', () => {
-      // latest 让部署零维护；BRANCH 是旧名，老用户 BRANCH=v1.2.0 形式的调用不能被打断
-      expect(script).toContain('VERSION="${VERSION:-${BRANCH:-latest}}"');
-      expect(script).not.toMatch(/BRANCH="\$\{BRANCH:-v\d+\.\d+\.\d+\}"/);
-      expect(script).not.toContain('BRANCH="${BRANCH:-master}"');
+    it('自定义包须显式指定摘要，且不给它自动换源', () => {
+      const packageUrl = 'https://example.test/custom.tar.gz';
+      const sums = 'https://example.test/SHA256SUMS.txt';
+      const missing = simulateDownload('custom', { PACKAGE_URL: packageUrl });
+      expect(missing.status).not.toBe(0);
+      expect(missing.urls).toEqual([]);
+      const result = simulateDownload('custom', { PACKAGE_URL: packageUrl, SHA256SUMS_URL: sums });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.urls).toEqual([sums, packageUrl]);
     });
 
-    it('latest 与显式 tag 走不同 download 前缀', () => {
-      // releases/latest/download 无法预知 tag，故 latest 与显式 tag 必须分开拼前缀。
-      // latest 分支优先钉到解析出的权威 tag，解析不到才退回 latest 前缀。
-      expect(script).toContain(
-        'RELEASE_BASE="https://github.com/$GITEE_OWNER/$GITEE_REPO/releases/download/$RESOLVED_TAG"',
-      );
-      expect(script).toContain(
-        'RELEASE_BASE="https://github.com/$GITEE_OWNER/$GITEE_REPO/releases/latest/download"',
-      );
-      expect(script).toContain(
-        'RELEASE_BASE="https://github.com/$GITEE_OWNER/$GITEE_REPO/releases/download/$VERSION"',
-      );
-      expect(script).toMatch(/if \[ "\$VERSION" = "latest" \]; then/);
-    });
-
-    it('资产名固定不含 tag（否则 latest/download 不可用）', () => {
-      expect(script).toContain('ASSET_NAME="mc-commander-server.tar.gz"');
-      // 资产名不得再由版本号拼接而成
-      expect(script).not.toMatch(/mc-commander-server-\$\{?[A-Za-z_]+\}?\.tar\.gz/);
-      expect(script).not.toContain('mc-commander-server-${BRANCH}.tar.gz');
-    });
-
-    it('latest 下载失败时，报错指向可执行动作', () => {
-      // 文案须说「从发布版下载代码包失败」并在同一句交代「两个源都试过」——
-      // 只说「网络到 GitHub 不稳定」会误导用户去排查一个已不成立的假设
-      expect(script).toContain('从发布版下载代码包失败');
-      expect(script).toContain('两个源');
-      expect(script).toContain('显式指定版本');
-      // 出路必须包含「自行取包 + SKIP_DOWNLOAD」——弱网下这是用户唯一的自助手段
-      expect(script).toContain('SKIP_DOWNLOAD=1 bash deploy-mc-commander.sh');
-    });
-
-    it('报错分支按「用户是否显式设过 PACKAGE_URL」分流，不用变量非空判定', () => {
-      // 回归点：默认值赋值会让 PACKAGE_URL 恒非空，`[ -n "$PACKAGE_URL" ]` 恒真，
-      // 于是默认安装失败时用户被告知「自定义 PACKAGE_URL 下载失败」——而他从没设过，
-      // 真正有用的 VERSION=<tag> 提示被吞成死代码。
-      expect(script).toContain('CUSTOM_PACKAGE_URL=0');
-      expect(script).toMatch(/\[ -n "\$\{PACKAGE_URL:-\}" \] && CUSTOM_PACKAGE_URL=1/);
-      expect(script).toContain('[ "$CUSTOM_PACKAGE_URL" -eq 1 ]');
-      expect(script).not.toMatch(/if \[ -n "\$\{PACKAGE_URL:-\}" \]; then/);
-    });
-
-    it('每处代码包/摘要下载都走带停滞检测与续传的封装', () => {
-      // 回归点：--connect-timeout 只管建连，连上后零字节会无限挂死（实测 197s 不退出）。
-      // 故依赖下载必须经 download_with_resume（内含 --speed-limit/--speed-time 与 -C -）
+    it('下载带停滞中止与续传，版本默认 latest', () => {
       expect(script).toContain('download_with_resume()');
       expect(script).toMatch(/--speed-limit 1024 --speed-time 60/);
-      expect(script).toMatch(/-C -/);
-      // 主下载点与摘要下载点都必须走封装，不得残留裸 curl 直下
-      expect(script).not.toMatch(/curl -fSL --connect-timeout 15 --retry 2 -o "\$TMP_TGZ"/);
-      expect(script).not.toMatch(/curl -fSL --connect-timeout 15 --retry 2 -o "\$TMP_SUMS"/);
-    });
-
-    it('SKIP_DOWNLOAD 开关存在且校验代码完整性（缺 package.json/index.js 即失败）', () => {
-      expect(script).toContain('SKIP_DOWNLOAD="${SKIP_DOWNLOAD:-0}"');
-      expect(script).toMatch(/\[ "\$SKIP_DOWNLOAD" = "1" \]/);
-      expect(script).toMatch(
-        /-f "\$MC_COMMANDER_DIR\/package\.json" \] && \[ -f "\$MC_COMMANDER_DIR\/src\/index\.js" \]/,
-      );
-    });
-
-    it('给出的 sudo 用法把变量写在 sudo 之后（写在前面会被 env_reset 丢掉）', () => {
-      // `VERSION=x sudo cmd` 只给 sudo 自己设了变量，sudo 默认 env_reset 会丢掉它，
-      // 脚本仍按 latest 跑——用户以为指定了版本、实际没有，属静默失效。
-      // 只看真正会被打印的 err 行：注释里会引用反面写法当例子，不能一并算进去
-      const hintLines = script
-        .split('\n')
-        .filter((l) => l.trim().startsWith('err '))
-        .join('\n');
-      expect(hintLines).not.toMatch(/VERSION=\S+\s+sudo/);
-      expect(hintLines).toMatch(/sudo VERSION=\S+ bash/);
-    });
-
-    // 这里不禁止脚本出现 gitee——release.yml 的 sync-gitee job 会把产物与 SHA256SUMS 一并
-    // 同步到 Gitee（仓库镜像不同步 release，所以必须由 workflow 显式上传附件）。
-    // 要守的性质是「默认下载源」与「权威兜底」各是谁，不是「脚本里能不能出现 gitee」。
-    it('默认首选 Gitee（用户实际链路在国内），GitHub 仍作权威兜底', () => {
-      // 权威源仍是 GitHub（CI 构建产物 + Immutable Releases 签名），Gitee 只是分发镜像；
-      // 但**默认下载源**是 Gitee：用户链路在国内，实测两者相差约 460 倍。
-      expect(script).toContain('SOURCE_PREFERENCE="${SOURCE_PREFERENCE:-gitee}"');
-      expect(script).toMatch(
-        /RELEASE_BASE="https:\/\/github\.com\/\$GITEE_OWNER\/\$GITEE_REPO\/releases\/download\//,
-      );
-      // 兜底必须存在且可探：Gitee 不可用时回 GitHub（latest 直接可用，无需解析 tag）
-      expect(script).toMatch(/use_github\(\) \{/);
-      // 兼容别名：ALLOW_GITEE_FALLBACK=0 等价于强制首选 GitHub
-      expect(script).toContain(
-        '[ "${ALLOW_GITEE_FALLBACK:-}" = "0" ] && SOURCE_PREFERENCE="github"',
-      );
-    });
-
-    it('latest 时版本号由 GitHub 解析，镜像只能是同一版本', () => {
-      // 让镜像自己解析「最新」的后果是静默降级：镜像 Release 滞后时它解析到旧 tag，
-      // 旧版产物同样存在、同样能装，链路上没有任何一步会报告「这比最新版旧」。
-      expect(script).toMatch(/resolve_authority_tag\(\) \{/);
-      expect(script).toContain('RESOLVED_TAG=$(resolve_authority_tag)');
-      // 镜像侧取版本必须回落到已解析的 tag，而不是重新问一次「最新」
-      expect(script).toContain('gitee_release_base "${RESOLVED_TAG:-$VERSION}"');
-      // 解析失败（GitHub 不可达）不得中断安装，退回 latest 前缀
-      expect(script).toMatch(/releases\/latest\/download/);
-    });
-
-    it('两个源切向对称：use_github 与 use_gitee 都先探资产、再同源改写两个地址', () => {
-      // 方向翻转后，兜底那一侧（GitHub）承担与 use_gitee 完全相同的两条不变式：
-      // ① 不探测就切，会把「原源还能装上」的场景做成 404 失败；② 摘要与包跨源 = 没校验。
-      for (const fn of [
-        script.match(/use_github\(\) \{[\s\S]*?\n\}/),
-        script.match(/use_gitee\(\) \{[\s\S]*?\n\}/),
-      ]) {
-        expect(fn, '切源函数未找到').toBeTruthy();
-        expect(fn[0]).toContain('source_reachable');
-        expect(fn[0]).toContain('PACKAGE_URL=');
-        expect(fn[0]).toContain('SHA256SUMS_URL=');
-        expect(fn[0]).toMatch(/return 1/);
-      }
-    });
-
-    it('Gitee 源不允许出现 releases/latest/download（该路径在 Gitee 实测 404）', () => {
-      // Gitee 会把 latest 当 archive ref：302 到 repository/archive/latest/download/... 再 404，
-      // 即使该版本确实有 release。故 latest 必须先用匿名 API 解析出真实 tag。
-      const giteeBase = script.match(/echo "https:\/\/gitee\.com\/[^"]*"/g) || [];
-      for (const line of giteeBase) {
-        expect(line).not.toContain('releases/latest/download');
-      }
-      expect(script).toContain('gitee_release_base');
-      expect(script).toContain('$GITEE_API/releases/latest');
-    });
-
-    it('切换前先确认目标源真有产物（否则会把能装上的场景做成失败）', () => {
-      // Gitee 的 release 可能只有元数据而无附件（手工占位建的、或同步尚未跑过）。
-      // 切过去必然 404，而留在原源重试或许能成功 ⇒ use_gitee 必须先探测资产可达性。
-      const fn = script.match(/use_gitee\(\) \{[\s\S]*?\n\}/);
-      expect(fn, 'use_gitee 未找到').toBeTruthy();
-      expect(fn[0]).toContain('source_reachable "$base/$ASSET_NAME"');
-      expect(fn[0]).toMatch(/return 1/);
-    });
-
-    it('切换源时包与摘要必须同源（跨源校验同一版本的前提）', () => {
-      // 摘要只是校验输入，但「包来自 A、摘要来自 B」会让校验失去意义
-      // （B 的摘要在原理上无法证明 A 的字节正确）。use_gitee 必须同时改两个 URL。
-      const fn = script.match(/use_gitee\(\) \{[\s\S]*?\n\}/);
-      expect(fn, 'use_gitee 未找到').toBeTruthy();
-      expect(fn[0]).toContain('PACKAGE_URL="$base/$ASSET_NAME"');
-      expect(fn[0]).toContain('SHA256SUMS_URL="$base/SHA256SUMS.txt"');
-    });
-
-    it('跨源重试前删除半截文件（否则两个源的字节会被 -C - 拼接成损坏包）', () => {
-      // download_with_resume 的续传依赖 -C -，而续传只对「同一文件的未完成下载」成立。
-      // 换源后若保留旧源的部分字节，会拼出损坏的 tar.gz，且魔术字节来自第一个源，
-      // 后端检查未必拦得住 ⇒ 切换前必须 rm。
-      const block = script.match(/Gitee 源下载失败，改用 GitHub[\s\S]{0,200}/);
-      expect(block, '兜底分支未找到').toBeTruthy();
-      expect(block[0]).toContain('rm -f "$TMP_TGZ"');
-    });
-
-    it('用户显式指定 PACKAGE_URL 时不介入自动选路（尊重明确意图）', () => {
-      // 自动回退只在「脚本自己填的默认源」上生效；用户给了 URL 就按他的来，
-      // 否则会把「我指了地址却下了别的源」变成新的困惑来源。
-      const guards =
-        script.match(
-          /\[ "\$CUSTOM_PACKAGE_URL" -eq 0 \] && \[ "\$ALLOW_SOURCE_FALLBACK" = "1" \]/g,
-        ) || [];
-      expect(guards.length).toBeGreaterThanOrEqual(2); // 至少覆盖探测分支与下载失败分支
-    });
-
-    it('探测不可达时快速失败而非等到下载停滞检测（60s）', () => {
-      expect(script).toContain('source_reachable');
-      expect(script).toMatch(/PROBE_TIMEOUT="\$\{PROBE_TIMEOUT:-[0-9]+\}"/);
-      // 探测用范围请求只读 1 字节，几乎不耗流量
-      expect(script).toMatch(/curl -fsSL -r 0-0 --max-time "\$PROBE_TIMEOUT"/);
+      expect(script).toContain('-C -');
+      expect(script).toContain('VERSION="${VERSION:-${BRANCH:-latest}}"');
     });
   });
 
@@ -485,93 +366,92 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
     });
   });
 
-  /* better-sqlite3 自带 prebuilds/<platform>-<arch>.node，运行时 lib/binding.js 优先
-     加载它，正常安装路径下从不需要编译器。但包内没有 install 脚本，npm 见到 binding.gyp
-     就隐式跑 node-gyp rebuild：上游靠 binding.gyp 的 prebuild_exists 把它变成空 target，
-     而 node-gyp 的 configure 阶段先找工具链、再读 binding.gyp——顺序决定了空转在
-     Windows 上直接报错退出（找不到 Visual Studio），在 Linux 上则是装完编译器后什么都
-     没编。故部署改为 --ignore-scripts 跳过 + 一次真实加载验证。
+  it('首装先预解包，再用动态账号和两份独立 npm 配置验证候选，最后才写入安装目录', () => {
+    const validate = script.match(/^validate_archive_paths\(\) \{[\s\S]*?^\}/m)?.[0];
+    const extract = script.match(/^GZ_MAGIC=.*\n[\s\S]*?(?=\n\nfor must in )/m)?.[0];
+    const prepare = script.match(/^prepare_install_candidate\(\) \{[\s\S]*?^\}/m)?.[0];
+    expect(validate).toBeTruthy();
+    expect(extract).toBeTruthy();
+    expect(prepare).toBeTruthy();
+    const call = script.indexOf('if ! prepare_install_candidate; then');
+    const pending = script.indexOf('mv -T -- "$STAGING_ROOT/pending"');
+    const copy = script.indexOf('cp -aT -- "$CANDIDATE_DIR/$entry"');
+    expect(call).toBeGreaterThan(script.indexOf(extract));
+    expect(pending).toBeGreaterThan(call);
+    expect(copy).toBeGreaterThan(pending);
 
-     这组断言锁的是「跳过」与「验证」必须成对出现：只跳过不验证，等于把安装期的
-     编译失败换成了运行期的加载失败——后者要到用户点开面板才暴露。 */
-  describe('原生模块走预编译产物：跳过编译但必须验证可加载', () => {
-    /** 取「安装 npm 依赖」到「生成 .env」之间的脚本文本 */
-    function installSection() {
-      const start = script.indexOf('# 8. 安装 npm 依赖');
-      if (start < 0) throw new Error('未能定位安装依赖段');
-      const end = script.indexOf('# 9. 生成/读取 .env', start);
-      return script.slice(start, end < 0 ? start + 3000 : end);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-install-candidate-'));
+    try {
+      const run = runBash(
+        [
+          '-euc',
+          String.raw`
+export TEST_TMP="$PWD/sandbox-tmp" CANDIDATE_DIR="$PWD/candidate"
+STAGING_ROOT="$PWD" TMP_TGZ="$PWD/fixture.tar.gz"
+err() { printf '%s\n' "$*" >&2; }
+mkdir payload "$CANDIDATE_DIR" "$TEST_TMP"
+printf '{}' > payload/package.json
+command tar -czf "$TMP_TGZ" -C payload .
+tar() {
+  [ "@{TEST_BUILDING:-0}" = 0 ] || return 29
+  command tar "$@" || return
+  if [[ " $* " = *' -xzf '* ]]; then printf '%s\n' 预解包; fi
+}
+npm() {
+  local user='' global='' arg
+  [[ "$PWD" = "$CANDIDATE_DIR" && " $* " = *' ci --omit=dev --ignore-scripts '* ]] || return 30
+  for arg; do
+    case "$arg" in
+      --userconfig=*) user=@{arg#*=} ;;
+      --globalconfig=*) global=@{arg#*=} ;;
+    esac
+  done
+  [[ "$user" = "$TEST_TMP/"* && "$global" = "$TEST_TMP/"* ]] &&
+    [ -f "$user" ] && [ -f "$global" ] && [ ! -s "$user" ] && [ ! -s "$global" ] &&
+    [ ! "$user" -ef "$global" ] || return 30
+  printf '%s\n' 'npm 双配置'
+}
+node() {
+  [[ "$1" = -e && "$2" = *better-sqlite3*'insert into t values(1)'* ]] || return 31
+  printf '%s\n' 'SQLite 读写探测'
+}
+systemd-run() {
+  [ -f "$CANDIDATE_DIR/package.json" ] || return 29
+  local -A properties=()
+  while [[ "@{1:-}" != /usr/bin/env ]]; do
+    case "@{1:-}" in
+      -p) properties["@{2%%=*}"]="@{2#*=}"; shift 2 ;;
+      --wait|--collect|--quiet|--pipe) shift ;;
+      *) return 27 ;;
+    esac
+  done
+  [[ "@{properties[DynamicUser]:-}" = yes && "@{properties[PrivateTmp]:-}" = yes &&
+     "@{properties[BindPaths]:-}" = "$CANDIDATE_DIR:/tmp/mcs-candidate" &&
+     "@{properties[WorkingDirectory]:-}" = /tmp/mcs-candidate ]] || return 27
+  [[ $# = 7 && "$2" = -i && "$3" = PATH=* && "$4" = HOME=/tmp &&
+     "$5" = /bin/bash && "$6" = -euc ]] || return 27
+  local code="@{7//\/tmp\//"$TEST_TMP/"}"
+  printf '%s\n' 候选沙箱
+  (cd "$CANDIDATE_DIR" && TEST_BUILDING=1 HOME="$TEST_TMP" bash "$6" "$code")
+}
+export -f tar npm node
+${validate}
+${extract}
+${prepare}
+prepare_install_candidate`.replaceAll('@{', '${'),
+        ],
+        { cwd: dir },
+      );
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout.trim().split('\n')).toEqual([
+        '预解包',
+        '候选沙箱',
+        'npm 双配置',
+        'SQLite 读写探测',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-
-    it('npm ci 跳过隐式 node-gyp rebuild', () => {
-      const sec = installSection();
-      // 锚真实命令行，不锚注释里的说明文字
-      expect(sec).toContain('npm ci --omit=dev --ignore-scripts');
-      // 两个源的回退分支共用同一个封装，故只应有一条命令行
-      expect(sec.match(/npm ci --omit=dev/g)).toHaveLength(1);
-    });
-
-    it('不再安装编译工具链', () => {
-      // 装编译器是为了让 node-gyp 的 configure 能过，而它编出来的东西运行时根本不用。
-      // 保留这段会让目标机多装几百 MB 的包，且卸载时不会被清理。
-      // 判据取可执行语句（行首是 install_pkg 的那种），注释里说明来由的提及不算
-      expect(script).not.toMatch(/^\s*[a-z]+\) install_pkg .*build-essential/m);
-      expect(script).not.toMatch(/^\s*[a-z]+\) install_pkg .*gcc-c\+\+/m);
-      expect(script).not.toMatch(/^\s*[a-z]+\) install_pkg .*build-base/m);
-      // node-gyp 的头文件镜像也随之失去意义
-      expect(script).not.toMatch(/^\s*export npm_config_node_mirror/m);
-    });
-
-    it('跳过编译后立刻验证二进制真能加载', () => {
-      const sec = installSection();
-      const ciAt = sec.indexOf('npm ci --omit=dev --ignore-scripts');
-      // 锚调用点而非函数定义：函数定义在更靠前的原生模块段落里，位置不构成「装完才验」的证据
-      const callAt = sec.indexOf('if ! check_native_modules; then');
-      expect(callAt).toBeGreaterThan(ciAt);
-      // 必须真跑一次读写，不能只判断文件存在：ABI 不匹配、下载残缺都要到 require 才暴露
-      const fnSrc = script.match(/check_native_modules\(\) \{[\s\S]*?\n\}/);
-      if (!fnSrc) throw new Error('未能在部署脚本中定位 check_native_modules');
-      expect(fnSrc[0]).toContain('require("better-sqlite3")');
-      expect(fnSrc[0]).toContain('create table');
-      expect(fnSrc[0]).toContain('insert into t values(1)');
-    });
-
-    it('验证失败即中止安装，不带着坏依赖继续启动', () => {
-      const sec = installSection();
-      expect(sec).toMatch(/if ! check_native_modules; then[\s\S]*?exit 1/);
-    });
-
-    it('验证失败先回滚代码再退出，而不是只 exit', () => {
-      // on_exit 见 PANEL_STOPPED=1 会「把面板恢复运行」，此时盘上是新代码 + 装坏的依赖，
-      // 拉起来只会立刻崩。只 exit 等于把「升级失败」升级成「面板再也起不来」。
-      const sec = installSection();
-      const failAt = sec.indexOf('if ! check_native_modules; then');
-      expect(failAt).toBeGreaterThan(-1);
-      const branch = sec.slice(failAt, failAt + 300);
-      expect(branch).toContain('restore_code_backup');
-      // 顺序：先回滚，再退出
-      expect(branch.indexOf('restore_code_backup')).toBeLessThan(branch.indexOf('exit 1'));
-    });
-
-    it('回滚后 on_exit 不再重复拉起面板', () => {
-      const trapStart = script.indexOf('on_exit() {');
-      const trapBody = script.slice(trapStart, script.indexOf('trap on_exit EXIT'));
-      // 回滚分支已经自己 restart 并验过就绪，再 start 一次会把它刚拉起来的服务踢掉
-      expect(trapBody).toContain('CODE_RESTORED');
-    });
-
-    it('失败信息给出可执行动作，而不是只报「加载失败」', () => {
-      const fnSrc = script.match(/check_native_modules\(\) \{[\s\S]*?\n\}/)[0];
-      // uncommon 平台（prebuilds 未覆盖的架构）只能本地编译，必须告诉用户怎么办
-      expect(fnSrc).toContain('npm rebuild better-sqlite3');
-      expect(fnSrc).toContain('uname -s');
-    });
-
-    it('原始堆栈默认不外泄，DEBUG=1 才回放', () => {
-      const fnSrc = script.match(/check_native_modules\(\) \{[\s\S]*?\n\}/)[0];
-      // 默认输出里堆栈会淹掉「怎么办」；但排查时又需要它
-      expect(fnSrc).toContain('${DEBUG:-0}');
-    });
   });
 
   describe('systemd 低权限运行', () => {
@@ -579,7 +459,7 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
       // 只判面板本体那个单元：删除执行单元必须以 root 运行才能删专用用户与系统单元，
       // 它只能由面板经 sudoers 白名单触发，权限面由白名单收窄
       // 面板单元的 User= 必须紧跟其后、且在删除执行单元定义之前
-      const at = script.indexOf('cat > /etc/systemd/system/mc-commander.service');
+      const at = script.indexOf('cat > "$STAGING_ROOT/$PANEL_UNIT"');
       const removalAt = script.indexOf('mc-commander-removal.service <<EOF');
       const panelUnit = script.slice(at, removalAt);
       expect(panelUnit).toContain('User=mc-commander');
@@ -634,7 +514,7 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
     it('删除单元执行的是 root 独占目录里的副本，不是安装目录里那份', () => {
       expect(script).toContain('REMOVAL_LIB_DIR="/usr/local/lib/mc-commander"');
       expect(script).toMatch(
-        /install -o root -g root -m 0755 \\?\s*"\$MC_COMMANDER_DIR\/src\/services\/panel-removal\.sh" "\$REMOVAL_SCRIPT"/,
+        /install -o root -g root -m 0755 \\?\s*"\$STAGING_ROOT\/panel-removal\.sh" "\$REMOVAL_SCRIPT"/,
       );
       // 单元只认副本路径：写回安装目录就退化成「面板可改 root 要跑的代码」
       const heredocStart = script.indexOf('mc-commander-removal.service <<EOF');
@@ -676,30 +556,19 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
     it('创建专用低权限用户并移交目录属主', () => {
       expect(script).toContain('useradd --system');
       expect(script).toContain('mc-commander');
-      expect(script).toContain('chown -R mc-commander:mc-commander');
+      expect(script).toContain('chown -hR -P -- mc-commander:mc-commander');
     });
 
     it('安装完成后给出降权说明', () => {
-      expect(script).toContain('服务以专用低权限用户 mc-commander 运行');
+      expect(script).toContain('专用低权限用户 mc-commander');
     });
 
-    it('同机已有另一份部署时中止，不静默顶掉它', () => {
-      // unit 名与专用用户全局唯一，覆盖写入会让上一份部署变成「目录还在、服务没了」的孤儿。
-      // 判据取 WorkingDirectory 而不是「目录是否存在」：同一目录重装/升级是正常路径。
-      const fnStart = script.indexOf(
-        'if command -v systemctl &>/dev/null; then\n  # 同机第二份安装',
-      );
-      const body = script.slice(fnStart, fnStart + 1200);
-      expect(body).toContain('WorkingDirectory=');
-      expect(body).toContain('EXISTING_DIR" != "$MC_COMMANDER_DIR"');
-      expect(body).toContain('exit 1');
-    });
-
-    it('互斥判定发生在写 unit 之前（否则覆盖已经发生，检查没有意义）', () => {
-      const guardAt = script.indexOf('EXISTING_DIR" != "$MC_COMMANDER_DIR"');
-      const writeAt = script.indexOf('cat > /etc/systemd/system/mc-commander.service <<EOF');
-      expect(guardAt).toBeGreaterThan(0);
-      expect(guardAt).toBeLessThan(writeAt);
+    it('在 unit 覆盖前拒绝另一安装', () => {
+      const match = script.indexOf('EXISTING_DIR" != "$MC_COMMANDER_DIR"');
+      const writeAt = script.indexOf('cat > "$STAGING_ROOT/$PANEL_UNIT" <<EOF');
+      expect(match).toBeGreaterThan(0);
+      expect(match).toBeLessThan(writeAt);
+      expect(script.slice(match, match + 220)).toContain('exit 1');
     });
   });
 
@@ -707,17 +576,12 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
     it('systemd unit 设置 Environment=NODE_ENV=production', () => {
       expect(script).toContain('Environment=NODE_ENV=production');
     });
-
-    it('pm2 与 nohup 分支同样显式设置 NODE_ENV=production', () => {
-      expect(script).toContain('NODE_ENV=production pm2 start src/index.js');
-      expect(script).toContain('NODE_ENV=production nohup node src/index.js');
-    });
   });
 
-  it('原有 gzip 魔术字节校验与 package.json 结构校验仍保留', () => {
+  it('校验 gzip 魔术字节与候选结构', () => {
     expect(script).toContain('GZ_MAGIC');
     expect(script).toContain('1f8b');
-    expect(script).toContain('解压后未找到 package.json');
+    expect(script).toContain('候选代码不完整');
   });
 
   describe('SETUP_TOKEN 首访设密所有权证明', () => {
@@ -890,105 +754,68 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
     const fnSource = script.match(/wait_until_ready\(\) \{[\s\S]*?\n\}/);
     if (!fnSource) throw new Error('未能在部署脚本中定位 wait_until_ready');
 
-    /**
-     * 灌入一次就绪判定的全部外部输入。
-     * 等待预算压到 1 秒：判据不成立的用例必须走完整条超时路径才算数，
-     * 而默认 30 秒会让几个用例白等一分钟以上。
-     */
-    function runReady({ body = '', curlExit = 0, hasPackage = true, svcState = 'active' } = {}) {
-      const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-ready-'));
-      try {
-        const stub = path.join(dir, 'bin');
-        mkdirSync(stub);
-        const curlStub =
-          '#!/bin/sh\nif [ "$FAKE_CURL_EXIT" -eq 0 ]; then printf "%s" "$FAKE_CURL_BODY"; fi\nexit "$FAKE_CURL_EXIT"\n';
-        writeFileSync(path.join(stub, 'curl'), curlStub);
-        // systemctl 必须也替身：判据里「unit 真的 active」这一路如果落到机器上的真 unit，
-        // 用例结果就跟着跑测试的机器漂移了
-        writeFileSync(
-          path.join(stub, 'systemctl'),
-          '#!/bin/sh\nprintf "%s\\n" "$FAKE_SVC_STATE"\n',
-        );
-        chmodSync(path.join(stub, 'curl'), 0o755);
-        chmodSync(path.join(stub, 'systemctl'), 0o755);
-        const appDir = path.join(dir, 'app');
-        mkdirSync(appDir);
-        if (hasPackage) {
-          writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ version: '0.9.0' }));
-        }
-        // 路径经环境变量传入，不拼进脚本源码：Windows 路径里的反斜杠在 bash -c 里
-        // 会被当成转义序列吃掉（\U → U），于是 MC_COMMANDER_DIR 变成一个不存在的
-        // 相对路径，INSTALLED_VERSION 读空 ⇒ 落进「读不到版本号即有响应即就绪」分支，
-        // 断言假绿/假红。环境变量不经过 shell 解析，任何平台都安全。
-        const prog = [
-          'SERVER_PORT=25566',
-          'READY_TIMEOUT=1',
-          fnSource[0],
-          'wait_until_ready; RC=$?; echo "SEEN=$SEEN_VERSION"; echo "STATE=$SERVICE_STATE"; exit $RC',
-        ].join('\n');
-        const r = spawnSync(BASH_BIN, ['-c', prog], {
+    function runReady({ body = '', curlExit = 0, svcState = 'active', publicExit = 0 } = {}) {
+      const r = spawnSync(
+        BASH_BIN,
+        [
+          '-c',
+          [
+            'SERVER_PORT=25566 READY_TIMEOUT=6 CANDIDATE_VERSION=0.9.0',
+            'UPDATE_SCRIPT=fake-helper CANDIDATE_DIR=fake-candidate STAGING_ROOT=fake-staging',
+            'curl() { printf "%s" "$FAKE_CURL_BODY"; return "$FAKE_CURL_EXIT"; }',
+            'systemctl() { printf "%s\n" "$FAKE_SVC_STATE"; }',
+            'bash() { [ "$2" = --probe-public ] && return "$FAKE_PUBLIC_EXIT"; }',
+            'sleep() { SECONDS=99999; }',
+            fnSource[0],
+            'wait_until_ready; RC=$?; echo "SEEN=$SEEN_VERSION"; echo "STATE=$SERVICE_STATE"; exit "$RC"',
+          ].join('\n'),
+        ],
+        {
           encoding: 'utf8',
           env: {
             ...process.env,
-            MC_COMMANDER_DIR: appDir,
-            PATH: stub + ':' + process.env.PATH,
             FAKE_CURL_BODY: body,
             FAKE_CURL_EXIT: String(curlExit),
             FAKE_SVC_STATE: svcState,
+            FAKE_PUBLIC_EXIT: String(publicExit),
           },
-        });
-        expect(r.error).toBeUndefined();
-        return { status: r.status, stdout: r.stdout };
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+        },
+      );
+      if (r.error) throw r.error;
+      return { status: r.status, stdout: r.stdout };
     }
 
-    it('响应版本与本次安装一致 → 就绪', () => {
-      const r = runReady({ body: '{"status":"ok","data":{"version":"0.9.0"}}' });
+    const healthy = '{"status":"ok","data":{"status":"ok","version":"0.9.0"}}';
+
+    it('版本、运行状态及浏览器入口都一致才就绪', () => {
+      const r = runReady({ body: healthy });
       expect(r.status).toBe(0);
       expect(r.stdout).toContain('SEEN=0.9.0');
     });
 
-    it('端口上有 2xx 但版本不符 → 判未就绪', () => {
-      // 旧版本面板、无关服务都能回 2xx：只判状态码就会把它们认成本次安装成功
-      const r = runReady({ body: '{"status":"ok","data":{"version":"9.9.9"}}' });
+    it('响应 2xx 但版本不符时不就绪', () => {
+      const r = runReady({ body: healthy.replace('0.9.0', '9.9.9') });
       expect(r.status).toBe(1);
       expect(r.stdout).toContain('SEEN=9.9.9');
     });
 
-    it('响应里没有版本字段 → 判未就绪', () => {
-      const r = runReady({ body: '{"status":"ok"}' });
-      expect(r.status).toBe(1);
+    it('端口无人响应、缺版本或双层状态不符时不就绪', () => {
+      expect(runReady({ curlExit: 7 }).status).toBe(1);
+      expect(runReady({ body: '{"status":"ok"}' }).status).toBe(1);
+      expect(runReady({ body: healthy.replace('"ok"', '"failed"') }).status).toBe(1);
     });
 
-    it('端口无人响应 → 判未就绪', () => {
-      const r = runReady({ curlExit: 7 });
-      expect(r.status).toBe(1);
-    });
-
-    it('磁盘读不到版本号时退回「有响应即就绪」', () => {
-      // 没有可比对的基准时判死，会把「面板其实好好的」装成失败
-      const r = runReady({ body: '{"data":{"version":"1.2.3"}}', hasPackage: false });
-      expect(r.status).toBe(0);
-    });
-
-    it('响应版本对得上、但 unit 正在崩溃重启 → 判未就绪', () => {
-      // 版本相符不等于本次启动成功：systemd 反复拉起时旧进程仍会答同一个端口
-      const r = runReady({
-        body: '{"status":"ok","data":{"version":"0.9.0"}}',
-        svcState: 'activating',
-      });
+    it('服务在启动态时不能只靠响应版本就绪', () => {
+      const r = runReady({ body: healthy, svcState: 'activating' });
       expect(r.status).toBe(1);
       expect(r.stdout).toContain('STATE=activating');
     });
 
-    it('版本相符且 unit active → 就绪', () => {
-      const r = runReady({ body: '{"data":{"version":"0.9.0"}}', svcState: 'active' });
-      expect(r.status).toBe(0);
+    it('版本与运行状态正确但浏览器入口不通仍不就绪', () => {
+      expect(runReady({ body: healthy, publicExit: 1 }).status).toBe(1);
     });
 
-    it('等待请求带 --max-time：对端 accept 却不回包时不会卡死在第 1 轮', () => {
+    it('健康探测使用有上限的连接与响应时间', () => {
       expect(fnSource[0]).toContain('--max-time');
     });
 
@@ -1254,60 +1081,6 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
       expect(banner).toContain('想接自动化工具');
       expect(banner).toContain('浏览器用不到它');
       expect(script).not.toContain('echo "    $API_KEY"');
-    });
-  });
-
-  /* 用户重跑安装命令的诉求就是「换到新版」；全程只有 VERSION=latest 的话，
-     他既不知道装的是什么、也不知道这次到底有没有升上去。 */
-  describe('版本跃迁要说出来', () => {
-    /** 在假安装目录上跑一遍版本播报，看它怎么描述这次安装 */
-    function runVersionReport(previous, seen) {
-      const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-ver-'));
-      try {
-        if (previous) writeFileSync(path.join(dir, 'package.json'), `{"version":"${previous}"}\n`);
-        const lines = script.split('\n');
-        const prevAt = lines.findIndex((l) => l.startsWith('PREVIOUS_VERSION='));
-        if (prevAt < 0) throw new Error('未能在部署脚本中定位 PREVIOUS_VERSION 读取');
-        const prevSrc = lines.slice(prevAt, prevAt + 2).join('\n');
-        const reportAt = lines.findIndex((l) => l.includes('本次为首次安装'));
-        if (reportAt < 0) throw new Error('未能在部署脚本中定位版本播报');
-        const reportSrc = lines.slice(reportAt - 5, reportAt + 6).join('\n');
-        const r = spawnSync(BASH_BIN, ['-c', `eval "$PREV_SRC"\neval "$REPORT_SRC"`], {
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            MC_COMMANDER_DIR: dir,
-            SEEN_VERSION: seen,
-            PREV_SRC: `log() { echo "[INFO] $*"; }\n${prevSrc}`,
-            REPORT_SRC: reportSrc,
-          },
-        });
-        return r.stdout;
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-
-    it('首次安装：说清是首次，并给出装上的版本', () => {
-      expect(runVersionReport('', '0.10.3')).toContain('首次安装，版本 v0.10.3');
-    });
-
-    it('版本变了：报出从 X 到 Y', () => {
-      const out = runVersionReport('0.10.0', '0.10.3');
-      expect(out).toContain('从 v0.10.0 升级到 v0.10.3');
-    });
-
-    it('版本没变：如实说没变，不伪装成升级', () => {
-      const out = runVersionReport('0.10.3', '0.10.3');
-      expect(out).toContain('版本未变（v0.10.3）');
-      expect(out).not.toContain('升级到');
-    });
-
-    it('旧版本号在覆盖代码之前读取（覆盖后再读只能读到新版本）', () => {
-      const readAt = script.indexOf('PREVIOUS_VERSION=');
-      const copyAt = script.indexOf('cp -rf "$TMP_EXTRACT/."');
-      expect(readAt).toBeGreaterThan(0);
-      expect(readAt).toBeLessThan(copyAt);
     });
   });
 
@@ -1854,38 +1627,24 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
       }
     });
 
-    linuxIt('预检发生在启动服务之前，且不早于「停旧面板」', () => {
-      // 早于停旧面板：升级时面板本就占着端口，会把自己判成占用者，正常升级被拦
-      const stopAt = script.indexOf(
-        'systemctl stop mc-commander 2>/dev/null || true\n    # 升级中途失败',
-      );
-      const checkAt = script.indexOf('check_port_free "$SERVER_PORT"');
-      const startAt = script.indexOf('systemctl enable mc-commander');
-      expect(checkAt).toBeGreaterThan(stopAt);
-      expect(checkAt).toBeLessThan(startAt);
+    it('首装端口预检在启动之前，已有安装的归档交给更新事务', () => {
+      const handoff = script.indexOf('"$UPDATE_SCRIPT" --apply-archive');
+      const check = script.indexOf('check_port_free "$SERVER_PORT"');
+      const start = script.indexOf('bash "$UPDATE_SCRIPT" --start-install', check);
+      expect(handoff).toBeGreaterThan(-1);
+      expect(check).toBeGreaterThan(handoff);
+      expect(start).toBeGreaterThan(check);
     });
   });
   /* sudoers 的 command 参数禁止通配符：实测整份文件会因
      `wildcards are not allowed in command arguments` 被拒载，届时白名单里的
      停止/删除/更新/迁移一起失效——而症状是「点了没反应」，排查不到 sudoers 上。 */
   describe('sudoers 白名单', () => {
-    it('不含通配符（否则整份文件被拒载，所有面板操作静默失灵）', () => {
-      const at = script.indexOf('cat > /etc/sudoers.d/mc-commander <<EOF');
-      expect(at).toBeGreaterThan(-1);
-      const body = script.slice(at, script.indexOf('\nEOF', at));
-      const rules = body.split('\n').filter((l) => l.includes('NOPASSWD'));
-      expect(rules.length).toBeGreaterThan(0);
-      for (const rule of rules) {
-        expect(rule, `白名单行含通配符会被 sudo 拒载：${rule}`).not.toContain('*');
-        expect(rule).not.toContain('?');
-      }
-    });
-
-    it('每条授权都对应一个精确的单元名（不是模板实例）', () => {
-      const at = script.indexOf('cat > /etc/sudoers.d/mc-commander <<EOF');
-      const body = script.slice(at, script.indexOf('\nEOF', at));
-      // 模板单元（@）只能靠通配符授权，与上一条互斥
-      expect(body).not.toContain('@');
+    it('只放行精确的固定单元名，无通配符或操作者权限', () => {
+      const rule = sudoersRule();
+      expect(rule).not.toMatch(/[*?@]/);
+      expect(rule).toContain('/usr/bin/systemctl start --no-block mc-commander-update.service');
+      expect(rule).not.toMatch(/--apply-archive|panel-update\.sh|mc-commander-update-archive/);
     });
   });
 
@@ -1906,54 +1665,14 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
       expect(script).not.toContain('SKIP_SYSTEMD');
     });
 
-    it('安装目录落点校验在入口处，且用 realpath 归一（挡 /opt/../etc）', () => {
-      const at = script.indexOf('MC_COMMANDER_DIR_RESOLVED=$(realpath -m');
-      expect(at).toBeGreaterThan(-1);
-      // 校验必须早于任何 mkdir / rm
+    it('安装与卸载校验系统路径后才写入安装目录', () => {
+      const at = script.indexOf('\nvalidate_install_dir\n');
       const firstMkdir = script.indexOf('mkdir -p "$MC_COMMANDER_DIR"');
-      if (firstMkdir > 0) expect(at).toBeLessThan(firstMkdir);
-      expect(script.slice(at, at + 900)).toContain('拒绝在系统目录上安装');
-    });
-
-    it('npm 包走国内镜像，失败回退官方源', () => {
-      expect(script).toContain('--registry="$registry"');
-      expect(script).toContain('https://registry.npmmirror.com');
-      expect(script).toContain('https://registry.npmjs.org');
-      const fnAt = script.indexOf('install_deps()');
-      const body = script.slice(fnAt, fnAt + 700);
-      expect(body).toContain('npmmirror');
-      // 回退分支必须真的再装一次，而不是只 warn
-      expect(body).toContain('install_deps "https://registry.npmjs.org"');
-    });
-
-    it('更新前备份旧代码，就绪失败时回退', () => {
-      expect(script).toContain('CODE_BACKUP="$MC_COMMANDER_DIR/.rollback"');
-      // 备份必须发生在覆盖代码之前
-      const backupAt = script.indexOf('CODE_BACKUP="$MC_COMMANDER_DIR/.rollback"');
-      const copyAt = script.indexOf('cp -rf "$TMP_EXTRACT/." "$MC_COMMANDER_DIR/"');
-      expect(backupAt).toBeGreaterThan(-1);
-      expect(backupAt).toBeLessThan(copyAt);
-      // 回滚要真的把旧代码放回去并重启。判定落在函数体内而非「某处起 800 字符」：
-      // 回滚逻辑被两处失败共用，按位置切片会在函数移位后假红/假绿。
-      const fnSrc = script.match(/restore_code_backup\(\) \{[\s\S]*?\n\}/);
-      if (!fnSrc) throw new Error('未能定位 restore_code_backup');
-      expect(fnSrc[0]).toContain('cp -a "$CODE_BACKUP/$entry"');
-      expect(fnSrc[0]).toContain('systemctl restart mc-commander');
-      // 就绪失败分支必须调用它，否则「起不来」时新代码会留在盘上
-      const failAt = script.indexOf('restore_code_backup\n  echo ""');
-      expect(failAt).toBeGreaterThan(copyAt);
-    });
-
-    it('更新先清掉要重铺的条目，避免旧文件残留', () => {
-      const rmAt = script.indexOf('for entry in src public mc-schemas; do');
-      const copyAt = script.indexOf('cp -rf "$TMP_EXTRACT/." "$MC_COMMANDER_DIR/"');
-      expect(rmAt).toBeGreaterThan(-1);
-      expect(rmAt).toBeLessThan(copyAt);
-      // 清理范围不得包含数据与配置
-      const body = script.slice(rmAt, copyAt);
-      expect(body).not.toContain('.env');
-      expect(body).not.toContain('var');
-      expect(body).not.toContain('node_modules');
+      expect(at).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(firstMkdir);
+      const fn = script.match(/^validate_install_dir\(\) \{[\s\S]*?^\}/m)?.[0];
+      expect(fn).toContain('realpath -m --');
+      expect(fn).toContain('安装目录的上级必须由 root 管理');
     });
 
     it('卸载清理 /tmp 下运行期目录，且路径跟着 TMPDIR', () => {
@@ -1971,54 +1690,365 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
     });
   });
 
-  /* npm ci 的语义是先 rm -rf node_modules 再重建。期间旧进程还在服务，任何一次运行期
-     懒加载都会撞上不存在的模块。升级必须有一个「没有读者」的窗口，且窗口开着时脚本
-     中途死掉要把面板拉回来——否则升级失败等于面板消失，用户只看到一条报错。 */
-  describe('升级期给 npm ci 一个没有读者的窗口', () => {
-    /** 取「安装 npm 依赖」那一段的脚本文本 */
-    function npmCiSection() {
-      const start = script.indexOf('# 8. 安装 npm 依赖');
-      if (start < 0) throw new Error('未能定位安装依赖段');
-      const end = script.indexOf('# 9.', start);
-      return script.slice(start, end < 0 ? start + 3000 : end);
+  describe('共享维护锁', () => {
+    const nodeHelper = readFileSync(
+      path.resolve(__dirname, '../src/services/panel-node-upgrade.sh'),
+      'utf8',
+    );
+    const updateHelper = readFileSync(
+      path.resolve(__dirname, '../src/services/panel-update.sh'),
+      'utf8',
+    );
+
+    function runNodeGate(scenario) {
+      const panelOpen = updateHelper.match(/^exec 9[^\n]*\/update\.lock[^\n]*$/m)?.[0];
+      const panelLock = updateHelper.match(/^flock -n 9 \|\| fail [^\n]+$/m)?.[0];
+      const panelUnit = updateHelper.match(/^PANEL=(\S+)$/m)?.[1];
+      const preflightEnd = nodeHelper.indexOf('\nTARGET=');
+      const restart = nodeHelper.match(/^systemctl restart [^\n]+$/m)?.[0];
+      if (!panelOpen || !panelLock || !panelUnit || preflightEnd < 0 || !restart) {
+        throw new Error('未能定位共享锁或 Node 重启片段');
+      }
+      const preflight = nodeHelper
+        .slice(0, preflightEnd)
+        .replace('/usr/local/lib/mc-commander', '$PWD/trusted')
+        .replace('/usr/local/bin', '$PWD/bin');
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-node-lock-'));
+      try {
+        const run = runBash(
+          [
+            '-c',
+            [
+              'set -uo pipefail',
+              'TRUSTED_LIB_DIR="$PWD/trusted" MC_COMMANDER_DIR="$PWD/panel"',
+              'mkdir trusted panel bin',
+              'printf "%s\\n" "readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1" > trusted/panel-update.sh',
+              'case "$1" in',
+              '  install-pending) : > trusted/install-pending ;;',
+              '  update-transaction) mkdir trusted/update-transaction ;;',
+              '  no-helper) rm trusted/panel-update.sh ;;',
+              'esac',
+              'fail() { exit 80; }',
+              'stat() { [ "${@: -1}" = "$PWD/trusted" ] && printf "%s\\n" 0:755; }',
+              'event() { printf "%s\\n" "$*" >> events; }',
+              'flock() {',
+              '  [[ "$*" = "-n 9" && "$TRUSTED_LIB_DIR/update.lock" -ef /dev/fd/9 ]] || { event wrong-lock; return 81; }',
+              '  if [ -e held ]; then event busy; return 1; fi',
+              '  : > held; event locked',
+              '}',
+              'node() { event node; printf "%s\\n" v24.16.0; }',
+              'curl() { event "curl ${@: -1}"; }',
+              'mkdir() { event mkdir; }',
+              'systemctl() {',
+              '  case "$*" in',
+              `    "show -p WorkingDirectory --value ${panelUnit}") printf '%s\\n' "$MC_COMMANDER_DIR" ;;`,
+              `    "show -p ExecStartPre --value ${panelUnit}")`,
+              '      [ "$SCENARIO" = no-guard ] || printf "+/bin/bash %s/panel-update.sh --check-start\\n" "$TRUSTED_LIB_DIR" ;;',
+              '    "show -p ExecStopPost --value mc-commander-update.service")',
+              '      [ "$SCENARIO" = no-recover ] || printf "/bin/bash %s/panel-update.sh --recover-request\\n" "$TRUSTED_LIB_DIR" ;;',
+              '    *)',
+              '      if [ -e held ] && [ "$TRUSTED_LIB_DIR/update.lock" -ef /dev/fd/9 ]; then event "$*";',
+              '      else event "未持锁：$*"; return 82; fi ;;',
+              '  esac',
+              '}',
+              'SCENARIO="$1"',
+              'if [ "$SCENARIO" = locked ]; then',
+              panelOpen,
+              panelLock,
+              'fi',
+              '(',
+              preflight,
+              restart,
+              'start_panel',
+              ') 9>&-',
+            ].join('\n'),
+            'mcs-node-lock',
+            scenario,
+          ],
+          { cwd: dir, timeout: 15_000 },
+        );
+        const events = path.join(dir, 'events');
+        return {
+          ...run,
+          events: existsSync(events) ? readFileSync(events, 'utf8').trim().split('\n') : [],
+        };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
 
-    it('npm ci 之前停面板，之后才装依赖', () => {
-      const sec = npmCiSection();
-      const stopAt = sec.indexOf('systemctl stop mc-commander');
-      // 锚真实命令行：注释里也写着「npm ci」，按裸串定位会匹配到说明文字
-      const ciAt = sec.indexOf('npm ci --omit=dev');
-      expect(stopAt).toBeGreaterThan(-1);
-      expect(ciAt).toBeGreaterThan(stopAt);
+    it('代码更新持有同一锁时，Node 不检查版本、不下载、不触碰目录或单元', () => {
+      const run = runNodeGate('locked');
+      expect(run.status, run.stderr).toBe(1);
+      expect(run.events).toEqual(['locked', 'busy']);
     });
 
-    it('停之前先判 is-active，首次安装不白跑一次 stop', () => {
-      const sec = npmCiSection();
-      expect(sec).toContain('systemctl is-active --quiet mc-commander');
+    it.each(['install-pending', 'update-transaction', 'no-helper', 'no-guard', 'no-recover'])(
+      'Node 取得锁但 %s 时拒绝检查运行环境',
+      (scenario) => {
+        const run = runNodeGate(scenario);
+        expect(run.status, run.stderr).toBe(1);
+        expect(run.events).toEqual(['locked']);
+      },
+    );
+
+    it('Node 持锁时才能重启代码更新使用的同一面板单元', () => {
+      const run = runNodeGate('ready');
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.events).toEqual([
+        'locked',
+        'node',
+        'curl https://nodejs.org/dist/index.json',
+        'restart mc-commander.service',
+        'reset-failed mc-commander.service',
+        'start mc-commander.service',
+        'curl http://localhost:25566/health',
+      ]);
+    });
+  });
+
+  describe('公开安装器引导', () => {
+    function runBootstrap(scenario) {
+      const fixture = mkdtempSync(path.join(os.tmpdir(), 'mcs-bootstrap-'));
+      try {
+        const payload = path.join(fixture, 'bundle', 'src', 'services');
+        mkdirSync(payload, { recursive: true });
+        const capability = 'readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1';
+        const officialUpdate = `#!/bin/bash\n${scenario === 'old' ? ':' : capability}\n# 官方面板 helper\n`;
+        const officialNode = '#!/bin/bash\n# 官方 Node helper\n';
+        writeFileSync(path.join(payload, 'panel-update.sh'), officialUpdate);
+        if (scenario !== 'missing-node') {
+          writeFileSync(path.join(payload, 'panel-node-upgrade.sh'), officialNode);
+        }
+        const pkg = runBash(['-c', 'tar -czf authoritative.tar.gz -C bundle .'], { cwd: fixture });
+        expect(pkg.status, pkg.stderr).toBe(0);
+        const digest = createHash('sha256')
+          .update(readFileSync(path.join(fixture, 'authoritative.tar.gz')))
+          .digest('hex');
+        writeFileSync(
+          path.join(fixture, 'sums'),
+          `${scenario === 'bad-sha' ? '0'.repeat(64) : digest}  mc-commander-server.tar.gz\n`,
+        );
+        const functions = [
+          'resolve_release',
+          'validate_archive_paths',
+          'download_release',
+          'stage_trusted_helpers',
+          'guard_capable',
+          'write_panel_guard',
+          'write_update_unit',
+          'write_panel_sudoers',
+        ].map((name) => {
+          const fn = script.match(new RegExp(String.raw`^${name}\(\) \{[\s\S]*?^\}`, 'm'))?.[0];
+          if (!fn) throw new Error(`未找到 ${name}`);
+          return fn;
+        });
+        const bootstrap = script.match(/^bootstrap_update\(\) \([\s\S]*?^\)/m)?.[0];
+        if (!bootstrap) throw new Error('未找到 bootstrap_update');
+        const input = String.raw`
+SCENARIO="$1" VERSION=v0.19.1 AUTHORITY_REPO=wyyfzb/mc-commander ASSET_NAME=mc-commander-server.tar.gz
+PACKAGE_URL=https://example.test/operator.tar.gz SHA256SUMS_URL=https://example.test/SHA256SUMS.txt
+TRUSTED="$PWD/trusted" MC_COMMANDER_DIR="$PWD/online"
+REMOVAL_LIB_DIR="$TRUSTED" INSTALL_PENDING="$TRUSTED/install-pending"
+UPDATE_SCRIPT="$TRUSTED/panel-update.sh" NODE_UPGRADE_SCRIPT="$TRUSTED/panel-node-upgrade.sh"
+PANEL_UNIT=mc-commander.service UPDATE_UNIT=mc-commander-update.service NODE_UPGRADE_UNIT=mc-commander-node.service
+SYSTEMD_UNIT="$PWD/systemd/$PANEL_UNIT"
+mkdir -p trusted systemd sudoers "$MC_COMMANDER_DIR/src/services"
+printf '现有面板 helper\n' > "$UPDATE_SCRIPT"
+printf '现有 Node helper\n' > "$NODE_UPGRADE_SCRIPT"
+printf '在线面板 helper\n' > "$MC_COMMANDER_DIR/src/services/panel-update.sh"
+printf '在线 Node helper\n' > "$MC_COMMANDER_DIR/src/services/panel-node-upgrade.sh"
+printf '[Service]\nUser=mc-commander\n' > "$SYSTEMD_UNIT"
+: > events
+log() { :; }; warn() { :; }; err() { printf '%s\n' "$*" >&2; }
+event() { printf '%s\n' "$*" >> events; }
+locked() { [ "$TRUSTED/update.lock" -ef /dev/fd/9 ]; }
+flock() { [ "$*" = '-n 9' ] && locked && event 持锁; }
+sync() { locked; }
+systemctl() {
+  locked || return 80
+  case "$*" in
+    "show -p LoadState -p ActiveState $UPDATE_UNIT") printf 'LoadState=loaded\nActiveState=inactive\n' ;;
+    "show -p LoadState -p ActiveState $NODE_UPGRADE_UNIT")
+      if [ "$SCENARIO" = active-node ]; then printf 'LoadState=loaded\nActiveState=activating\n';
+      else printf 'LoadState=loaded\nActiveState=inactive\n'; fi ;;
+    daemon-reload) event 重载 ;;
+    "show -p ExecStartPre --value $PANEL_UNIT") grep '^ExecStartPre=' "$SYSTEMD_UNIT" ;;
+    "show -p ExecStopPost --value $UPDATE_UNIT") grep '^ExecStopPost=' "$PWD/systemd/$UPDATE_UNIT" ;;
+    *) return 81 ;;
+  esac
+}
+mv() {
+  locked || return 80
+  [[ "$3" = "$TRUSTED/bootstrap."* && ( "$4" = "$UPDATE_SCRIPT" || "$4" = "$NODE_UPGRADE_SCRIPT" ) ]] || return 81
+  if [ "$SCENARIO" = node-publish-fail ] && [ "$4" = "$NODE_UPGRADE_SCRIPT" ]; then return 82; fi
+  command mv "$@" && event "helper:@{4##*/}"
+}
+install_text_file() {
+  locked || return 80
+  [[ "$1" = "$TRUSTED/bootstrap."* && ( "$2" = "$PWD/systemd/"* || "$2" = "$PWD/sudoers/"* ) ]] || return 81
+  cp -- "$1" "$2" && event "配置:@{2##*/}"
+}
+download_with_resume() {
+  locked || return 80
+  event "$1"
+  case "$1" in
+    https://github.com/wyyfzb/mc-commander/releases/download/v0.19.1/SHA256SUMS.txt) cp sums "$2" ;;
+    https://github.com/wyyfzb/mc-commander/releases/download/v0.19.1/mc-commander-server.tar.gz) cp authoritative.tar.gz "$2" ;;
+    *) return 79 ;;
+  esac
+}
+${functions.join('\n')}
+${bootstrap
+  .replace('/etc/systemd/system/$UPDATE_UNIT', '$PWD/systemd/$UPDATE_UNIT')
+  .replace('/etc/sudoers.d/mc-commander', '$PWD/sudoers/mc-commander')}
+bootstrap_update || exit $?`.replaceAll('@{', '${');
+        const run = runBash(['-eus', '--', scenario], { cwd: fixture, input, timeout: 20_000 });
+        return {
+          status: run.status,
+          stderr: run.stderr,
+          events: readFileSync(path.join(fixture, 'events'), 'utf8').trim().split('\n'),
+          helpers: ['panel-update.sh', 'panel-node-upgrade.sh'].map((name) =>
+            readFileSync(path.join(fixture, 'trusted', name), 'utf8'),
+          ),
+          official: [officialUpdate, officialNode],
+        };
+      } finally {
+        rmSync(fixture, { recursive: true, force: true });
+      }
+    }
+
+    const archiveStaging = [
+      '持锁',
+      'https://github.com/wyyfzb/mc-commander/releases/download/v0.19.1/SHA256SUMS.txt',
+      'https://github.com/wyyfzb/mc-commander/releases/download/v0.19.1/mc-commander-server.tar.gz',
+    ];
+
+    it('bootstrap 持锁从同一次校验的官方归档安装两个 helper', () => {
+      const result = runBootstrap('ok');
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.events).toEqual([
+        ...archiveStaging,
+        'helper:panel-node-upgrade.sh',
+        'helper:panel-update.sh',
+        '配置:mc-commander-update.service',
+        '配置:mc-commander.service',
+        '配置:mc-commander',
+        '重载',
+      ]);
+      expect(result.helpers).toEqual(result.official);
     });
 
-    it('停成功后置位 PANEL_STOPPED，供 EXIT trap 拉回', () => {
-      const sec = npmCiSection();
-      const stopAt = sec.indexOf('systemctl stop mc-commander');
-      const flagAt = sec.indexOf('PANEL_STOPPED=1', stopAt);
-      expect(flagAt).toBeGreaterThan(stopAt);
+    it.each(['old', 'bad-sha', 'missing-node', 'active-node', 'node-publish-fail'])(
+      'bootstrap 遇到 %s 时不发布 helper 或配置',
+      (scenario) => {
+        const result = runBootstrap(scenario);
+        expect(result.status).toBe(1);
+        expect(result.events).toEqual(archiveStaging);
+        expect(result.helpers).toEqual(['现有面板 helper\n', '现有 Node helper\n']);
+      },
+    );
+
+    it('操作者首装归档的字节必须匹配 SHA-256', () => {
+      const snapshot = script.match(/^snapshot_install_archive\(\) \{[\s\S]*?^\}/m)?.[0];
+      expect(snapshot).toBeTruthy();
+      const fixture = mkdtempSync(path.join(os.tmpdir(), 'mcs-install-archive-'));
+      try {
+        writeFileSync(path.join(fixture, 'archive.tgz'), 'test-only');
+        const digest = createHash('sha256').update('test-only').digest('hex');
+        const check = [
+          'err() { printf "%s\n" "$*" >&2; }',
+          snapshot,
+          'snapshot_install_archive "$(pwd -P)/archive.tgz" "$EXPECTED" snapshot.tgz',
+        ].join('\n');
+        function run(expected) {
+          return spawnSync(BASH_BIN, ['-c', check], {
+            cwd: fixture,
+            encoding: 'utf8',
+            env: { ...process.env, EXPECTED: expected, SUDO_UID: String(process.getuid?.() ?? 0) },
+          });
+        }
+        expect(run(digest).status).toBe(0);
+        expect(run('0'.repeat(64)).status).toBe(1);
+      } finally {
+        rmSync(fixture, { recursive: true, force: true });
+      }
     });
 
-    it('EXIT trap 在 PANEL_STOPPED=1 时把面板拉回来，且失败给出可执行的手动命令', () => {
-      const trapStart = script.indexOf('on_exit() {');
-      const trapBody = script.slice(trapStart, script.indexOf('trap on_exit EXIT'));
-      expect(trapBody).toContain('PANEL_STOPPED');
-      expect(trapBody).toContain('systemctl start mc-commander');
-      // 自动恢复失败时必须给手动出路，否则用户只知道「升级失败了」
-      expect(trapBody).toContain('自动恢复失败，请手动执行：systemctl start mc-commander');
+    it('已有安装调用独立归档事务，不从在线目录复制 helper', () => {
+      const bootstrap = script.match(/^bootstrap_update\(\) \([\s\S]*?^\)/m)?.[0];
+      expect(bootstrap).toContain('flock -n 9');
+      expect(bootstrap).toContain('stage_trusted_helpers');
+      expect(bootstrap.indexOf('stage_trusted_helpers')).toBeLessThan(
+        bootstrap.indexOf('install_text_file'),
+      );
+      expect(bootstrap).toContain('write_panel_guard');
+      expect(bootstrap).not.toContain('$MC_COMMANDER_DIR/src');
+      expect(script).toContain('"$UPDATE_SCRIPT" --apply-archive "$TMP_TGZ" "$EXPECTED_SHA256"');
     });
 
-    it('面板最终起来后清掉 PANEL_STOPPED，避免正常结束时多拉一次', () => {
-      expect(script).toContain('PANEL_STOPPED=0');
-      const clearAt = script.lastIndexOf('PANEL_STOPPED=0');
-      const trapAt = script.indexOf('trap on_exit EXIT');
-      // 置 0 的那处必须在 trap 定义之后（否则是初始化那行）
-      expect(clearAt).toBeGreaterThan(trapAt);
+    it('生成的面板单元使用规范别名，首装与 bootstrap 都绑定受信启动检查和请求恢复', () => {
+      const panel = script.match(
+        /^ *cat > "\$STAGING_ROOT\/\$PANEL_UNIT" <<EOF\n[\s\S]*?^EOF$/m,
+      )?.[0];
+      expect(panel).toBeTruthy();
+      const assignments = ['PANEL_UNIT', 'UPDATE_UNIT', 'REMOVAL_LIB_DIR', 'UPDATE_SCRIPT'].map(
+        (key) => {
+          const assignment = script.match(new RegExp(`^${key}=.+$`, 'm'))?.[0];
+          expect(assignment, key).toBeTruthy();
+          return assignment;
+        },
+      );
+      const generators = ['write_panel_guard', 'write_update_unit'].map((name) => {
+        const fn = script.match(new RegExp(String.raw`^${name}\(\) \{[\s\S]*?^\}`, 'm'))?.[0];
+        expect(fn, name).toBeTruthy();
+        return fn;
+      });
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-units-'));
+      try {
+        const run = runBash(
+          [
+            '-euc',
+            [
+              ...assignments,
+              'STAGING_ROOT=. SYSTEMD_UNIT=existing.service MC_COMMANDER_DIR=/opt/mc-commander',
+              panel,
+              ...generators,
+              'write_update_unit "$UPDATE_UNIT"',
+              'grep -v "^ExecStartPre=" "$PANEL_UNIT" > "$SYSTEMD_UNIT"',
+              'write_panel_guard bootstrapped.service',
+              'SYSTEMD_UNIT=bootstrapped.service write_panel_guard repeated.service',
+            ].join('\n'),
+          ],
+          { cwd: dir },
+        );
+        expect(run.status, run.stderr).toBe(0);
+        function values(unit, section, key) {
+          const body = readFileSync(path.join(dir, unit), 'utf8')
+            .split(/^\[/m)
+            .find((block) => block.startsWith(`${section}]\n`));
+          return (body ?? '')
+            .split('\n')
+            .filter((line) => line.startsWith(`${key}=`))
+            .map((line) => line.slice(key.length + 1));
+        }
+        const helper = '/bin/bash /usr/local/lib/mc-commander/panel-update.sh';
+        const panelUnit = 'mc-commander.service';
+        const updateUnit = 'mc-commander-update.service';
+        for (const unit of [panelUnit, 'bootstrapped.service', 'repeated.service']) {
+          expect(values(unit, 'Install', 'Alias')).toEqual([panelUnit]);
+          expect(values(unit, 'Service', 'User')).toEqual(['mc-commander']);
+          expect(values(unit, 'Service', 'ExecStartPre')).toEqual([`+${helper} --check-start`]);
+        }
+        expect(values(updateUnit, 'Service', 'User')).toEqual(['root']);
+        expect(values(updateUnit, 'Service', 'ExecStart')).toEqual([helper]);
+        expect(values(updateUnit, 'Service', 'ExecStopPost')).toEqual([
+          `${helper} --recover-request`,
+        ]);
+        expect(values(updateUnit, 'Service', 'KillMode')).toEqual(['control-group']);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 
@@ -2027,7 +2057,7 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
   describe('systemd 单元的重试上限', () => {
     /** 取出面板服务单元模板的正文（heredoc 之间那段） */
     function serviceUnitBody() {
-      const start = script.indexOf('cat > /etc/systemd/system/mc-commander.service <<EOF');
+      const start = script.indexOf('cat > "$STAGING_ROOT/$PANEL_UNIT" <<EOF');
       if (start < 0) throw new Error('未能定位面板服务单元模板');
       const bodyStart = script.indexOf('\n', start) + 1;
       const bodyEnd = script.indexOf('\nEOF', bodyStart);
@@ -2149,7 +2179,7 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
       const fnStart = script.indexOf('do_uninstall() {');
       const body = script.slice(fnStart, script.indexOf('\n}\n', fnStart));
       const stopInstancesAt = body.indexOf('stop_running_instances');
-      const stopServiceAt = body.indexOf('systemctl stop mc-commander');
+      const stopServiceAt = body.indexOf('systemctl stop "$PANEL_UNIT"');
       expect(stopInstancesAt).toBeGreaterThan(0);
       expect(stopInstancesAt).toBeLessThan(stopServiceAt);
     });

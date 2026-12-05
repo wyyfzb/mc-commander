@@ -17,31 +17,51 @@ afterEach(() => {
 })
 
 describe('panel-update-reload', () => {
-  it('首次安排：延迟到点后自动刷新，期间无需用户操作', () => {
+  it('延迟到点自动刷新，且仅在发出 reload 时写入跨加载标记', () => {
     vi.useFakeTimers()
-    const reload = vi.fn()
-    expect(hasAttemptedAutoReload('0.14.1')).toBe(false)
-    const timer = scheduleAutoReload('0.14.1', { reload })
+    const version = '0.14.1'
+    const markerKey = 'mcs-auto-reload-version'
+    const reload = vi.fn(() => {
+      expect(sessionStorage.getItem(markerKey)).toBe(version)
+    })
+    expect(hasAttemptedAutoReload(version)).toBe(false)
+    const timer = scheduleAutoReload(version, { reload })
     expect(timer).not.toBeNull()
+    vi.advanceTimersByTime(AUTO_RELOAD_DELAY_MS - 1)
     expect(reload).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(AUTO_RELOAD_DELAY_MS)
+    expect(sessionStorage.getItem(markerKey)).toBeNull()
+    vi.advanceTimersByTime(1)
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
   it('同一版本在之前的加载里已尝试：不再循环刷新，返回 null', () => {
-    sessionStorage.setItem('mcs-auto-reload-version', JSON.stringify({ version: '0.14.1', at: 0 }))
+    sessionStorage.setItem('mcs-auto-reload-version', '0.14.2')
     vi.useFakeTimers()
     const reload = vi.fn()
-    expect(hasAttemptedAutoReload('0.14.1')).toBe(true)
-    expect(scheduleAutoReload('0.14.1', { reload })).toBeNull()
+    expect(hasAttemptedAutoReload('0.14.2')).toBe(true)
+    expect(scheduleAutoReload('0.14.2', { reload })).toBeNull()
     vi.advanceTimersByTime(AUTO_RELOAD_DELAY_MS * 2)
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it('本次加载刚安排的刷新不算「已尝试过」：页面内重渲染仍显示自动刷新中', () => {
+  it('两个入口等待同一版本时只执行一次；取消定时器不记录为已刷新', () => {
     vi.useFakeTimers()
-    scheduleAutoReload('0.14.1', { reload: vi.fn() })
-    // 标记时间 ≥ 本次页面加载时刻：同一次加载里的重渲染不该被误判成兜底态
-    expect(hasAttemptedAutoReload('0.14.1')).toBe(false)
+    const reload = vi.fn()
+    const version = '9.9.1'
+    const cancelled = scheduleAutoReload(version, { reload })
+    expect(cancelled).not.toBeNull()
+    window.clearTimeout(cancelled ?? undefined)
+    expect(sessionStorage.getItem('mcs-auto-reload-version')).toBeNull()
+    scheduleAutoReload(version, { reload })
+    scheduleAutoReload(version, { reload })
+    vi.advanceTimersByTime(AUTO_RELOAD_DELAY_MS)
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('已有刷新标记不挡住不同版本', () => {
+    vi.useFakeTimers()
+    sessionStorage.setItem('mcs-auto-reload-version', '0.14.2')
+    expect(scheduleAutoReload('0.14.3', { reload: vi.fn() })).not.toBeNull()
+    expect(hasAttemptedAutoReload('0.14.3')).toBe(false)
   })
 })

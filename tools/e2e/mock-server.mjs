@@ -936,6 +936,10 @@ const server = createServer((req, res) => {
     // 默认不触发「面板已是新版、刷新页面」横幅
     if (path === '/health') return res.end(ok({ status: 'ok', version: APP_VERSION }))
 
+    if (path === '/api/v1/panel/update-readiness') {
+      res.setHeader('Cache-Control', 'no-store')
+      return res.end(ok({ current: APP_VERSION, updateBlocked: null }))
+    }
     // 更新检查：mock 的版本与 package.json 同档，故恒为「已是最新」
     if (path === '/api/v1/check-update')
       return res.end(ok({ current: APP_VERSION, latest: APP_VERSION, hasUpdate: false }))

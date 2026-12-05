@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -6,6 +6,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { LoadingButton } from '@/components/mcs/loading-button'
@@ -36,6 +37,8 @@ interface ConfirmDialogProps {
   children?: ReactNode
   /** 确认按钮禁用（危险确认输入不匹配等；loading 优先） */
   confirmDisabled?: boolean
+  /** 由 Radix 关联触发按钮，取消后将焦点还给该按钮。 */
+  trigger?: ReactElement
 }
 
 export function ConfirmDialog({
@@ -52,9 +55,11 @@ export function ConfirmDialog({
   warning,
   children,
   confirmDisabled = false,
+  trigger,
 }: ConfirmDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         className="sm:max-w-sm"
         onInteractOutside={(e) => {
@@ -71,7 +76,7 @@ export function ConfirmDialog({
         </DialogHeader>
         {children}
         {warning && <p className="text-mcs-xs text-mcs-warning-fg">{warning}</p>}
-        <DialogFooter>
+        <DialogFooter className="flex-col">
           <Button
             variant="outline"
             onClick={() => {
