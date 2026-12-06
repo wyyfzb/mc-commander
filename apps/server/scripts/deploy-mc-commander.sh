@@ -2,8 +2,8 @@
 # MC_Commander 一键部署脚本
 #
 # 用法（远程两步命令，推荐先下载再执行，便于审查脚本内容）:
-#   curl -fsSL -o /tmp/deploy-mc-commander.sh https://raw.githubusercontent.com/wyyfzb/mc-commander/main/apps/server/scripts/deploy-mc-commander.sh
-#   sudo bash /tmp/deploy-mc-commander.sh
+#   curl -fsSL -o /tmp/deploy-mc-commander.sh https://raw.githubusercontent.com/wyyfzb/mc-commander/<tag>/apps/server/scripts/deploy-mc-commander.sh
+#   sudo VERSION=<tag> bash /tmp/deploy-mc-commander.sh
 #
 # 用法（本地执行）:
 #   sudo bash deploy-mc-commander.sh
@@ -18,21 +18,18 @@
 #   VERSION=latest                      发布版本：latest（默认）取最新发布版，或 v0.6.0 这类具体 tag。
 #                                       旧名 BRANCH 仍作兼容别名生效
 #   PACKAGE_URL=xxx                     后端代码包下载地址（tar.gz），默认取 Gitee Release 资产（国内链路）
-#   SOURCE_PREFERENCE=github            强制首选 GitHub（默认 gitee）
+#   SOURCE_PREFERENCE=github            tar 直接走 GitHub；摘要始终从 GitHub 取
 #   ALLOW_SOURCE_FALLBACK=0             禁用主源失败后的自动换源
-#   SHA256SUMS_URL=xxx                  摘要文件地址，默认与 PACKAGE_URL 同 Release；自定义 PACKAGE_URL 时需一并设置
+#   SHA256SUMS_URL=xxx                  自定义 PACKAGE_URL 时需同时显式设置摘要地址
 #   NODE_VERSION=v22.23.4               指定要装的 Node.js 版本（默认动态取 22 线最新）
 #
-# 安全说明：
-#   - 代码包下载后取**同一 Release** 的 SHA256SUMS.txt 比对校验，不一致立即中止并删除临时文件。
-#     包与摘要恒同源：换源时两个地址一起换（跨源取摘要等于没校验）。
-#     摘要与资产同源，故防的是传输损坏与单方面替换资产（Release 已开 Immutable Releases：
-#     发布后资产不可增删改、tag 不可删移）；要防「发布方本身被攻陷」需另行核对 tag 签名
-#   - 不使用第三方 curl|bash 引导脚本；Node.js 优先发行版官方源，兜底用官方二进制包 + SHASUMS256.txt 校验
-#   - systemd 服务以专用低权限用户 mc-commander 运行（25566 高位端口无需 root）
+# 官方发布包以 GitHub 固定 tag 的 SHA256SUMS 为权威；Gitee 只提供 tar 字节。
+# root helper 只取自按官方摘要验证的发布归档，不从在线安装目录复制。
 set -euo pipefail
 # 函数内的失败也要走到失败兜底：没有它，install_java 之类的函数里出错会静默退出
 set -o errtrace
+umask 022
+unset NODE_OPTIONS NODE_PATH TAR_OPTIONS CDPATH
 
 # 失败兜底：set -e 会让脚本在任何一步失败时立刻退出，而默认什么也不说。
 # 这里回放 log 打过的最近几行，用户对着自己刚看到的输出就能知道卡在哪，
@@ -60,7 +57,7 @@ on_error() {
     echo "出错位置：$BASH_COMMAND（退出码 $rc）"
     echo ""
     echo "修好上面的问题后，重新运行同一条部署命令即可接着装："
-    echo "已下载的代码包会续传，已生成的配置与数据都不会被覆盖。"
+    echo "配置与数据不会被覆盖。"
   } >&2
 }
 trap on_error ERR
@@ -81,24 +78,6 @@ while [ "${MC_COMMANDER_DIR}" != "/" ] && [ "${MC_COMMANDER_DIR%/}" != "$MC_COMM
 done
 [ -n "$MC_COMMANDER_DIR" ] || MC_COMMANDER_DIR="/"
 
-# 安装目录落点校验：安装与卸载共用，入口处判死。
-#
-# 装到 / 或 /usr 这类位置能装上（cp 有写权），卸载时却会被拒绝——用户得手工收拾
-# 一个半删的目录。用 realpath -m 归一后再比：`/opt/../etc` 这类写法绕得过字符串黑名单。
-# 校验放在归一化之后、任何 mkdir/rm 之前。
-if command -v realpath &>/dev/null; then
-  MC_COMMANDER_DIR_RESOLVED=$(realpath -m "$MC_COMMANDER_DIR")
-else
-  MC_COMMANDER_DIR_RESOLVED="$MC_COMMANDER_DIR"
-fi
-case "$MC_COMMANDER_DIR_RESOLVED" in
-  /|/usr|/etc|/var|/opt|/home|/root|/bin|/sbin|/lib|/lib64|/boot|/srv|/tmp)
-    err "拒绝在系统目录上安装：MC_COMMANDER_DIR=$MC_COMMANDER_DIR（解析为 $MC_COMMANDER_DIR_RESOLVED）"
-    err "请指定一个独立子目录，例如：sudo MC_COMMANDER_DIR=/opt/mc-commander bash $0"
-    exit 1
-    ;;
-esac
-
 # root 执行的删除脚本必须与面板可写目录分离：装一份只读副本，单元只认它
 REMOVAL_LIB_DIR="/usr/local/lib/mc-commander"
 REMOVAL_SCRIPT="$REMOVAL_LIB_DIR/panel-removal.sh"
@@ -109,25 +88,24 @@ NODE_UPGRADE_SCRIPT="$REMOVAL_LIB_DIR/panel-node-upgrade.sh"
 # 没有它就只能猜，而猜错的后果是删掉用户原有的 Java 或留下几百 MB 残留。
 MANIFEST="$MC_COMMANDER_DIR/.install-manifest"
 MANIFEST_STAGING="$(mktemp -t mc-commander-manifest.XXXXXX)"
-# 退出收尾的唯一入口。同一时刻 bash 只保留一个 EXIT trap，后挂的会顶掉先挂的，
-# 故临时清单清理与「把停掉的面板拉回来」共用这一个 trap。
-# 临时清单只在装包阶段有意义：并入正式清单后或安装中断时都必须消失，
-# 否则 /tmp 会留下一份写着「这台机器装了什么」的残件。
-PANEL_STOPPED=0
-# 回滚已接管服务重启时置 1：on_exit 若再 start 一次会把刚验证过就绪的服务再踢一遍
-CODE_RESTORED=0
+MANIFEST_READY=0
+PANEL_UNIT=mc-commander.service
+UPDATE_UNIT=mc-commander-update.service
+NODE_UPGRADE_UNIT=mc-commander-node.service
+SYSTEMD_UNIT="/etc/systemd/system/$PANEL_UNIT"
+INSTALL_PENDING="$REMOVAL_LIB_DIR/install-pending"
+JAVA25_MISSING=0
+STAGING_ROOT=""
 on_exit() {
-  rm -f "${MANIFEST_STAGING:-}"
-  if [ "${PANEL_STOPPED:-0}" -eq 1 ]; then
-    # 回滚分支已经自己重启并验过就绪，这里再 start 一次会把它刚拉起来的服务再踢一遍
-    if [ "${CODE_RESTORED:-0}" -eq 1 ]; then
-      return 0
-    fi
-    warn "升级中断，正在把面板恢复运行..."
-    systemctl start mc-commander 2>/dev/null || warn "自动恢复失败，请手动执行：systemctl start mc-commander"
-  fi
+  local rc=$?
+  trap - EXIT TERM INT
+  rm -f -- "$MANIFEST_STAGING"
+  if [ -n "$STAGING_ROOT" ]; then rm -rf -- "$STAGING_ROOT"; fi
+  exit "$rc"
 }
 trap on_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # 记录一条安装痕迹；key 是类别，值逐行追加。
 # 装包发生在安装目录创建之前，故先落临时文件，目录就绪后再并入——
@@ -137,7 +115,7 @@ record_change() {
   local key="${1:-}" value="${2:-}"
   [ -n "$key" ] || return 0
   local line="$key	$value"
-  if [ -d "$MC_COMMANDER_DIR" ]; then
+  if [ "$MANIFEST_READY" -eq 1 ]; then
     # 重装会对同一项重复记录，去重后清单才是「有哪些改动」而不是「改了几次」
     grep -qxF "$line" "$MANIFEST" 2>/dev/null || echo "$line" >> "$MANIFEST"
   else
@@ -190,26 +168,11 @@ VERSION="${VERSION:-${BRANCH:-latest}}"
 # 资产名固定不含 tag：releases/latest/download/<asset> 无法预知 tag，名字不固定就用不了 latest
 ASSET_NAME="mc-commander-server.tar.gz"
 
-# Gitee 镜像源（国内网络）：同一份发布产物在校验通过后同步到 Gitee Release。
-# 为什么需要它：本机实测 GitHub 资产约 5KB/s 且会静默挂死（连 --connect-timeout
-# 也救不了，因为 TCP 已建连），而 Gitee 同规模下载 2.3MB/s——相差约 460 倍。
-# 为什么不给用户一个开关：本项目的用户多为低代码/无代码服主，让他们先判断
-# 「我的网络到 GitHub 通不通」再选参数，是把跨境的复杂度转嫁给最没能力处理的人。
-# 故这里自动选路——**默认先 Gitee**（用户实际链路在国内），探测不通或下载失败则自动切
-# GitHub 权威源；权威源仍是 GitHub（产物由 CI 构建、Immutable Releases 签名），镜像只是分发。
-GITEE_OWNER="${GITEE_OWNER:-wyyfzb}"
-GITEE_REPO="${GITEE_REPO:-mc-commander}"
-GITEE_API="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO"
-# 源顺序：gitee(默认，国内实测比 GitHub 快约 460 倍) | github(CI 构建的权威源、带 Immutable 签名)
+AUTHORITY_REPO=wyyfzb/mc-commander
 SOURCE_PREFERENCE="${SOURCE_PREFERENCE:-gitee}"
-# 主源不可达或该版本资产缺失时，是否自动切到另一源
 ALLOW_SOURCE_FALLBACK="${ALLOW_SOURCE_FALLBACK:-1}"
-# 兼容旧变量：ALLOW_GITEE_FALLBACK=0 的原意是「只用 GitHub、不切 Gitee」，等价于强制首选 GitHub
-[ "${ALLOW_GITEE_FALLBACK:-}" = "0" ] && SOURCE_PREFERENCE="github"
-# 探测超时（秒）：GitHub 挂死时 HEAD 实测在 10s 内超时，故不必等下载函数的 60s
+[ "${ALLOW_GITEE_FALLBACK:-}" = 0 ] && SOURCE_PREFERENCE=github
 PROBE_TIMEOUT="${PROBE_TIMEOUT:-12}"
-# 当前实际使用的源，供报错文案与日志显示（先按首选值，选路后覆盖）
-SOURCE="$([ "$SOURCE_PREFERENCE" = "github" ] && echo GitHub || echo Gitee)"
 
 log()  {
   LOG_LINES+=("$*")
@@ -234,108 +197,28 @@ repo_file_allowed() {
 }
 err()  { ERR_SHOWN=1; echo "[ERROR] $*" >&2; }
 
-# 权威版本号：latest 时先从 GitHub 解析真实 tag，再让两个源都指向同一版本。
-# 只从镜像侧解析会让「镜像 Release 滞后」静默变成「用户装到旧版本」——旧版产物同样存在、
-# 同样能装能跑，链路上没有任何一步会报告它比最新版旧。
-#
-# 跟随后取 url_effective，并重试 3 次：跨境链路会偶发拿不到 302 的 Location
-# （实测同一秒内多次请求会出现空值），单次尝试等于让一次抖动决定用户装哪个版本。
-resolve_authority_tag() {
+resolve_release() {
   local loc attempt
-  for attempt in 1 2 3; do
-    loc=$(curl -fsSL -r 0-0 --max-time "$PROBE_TIMEOUT" -o /dev/null -w '%{url_effective}' \
-            "https://github.com/$GITEE_OWNER/$GITEE_REPO/releases/latest" 2>/dev/null)
-    case "$loc" in
-      */tag/v[0-9]*) printf '%s\n' "${loc##*/}"; return 0 ;;
-    esac
-    sleep 2
-  done
-  return 1
-}
-
-# 先记录「用户是否显式设过」：下面的默认值赋值会让变量恒非空，
-# 之后就无法区分「用户指定了 URL」与「脚本填的默认值」，报错分支会指错方向。
-CUSTOM_PACKAGE_URL=0
-[ -n "${PACKAGE_URL:-}" ] && CUSTOM_PACKAGE_URL=1
-
-RESOLVED_TAG=""
-if [ "$VERSION" = "latest" ]; then
-  RESOLVED_TAG=$(resolve_authority_tag) || RESOLVED_TAG=""
-  if [ -n "$RESOLVED_TAG" ]; then
-    log "最新版本：$RESOLVED_TAG"
-    RELEASE_BASE="https://github.com/$GITEE_OWNER/$GITEE_REPO/releases/download/$RESOLVED_TAG"
-  else
-    # 解析不到（GitHub 不可达）时不中断：退回 latest 前缀，让下载阶段自己判成败
-    warn "未能解析最新版本号（GitHub 不可达），按 latest 继续"
-    RELEASE_BASE="https://github.com/$GITEE_OWNER/$GITEE_REPO/releases/latest/download"
+  RESOLVED_TAG="$VERSION"
+  if [ "$VERSION" = latest ]; then
+    RESOLVED_TAG=""
+    for attempt in 1 2 3; do
+      loc=$(curl -q -fsSL --proto '=https' --proto-redir '=https' -r 0-0 --max-time "$PROBE_TIMEOUT" \
+        -o /dev/null -w '%{url_effective}' "https://github.com/$AUTHORITY_REPO/releases/latest" 2>/dev/null) || loc=""
+      if [[ "$loc" = "https://github.com/$AUTHORITY_REPO/releases/tag/"* ]] &&
+         [[ "${loc##*/}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        RESOLVED_TAG="${loc##*/}"
+        break
+      fi
+      sleep 2
+    done
   fi
-else
-  RELEASE_BASE="https://github.com/$GITEE_OWNER/$GITEE_REPO/releases/download/$VERSION"
-fi
-
-PACKAGE_URL="${PACKAGE_URL:-$RELEASE_BASE/$ASSET_NAME}"
-SHA256SUMS_URL="${SHA256SUMS_URL:-$RELEASE_BASE/SHA256SUMS.txt}"
-
-# 把某个 tag 解析为 Gitee 的下载前缀。未传 tag 时按 $VERSION 处理。
-# Gitee 没有 releases/latest/download（实测 302 到 repository/archive 后 404，
-# 即便该版本确实有 release），故 latest 必须先用匿名 API 解析出真实 tag。
-gitee_release_base() {
-  local tag="${1:-$VERSION}"
-  if [ "$tag" = "latest" ]; then
-    # /releases/latest 可匿名调用；不能用 /releases 列表——实测其排序不可靠
-    # （某仓库列表首项 v1.62.3，而真实最新为 v3.142.01）
-    tag=$(curl -fsSL --max-time "$PROBE_TIMEOUT" "$GITEE_API/releases/latest" 2>/dev/null |
-            sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-    [ -n "$tag" ] || return 1
-  fi
-  echo "https://gitee.com/$GITEE_OWNER/$GITEE_REPO/releases/download/$tag"
-}
-
-# 切回 GitHub 权威源（Gitee 不可用时的兜底；latest 直接可用，无需解析 tag）。
-# 与 use_gitee 同构：先确认该源上「产物真的在」，再同源改写两个地址。
-use_github() {
-  if ! source_reachable "$RELEASE_BASE/$ASSET_NAME"; then
-    warn "GitHub 上该版本尚无 $ASSET_NAME 产物，保持原源重试"
+  if ! [[ "$RESOLVED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    err "无法确定官方发布版本。请显式指定版本：sudo VERSION=vX.Y.Z bash deploy-mc-commander.sh"
     return 1
   fi
-  PACKAGE_URL="$RELEASE_BASE/$ASSET_NAME"
-  SHA256SUMS_URL="$RELEASE_BASE/SHA256SUMS.txt"
-  SOURCE="GitHub"
-  log "已切换到 GitHub 权威源：$RELEASE_BASE"
-  return 0
-}
-
-# 探测某源首个字节能否在超时内到达。只读 1 字节：既验证可达，又几乎不耗流量。
-# 用范围请求而非 HEAD：Gitee 的下载会 302 到带签名的 CDN，HEAD 在部分实现上不可靠；
-# 而 -r 0-0 在两端实测都稳定返回。
-source_reachable() {
-  local url="$1"
-  curl -fsSL -r 0-0 --max-time "$PROBE_TIMEOUT" -o /dev/null "$url" 2>/dev/null
-}
-
-# 切换下载源（幂等）。切换后 PACKAGE_URL/SHA256SUMS_URL 一并指向新源，
-# 保证「包 + 摘要」同源——跨源取摘要会让完整性校验失去意义。
-#
-# 必须先确认该源上「产物真的在」再切：Gitee 的 release 可能只有元数据而无附件
-# （手工占位建的、或同步尚未跑过），切过去必然 404，而留在原源重试或许能成功
-# ⇒ 会把一个本来装得上的场景做成失败。故探测实际资产可达性，不可达即拒绝切换。
-use_gitee() {
-  local base
-  # 用权威版本号去镜像侧要同一个版本：镜像可能只同步到旧版，若让它自己解析「最新」，
-  # 拿到的会是旧版且同样有产物，切换就在无声中降级了版本。
-  base=$(gitee_release_base "${RESOLVED_TAG:-$VERSION}") || {
-    warn "无法从 Gitee 解析版本信息（API 不可达或该版本尚未同步）"
-    return 1
-  }
-  if ! source_reachable "$base/$ASSET_NAME"; then
-    warn "Gitee 上该版本尚无 $ASSET_NAME 产物，保持原源重试"
-    return 1
-  fi
-  PACKAGE_URL="$base/$ASSET_NAME"
-  SHA256SUMS_URL="$base/SHA256SUMS.txt"
-  SOURCE="Gitee"
-  log "已切换到 Gitee 镜像源：$base"
-  return 0
+  log "目标版本：$RESOLVED_TAG"
+  RELEASE_BASE="https://github.com/$AUTHORITY_REPO/releases/download/$RESOLVED_TAG"
 }
 
 # ─────────────────────────── 卸载子命令 ───────────────────────────
@@ -349,13 +232,14 @@ uninstall_usage() {
   cat <<'USAGE'
 用法：
   sudo bash deploy-mc-commander.sh                 安装 / 升级（默认，取最新发布版）
+  sudo bash deploy-mc-commander.sh --bootstrap-update  为已有 systemd 安装启用事务更新（不替换运行中的面板）
   sudo bash deploy-mc-commander.sh --uninstall     卸载（保留数据）
   sudo bash deploy-mc-commander.sh --help          显示本帮助
 
 安装 / 升级常用环境变量（详见脚本头部注释）：
   MC_COMMANDER_DIR=/opt/mc-commander   安装目录
   VERSION=latest | v0.6.0              发布版本（latest 取最新；指定 tag 可复现安装）
-  SKIP_DOWNLOAD=1                      跳过下载，用安装目录里已有的代码
+  --install-archive <archive> <sha> <tag>  首装：校验操作者提供的归档，root helper 仍取自官方发布
   PACKAGE_URL=… / SHA256SUMS_URL=…     自定义代码包与其摘要地址
 
 卸载选项（--uninstall 之后）：
@@ -559,8 +443,8 @@ do_uninstall() {
 
   if [ "$unit_matches" -eq 1 ] && command -v systemctl &>/dev/null; then
     log "停止并禁用 systemd 服务..."
-    systemctl stop mc-commander 2>/dev/null || true
-    systemctl disable mc-commander 2>/dev/null || true
+    systemctl stop "$PANEL_UNIT" 2>/dev/null || true
+    systemctl disable "$PANEL_UNIT" 2>/dev/null || true
     rm -f "$unit_path" \
           /etc/systemd/system/mc-commander-removal.service \
           /etc/systemd/system/mc-commander-removal-keep.service \
@@ -570,7 +454,7 @@ do_uninstall() {
     rm -rf "$REMOVAL_LIB_DIR"
     rm -f /etc/sudoers.d/mc-commander
     systemctl daemon-reload 2>/dev/null || true
-    systemctl reset-failed mc-commander 2>/dev/null || true
+    systemctl reset-failed "$PANEL_UNIT" 2>/dev/null || true
     log "已删除 /etc/systemd/system/mc-commander.service"
   elif [ "$unit_matches" -eq 0 ] && [ ! -f "$unit_path" ]; then
     log "未发现 systemd 服务（可能当初以 pm2 或 nohup 部署）"
@@ -828,11 +712,6 @@ do_uninstall() {
   return 0
 }
 
-# 子命令分派：必须在任何安装动作之前，卸载流程不该触发 apt/npm/下载
-if [ "${1:-}" = "--uninstall" ]; then
-  do_uninstall "$@"
-  exit $?
-fi
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   uninstall_usage
   exit 0
@@ -849,6 +728,297 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+# 安装路径写入 systemd 单元；所有上级目录必须不可由面板替换。
+validate_install_dir() {
+  local parent mode
+  [[ "$MC_COMMANDER_DIR" =~ ^(/[a-zA-Z0-9._-]+)+$ ]] &&
+    [ "$(realpath -m -- "$MC_COMMANDER_DIR")" = "$MC_COMMANDER_DIR" ] || {
+    err "安装目录必须是无符号链接的规范绝对路径：$MC_COMMANDER_DIR"
+    return 1
+  }
+  case "$MC_COMMANDER_DIR" in
+    /usr|/usr/local|/usr/local/lib|"$REMOVAL_LIB_DIR"|"$REMOVAL_LIB_DIR"/*|/etc|/var|/opt|/home|/root|/bin|/sbin|/lib|/lib64|/boot|/srv|/tmp)
+      err "拒绝在系统目录上安装：$MC_COMMANDER_DIR"; return 1 ;;
+  esac
+  parent="${MC_COMMANDER_DIR%/*}"
+  while [ -n "$parent" ]; do
+    if [ -e "$parent" ]; then
+      mode=$(stat -c '%u %a' -- "$parent") || return 1
+      if [ "${mode%% *}" != 0 ] || (( (8#${mode#* } & 022) != 0 )); then
+        err "安装目录的上级必须由 root 管理：$parent"
+        return 1
+      fi
+    fi
+    parent="${parent%/*}"
+  done
+}
+
+prepare_trusted_dir() {
+  [ ! -L "$REMOVAL_LIB_DIR" ] || return 1
+  if [ ! -e "$REMOVAL_LIB_DIR" ]; then
+    install -d -o root -g root -m 0755 "$REMOVAL_LIB_DIR" || return 1
+  fi
+  [ -d "$REMOVAL_LIB_DIR" ] && [ "$(stat -c '%u:%a' -- "$REMOVAL_LIB_DIR")" = 0:755 ]
+}
+
+write_update_unit() {
+  cat > "$1" <<EOF
+[Unit]
+Description=MC Commander self update
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=MC_COMMANDER_DIR=$MC_COMMANDER_DIR
+ExecStart=/bin/bash $UPDATE_SCRIPT
+ExecStopPost=/bin/bash $UPDATE_SCRIPT --recover-request
+KillMode=control-group
+TimeoutStartSec=900s
+TimeoutStopSec=300s
+EOF
+}
+
+DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-5}"
+download_with_resume() {
+  local url="$1" out="$2" label="${3:-文件}" i=0
+  for i in $(seq 1 "$DOWNLOAD_RETRIES"); do
+    if curl -q -fSL --proto '=https' --proto-redir '=https' -C - \
+        --connect-timeout 15 --retry 2 --retry-all-errors \
+        --speed-limit 1024 --speed-time 60 \
+        --progress-bar \
+        -o "$out" "$url"; then
+      echo "" # 进度条不换行，补一个
+      return 0
+    fi
+    if [ "$i" -lt "$DOWNLOAD_RETRIES" ]; then
+      local have=0
+      [ -f "$out" ] && have=$(stat -c %s "$out" 2>/dev/null || echo 0)
+      warn "$label 下载中断，1 秒后从 $((have / 1024)) KB 处续传（第 $((i + 1))/$DOWNLOAD_RETRIES 次）"
+      sleep 1
+    fi
+  done
+  return 1
+}
+
+validate_archive_paths() {
+  local item
+  LC_ALL=C tar --quoting-style=escape -tvzf "$TMP_TGZ" > "$STAGING_ROOT/archive-types" || return 1
+  LC_ALL=C awk 'substr($0,1,1) !~ /^[-d]$/ {exit 1}' "$STAGING_ROOT/archive-types" || return 1
+  LC_ALL=C tar --quoting-style=escape -tzf "$TMP_TGZ" > "$STAGING_ROOT/archive-paths" || return 1
+  while IFS= read -r item; do
+    item="${item#./}"
+    [ -z "$item" ] && continue
+    case "$item" in
+      /*|*\*|..|../*|*/../*|*/..|./*|*/./*|*/.|*//*) return 1 ;;
+    esac
+    case "$item" in
+      src|src/*|public|public/*|mc-schemas|mc-schemas/*|package.json|package-lock.json|.env.example) ;;
+      *) return 1 ;;
+    esac
+  done < "$STAGING_ROOT/archive-paths"
+}
+
+download_release() {
+  local package_url sums_url PKG_BASENAME got
+  if [ -n "${PACKAGE_URL:-}${SHA256SUMS_URL:-}" ]; then
+    if [ -z "${PACKAGE_URL:-}" ] || [ -z "${SHA256SUMS_URL:-}" ]; then
+      err '自定义包需同时显式指定 PACKAGE_URL 和 SHA256SUMS_URL'
+      return 1
+    fi
+    package_url="$PACKAGE_URL"
+    sums_url="$SHA256SUMS_URL"
+    RESOLVED_TAG="$VERSION"
+  else
+    resolve_release || return 1
+    package_url="$RELEASE_BASE/$ASSET_NAME"
+    sums_url="$RELEASE_BASE/SHA256SUMS.txt"
+  fi
+  PKG_BASENAME=$(basename -- "$package_url") || return 1
+  if ! download_with_resume "$sums_url" "$TMP_SUMS" '摘要文件'; then
+    err "SHA256SUMS.txt 下载失败：$sums_url"
+    return 1
+  fi
+  EXPECTED_SHA256=$(awk -v f="$PKG_BASENAME" '$2 == f || $2 == "*" f {print $1; exit}' "$TMP_SUMS") || return 1
+  if ! [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+    err "SHA256SUMS.txt 中未找到 $PKG_BASENAME 的有效摘要条目"
+    return 1
+  fi
+
+  if [ -z "${PACKAGE_URL:-}" ] && [ "$SOURCE_PREFERENCE" = gitee ]; then
+    if download_with_resume "https://gitee.com/$AUTHORITY_REPO/releases/download/$RESOLVED_TAG/$ASSET_NAME" "$TMP_TGZ" 'Gitee 代码包'; then
+      got=$(sha256sum -- "$TMP_TGZ") || return 1
+      if [ "${got%% *}" = "$EXPECTED_SHA256" ]; then return 0; fi
+    fi
+    if [ "$ALLOW_SOURCE_FALLBACK" != 1 ]; then
+      err 'Gitee 代码包下载失败或与 GitHub 权威摘要不符，未允许切换包来源'
+      return 1
+    fi
+    warn 'Gitee 代码包下载失败或与 GitHub 权威摘要不符，改从 GitHub 获取代码包'
+    rm -f -- "$TMP_TGZ" || return 1
+  fi
+  download_with_resume "$package_url" "$TMP_TGZ" '代码包' || { err "代码包下载失败：$package_url"; return 1; }
+  got=$(sha256sum -- "$TMP_TGZ") || return 1
+  [ "${got%% *}" = "$EXPECTED_SHA256" ] || { err '代码包 sha256 校验失败'; return 1; }
+}
+
+# 根信任来自固定官方 tag 的 SHA-256；自定义包与离线包都不提供 root 代码。
+stage_trusted_helpers() {
+  local out="$1" archive="$2" wanted="$3" helper
+  shift 3
+  if [ -z "$archive" ]; then
+    local PACKAGE_URL='' SHA256SUMS_URL='' VERSION="$wanted" SOURCE_PREFERENCE=github
+    local STAGING_ROOT="$out" TMP_TGZ="$out/authority.tar.gz" TMP_SUMS="$out/authority.SHA256SUMS.txt"
+    local RESOLVED_TAG RELEASE_BASE EXPECTED_SHA256
+    download_release && validate_archive_paths || return 1
+    archive="$TMP_TGZ"
+  fi
+  for helper in "$@"; do
+    tar -xOzf "$archive" -- "./src/services/$helper" > "$out/$helper" || return 1
+    [ -s "$out/$helper" ] && bash -n "$out/$helper" || return 1
+  done
+  if ! guard_capable "$out/panel-update.sh"; then
+    err '该官方发布不带事务启动保护；请选择支持事务更新的已发布版本'
+    return 1
+  fi
+  node_upgrade_disabled "$out/panel-node-upgrade.sh" || { err '官方归档未阻断一键 Node.js 升级'; return 1; }
+}
+
+guard_capable() {
+  grep -qxF 'readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1' "$1"
+}
+
+node_upgrade_disabled() {
+  grep -qxF 'readonly MCS_NODE_CAPABILITIES=upgrade-disabled-v1' "$1"
+}
+
+write_panel_guard() {
+  local tmp="$1" guard="ExecStartPre=+/bin/bash $UPDATE_SCRIPT --check-start"
+  awk -v guard="$guard" '
+    $0 == "[Service]" {print; print guard; installed=1; next}
+    $0 != guard {print}
+    END {if (!installed) exit 1}
+  ' "$SYSTEMD_UNIT" > "$tmp"
+}
+
+install_text_file() {
+  local source="$1" dest="$2" mode="$3" tmp
+  tmp=$(mktemp "${dest%/*}/.mcs.XXXXXX") || return 1
+  if ! install -o root -g root -m "$mode" -- "$source" "$tmp" || ! mv -fT -- "$tmp" "$dest"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+write_panel_sudoers() {
+  cat > "$1" <<EOF
+mc-commander ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block mc-commander-removal.service, /usr/bin/systemctl start --no-block mc-commander-removal-keep.service, /usr/bin/systemctl stop mc-commander.service, /usr/bin/systemctl start --no-block mc-commander-update.service, /usr/bin/systemctl start --no-block mc-commander-migrate.service, /usr/bin/systemctl start --no-block mc-commander-node.service
+EOF
+}
+
+bootstrap_update() (
+  local tmp state unit
+  exec 9>>"$REMOVAL_LIB_DIR/update.lock" || return 1
+  flock -n 9 || { err '面板维护锁不可用'; return 1; }
+  if [ -e "$INSTALL_PENDING" ] || [ -e "$REMOVAL_LIB_DIR/update-transaction" ]; then
+    err "首装未完成或有待恢复事务；请先完成首装或用受信 helper 执行 --recover"
+    return 1
+  fi
+  tmp=$(mktemp -d "$REMOVAL_LIB_DIR/bootstrap.XXXXXX") || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  stage_trusted_helpers "$tmp" "${1:-}" "${2:-$VERSION}" panel-update.sh panel-node-upgrade.sh || return 1
+  write_panel_guard "$tmp/panel.service" || return 1
+  write_update_unit "$tmp/$UPDATE_UNIT" || return 1
+  write_panel_sudoers "$tmp/sudoers" || return 1
+  chmod 0755 "$tmp/panel-update.sh" "$tmp/panel-node-upgrade.sh" || return 1
+  for unit in "$UPDATE_UNIT" "$NODE_UPGRADE_UNIT"; do
+    state=$(systemctl show -p LoadState -p ActiveState "$unit" 2>/dev/null) || true
+    if ! grep -qx 'LoadState=not-found' <<< "$state" && ! grep -qxE 'ActiveState=(inactive|failed)' <<< "$state"; then
+      err "无法确认 $unit 已停止"
+      return 1
+    fi
+  done
+  mv -fT -- "$tmp/panel-node-upgrade.sh" "$NODE_UPGRADE_SCRIPT" || return 1
+  mv -fT -- "$tmp/panel-update.sh" "$UPDATE_SCRIPT" || return 1
+  install_text_file "$tmp/$UPDATE_UNIT" "/etc/systemd/system/$UPDATE_UNIT" 0644 || return 1
+  install_text_file "$tmp/panel.service" "$SYSTEMD_UNIT" 0644 || return 1
+  install_text_file "$tmp/sudoers" /etc/sudoers.d/mc-commander 0440 || return 1
+  sync -f -- "$REMOVAL_LIB_DIR" "$SYSTEMD_UNIT" &&
+    systemctl daemon-reload &&
+    [[ "$(systemctl show -p ExecStartPre --value "$PANEL_UNIT")" = *"$UPDATE_SCRIPT --check-start"* ]] &&
+    [[ "$(systemctl show -p ExecStopPost --value "$UPDATE_UNIT")" = *"$UPDATE_SCRIPT --recover-request"* ]]
+)
+
+validate_install_dir
+if [ "${1:-}" = --uninstall ]; then
+  do_uninstall "$@"
+  exit $?
+fi
+prepare_trusted_dir || { err "受信 helper 目录权限不正确"; exit 1; }
+exec 8>"$REMOVAL_LIB_DIR/install.lock"
+flock -n 8 || { err "已有公开安装器正在执行"; exit 1; }
+EXISTING_DIR=""
+RESUMING_INSTALL=0
+if [ -f "$INSTALL_PENDING" ]; then
+  [ "$(< "$INSTALL_PENDING")" = "$MC_COMMANDER_DIR" ] || {
+    err "另一目录有未完成的首次安装"; exit 1;
+  }
+  RESUMING_INSTALL=1
+fi
+if [ -f "$SYSTEMD_UNIT" ]; then
+  # 首装可能在写单元后、daemon-reload 前中断，内存中的 unit 尚不可见。
+  EXISTING_DIR=$(systemctl show -p WorkingDirectory --value "$PANEL_UNIT") || EXISTING_DIR=""
+  if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 1 ] &&
+     [ "$(awk -F= '$1 == "WorkingDirectory" {print $2; exit}' "$SYSTEMD_UNIT")" = "$MC_COMMANDER_DIR" ]; then
+    systemctl daemon-reload
+    EXISTING_DIR=$(systemctl show -p WorkingDirectory --value "$PANEL_UNIT")
+  fi
+  if [ "$EXISTING_DIR" != "$MC_COMMANDER_DIR" ]; then
+    err "系统中的 $PANEL_UNIT 指向 ${EXISTING_DIR:-未知目录}，与本次安装目录不符"
+    exit 1
+  fi
+fi
+if [ "${1:-}" = --bootstrap-update ]; then
+  [ "$#" -eq 1 ] && [ -n "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ] || {
+    err "bootstrap 需要已完成安装的 systemd 面板"; exit 1;
+  }
+  prepare_trusted_dir && bootstrap_update || { err "更新组件 bootstrap 未完成"; exit 1; }
+  log "事务更新组件已就绪；未替换在线面板"
+  exit 0
+fi
+LOCAL_ARCHIVE=""
+if [ "${SKIP_DOWNLOAD:-0}" = 1 ]; then
+  err '不接受展开的目录；首次安装请用 --install-archive <archive> <sha> <tag>'
+  exit 2
+fi
+if [ "${1:-}" = --install-archive ]; then
+  [ "$#" -eq 4 ] && { [ -z "$EXISTING_DIR" ] || [ "$RESUMING_INSTALL" -eq 1 ]; } &&
+    [ -z "${PACKAGE_URL:-}${SHA256SUMS_URL:-}" ] && [[ "$3" =~ ^[a-f0-9]{64}$ && "$4" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    err '首次安装归档用法：--install-archive <归档绝对路径> <SHA-256> <vX.Y.Z>；已有面板请用 --apply-archive'
+    exit 2
+  }
+  LOCAL_ARCHIVE="$2" LOCAL_SHA="$3" LOCAL_TAG="$4"
+elif [ "$#" -ne 0 ]; then
+  err "未知安装选项：$1"; exit 2
+fi
+RESUME_UNIT=""
+if [ "$RESUMING_INSTALL" -eq 1 ]; then
+  RESUME_UNIT="$EXISTING_DIR"
+  EXISTING_DIR=""
+fi
+if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ] && [ -d "$MC_COMMANDER_DIR" ] &&
+   { [ -e "$MC_COMMANDER_DIR/node_modules" ] || [ -L "$MC_COMMANDER_DIR/.env" ] ||
+     [ "$(stat -c %u -- "$MC_COMMANDER_DIR")" != 0 ] ||
+     (( (8#$(stat -c %a -- "$MC_COMMANDER_DIR") & 022) != 0 )); }; then
+  err "无法确认现有面板由 systemd 托管，拒绝替换在线文件"
+  exit 1
+fi
+if ! command -v systemctl &>/dev/null || ! systemctl show -p Version --value >/dev/null; then
+  err "公开安装器需要 systemd 托管面板；未改动安装目录"
+  exit 1
+fi
+
+if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then
 # 1. 检测系统包管理器
 log "检测系统环境..."
 if command -v apt-get &>/dev/null; then
@@ -875,6 +1045,7 @@ case "$PKG_MANAGER" in
   # apk add --no-cache 自带索引，但索引过期时会报 package not found 而不是自动重取
   apk) apk update || warn "软件包索引更新失败，继续尝试安装" ;;
 esac
+fi
 
 install_pkg() {
   case "$PKG_MANAGER" in
@@ -892,27 +1063,6 @@ install_pkg() {
 #   -C -                        保留已下载字节续传，避免每次重试都从 0 开始
 #   --retry-all-errors          让「读中断」也计入重试（默认只重试部分错误）
 # 返回非 0 表示耗尽重试仍失败。
-DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-5}"
-download_with_resume() {
-  local url="$1" out="$2" label="${3:-文件}" i=0
-  for i in $(seq 1 "$DOWNLOAD_RETRIES"); do
-    if curl -fSL -C - \
-        --connect-timeout 15 --retry 2 --retry-all-errors \
-        --speed-limit 1024 --speed-time 60 \
-        --progress-bar \
-        -o "$out" "$url"; then
-      echo "" # 进度条不换行，补一个
-      return 0
-    fi
-    if [ "$i" -lt "$DOWNLOAD_RETRIES" ]; then
-      local have=0
-      [ -f "$out" ] && have=$(stat -c %s "$out" 2>/dev/null || echo 0)
-      warn "$label 下载中断，1 秒后从 $((have / 1024)) KB 处续传（第 $((i + 1))/$DOWNLOAD_RETRIES 次）"
-      sleep 1
-    fi
-  done
-  return 1
-}
 
 # 公网 IP 探测：优先国内服务，其次国外，最后云厂商元数据。
 # 全部失败则从本地网卡筛非私有地址，仍无则返回空串。
@@ -973,12 +1123,14 @@ is_private_ip() {
 # rsync 为备份功能依赖（目录快照 + --link-dest 硬链接增量，缺失时备份降级失败）
 # openssl 为内置 HTTPS 依赖（面板启动时自签 CA 与服务端证书）：多数发行版已预装，
 # 缺它时面板仍能起、只是没有 HTTPS，故这里装不上也只告警不中止
+if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then
 for tool in curl tar rsync openssl; do
   if ! command -v "$tool" &>/dev/null; then
     log "安装 $tool..."
     install_pkg_recorded "$tool" || warn "$tool 安装失败，相关功能将不可用"
   fi
 done
+fi
 
 # 3. 安装多版本 Java（17/21/25）以兼容不同 MC 版本
 # Java 17 → MC 1.17 - 1.20.4
@@ -1114,8 +1266,10 @@ install_java() {
     fi
   done
 }
-log "检查并安装 Java 17/21/25（覆盖 MC 1.17+ 所有版本）..."
-install_java
+if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then
+  log "检查并安装 Java 17/21/25（覆盖 MC 1.17+ 所有版本）..."
+  install_java
+fi
 
 # 4. 安装 Node.js 24+
 # 安全策略：不使用第三方 nodesource 的 curl|bash 引导脚本（root 直接执行未校验代码风险高）。
@@ -1221,10 +1375,12 @@ install_node_official() {
 
 # 目标版本：默认取 22 线最新，解析不到才用兜底常量。
 # 判据是「不低于目标版本」而不是「主版本够大」——后者会放过 22.0.0 这类带已披露漏洞的版本。
+if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then
 NODE_VERSION="${NODE_VERSION:-$(resolve_latest_node)}"
 if [ -z "$NODE_VERSION" ]; then
   NODE_VERSION="$NODE_FALLBACK_VERSION"
   warn "无法解析 Node.js ${NODE_REQUIRED_MAJOR} 线最新版，改用兜底版本 $NODE_FALLBACK_VERSION"
+fi
 fi
 
 # 确保 Node.js 达到目标版本：系统版本落后就装官方二进制包（含 sha256 校验）。
@@ -1257,386 +1413,147 @@ ensure_node() {
   fi
   log "Node.js 版本检查通过: $(node -v)"
 }
-ensure_node
+if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then ensure_node; fi
 
-# 5. 创建安装目录
-log "创建安装目录: $MC_COMMANDER_DIR"
-mkdir -p "$MC_COMMANDER_DIR/var"/{servers,data,backups}
+STAGING_ROOT=$(mktemp -d "$REMOVAL_LIB_DIR/install.XXXXXX")
+CANDIDATE_DIR="$STAGING_ROOT/candidate"
+TMP_TGZ="$STAGING_ROOT/package.tar.gz"
+TMP_SUMS="$STAGING_ROOT/SHA256SUMS.txt"
+mkdir -- "$CANDIDATE_DIR"
+INSTALL_CODE=(src public mc-schemas package.json package-lock.json node_modules .env.example)
 
-# 安装目录就绪：把装包阶段暂存的痕迹并入清单。
-# 清单文件本身必须创建，哪怕这次没有新增条目——「有清单但为空」与「没有清单」
-# 对卸载是不同的信号：前者可确定无需回滚，后者只能保守跳过并提示用户。
-if [ -s "$MANIFEST_STAGING" ]; then
-  cat "$MANIFEST_STAGING" >> "$MANIFEST"
-  rm -f "$MANIFEST_STAGING"
-fi
-touch "$MANIFEST"
+snapshot_install_archive() {
+  local archive="$1" expected="$2" destination="$3" digest
+  [[ "$archive" = /* ]] && [ "$(realpath -e -- "$archive")" = "$archive" ] && [ -f "$archive" ] || {
+    err '本地归档必须是规范绝对路径上的普通文件'; return 1;
+  }
+  # 归档由已打开的描述符确认类型和属主；后续只解包校验过的私有副本。
+  node -e '
+    const fs = require("node:fs");
+    const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+    const fd = fs.openSync(process.argv[1], O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || (stat.uid !== 0 && String(stat.uid) !== process.argv[2])) process.exit(1);
+    fs.createReadStream("", { fd }).pipe(process.stdout);
+  ' "$archive" "${SUDO_UID:-0}" > "$destination" || { err '归档须是 root 或 sudo 调用者所有的普通文件'; return 1; }
+  digest=$(sha256sum -- "$destination") || return 1
+  [ "${digest%% *}" = "$expected" ] || { err '本地归档 SHA-256 不一致'; return 1; }
+}
 
-# 5.5 校验实例目录与备份目录同文件系统：rsync --link-dest 硬链接要求
-# link() 同设备（跨文件系统返回 EXDEV，退化为全量复制——磁盘节省失效、
-# 耗时增加）。仅告警不阻断（退化为复制仍可用，只是非最优）
-if command -v stat &>/dev/null; then
-  SRC_DEV=$(stat -c %d "$MC_COMMANDER_DIR/var/servers" 2>/dev/null || echo "")
-  BAK_DEV=$(stat -c %d "$MC_COMMANDER_DIR/var/backups" 2>/dev/null || echo "")
-  if [ -n "$SRC_DEV" ] && [ -n "$BAK_DEV" ] && [ "$SRC_DEV" != "$BAK_DEV" ]; then
-    warn "var/servers/ 与 var/backups/ 位于不同文件系统（设备号 $SRC_DEV vs $BAK_DEV）"
-    warn "备份的 rsync --link-dest 硬链接增量将退化为全量复制（磁盘占用大、耗时增加）"
-    warn "建议将 var/backups 与 var/servers 放置在同一磁盘分区"
-  fi
-fi
-
-cd "$MC_COMMANDER_DIR"
-
-# 5.6 探测公网 IP 并缓存（供 .env 与完成横幅共用，见 get_public_ip 头注释）
-# 放在 .env 生成之前：写进 .env 的 PUBLIC_IP 是服务端的**首选**来源，
-# 不写它，服务端就要自己异步探测（探测期间顶栏会退回显示局域网 IP——
-# 而那是玩家连不上的地址，用户会照着复制发给朋友）。整体超时上限随探测链，
-# 各源 --connect-timeout 3s、最多 8 个源，最坏约 20s，仅首次部署时发生。
-log "探测服务器地址..."
-# get_public_ip 回显「地址 来源」：来源决定这个地址能不能当面板地址用
-read -r PUBLIC_IP_DETECTED PUBLIC_IP_SOURCE <<<"$(get_public_ip)"
-PUBLIC_IP_SOURCE="${PUBLIC_IP_SOURCE:-none}"
-case "$PUBLIC_IP_SOURCE" in
-  metadata)
-    log "服务器公网地址: $PUBLIC_IP_DETECTED（云厂商元数据，已写入 .env 的 PUBLIC_IP）"
-    ;;
-  nic)
-    log "服务器网卡地址: $PUBLIC_IP_DETECTED（本机网卡，已写入 .env 的 PUBLIC_IP）"
-    ;;
-  egress)
-    warn "本机没有弹性公网 IP，探测到的 $PUBLIC_IP_DETECTED 只是出口地址（入站多半连不上）"
-    warn "不写入 .env 的 PUBLIC_IP；面板将按本机地址展示"
-    PUBLIC_IP_DETECTED=""
-    ;;
-  *)
-    warn "未能探测到服务器地址；面板将按局域网地址展示，可在 .env 里手动设 PUBLIC_IP"
-    ;;
-esac
-
-# 6. 下载后端代码
-# SKIP_DOWNLOAD=1：跳过下载、直接用安装目录里已有的代码（需 package.json + src/index.js）。
-# 这是报错提示里承诺的出路——「手动放好代码再跑」必须真的能生效，
-# 否则弱网用户下载反复失败后就没有任何自救手段。
-SKIP_DOWNLOAD="${SKIP_DOWNLOAD:-0}"
-cd "$MC_COMMANDER_DIR"
-
-# 升级前记下旧版本：用户重跑脚本的诉求是「换到新版」，若全程只有 VERSION=latest，
-# 他既不知道装的是什么、也不知道这次到底有没有升上去。必须在覆盖代码之前读。
-PREVIOUS_VERSION=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-  "$MC_COMMANDER_DIR/package.json" 2>/dev/null | head -1 || true)
-
-if [ "$SKIP_DOWNLOAD" = "1" ]; then
-  if [ -f "$MC_COMMANDER_DIR/package.json" ] && [ -f "$MC_COMMANDER_DIR/src/index.js" ]; then
-    log "SKIP_DOWNLOAD=1 且已检测到代码（package.json + src/index.js），跳过下载"
-  else
-    err "SKIP_DOWNLOAD=1 但 $MC_COMMANDER_DIR 下没有可用的代码（缺 package.json 或 src/index.js）"
-    err "请先把后端代码解压到该目录，或在无 SKIP_DOWNLOAD 的情况下重新运行以走正常下载"
+OFFICIAL_ARCHIVE=""
+if [ -n "$LOCAL_ARCHIVE" ]; then
+  snapshot_install_archive "$LOCAL_ARCHIVE" "$LOCAL_SHA" "$TMP_TGZ" || exit 1
+  EXPECTED_SHA256="$LOCAL_SHA"
+  RESOLVED_TAG="$LOCAL_TAG"
+else
+  if ! download_release; then
+    err '首次安装可使用 --install-archive <archive> <sha> <tag>；已有安装可用受信 helper 的 --apply-archive。'
     exit 1
   fi
-else
-log "下载 MC_Commander 后端代码（VERSION=$VERSION）..."
-TMP_TGZ="$MC_COMMANDER_DIR/.tmp_package.tar.gz"
-TMP_SUMS="$MC_COMMANDER_DIR/.tmp_SHA256SUMS.txt"
-TMP_EXTRACT="$MC_COMMANDER_DIR/.tmp_extract"
-rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-mkdir -p "$TMP_EXTRACT"
+  [ -n "${PACKAGE_URL:-}" ] || OFFICIAL_ARCHIVE="$TMP_TGZ"
+fi
+GZ_MAGIC=$(head -c 2 "$TMP_TGZ" | od -An -tx1 | tr -d ' \n')
+[ "$GZ_MAGIC" = 1f8b ] || { err '代码包不是 gzip 归档'; exit 1; }
+validate_archive_paths || { err '代码包结构不符合发布白名单'; exit 1; }
+tar --no-same-owner --no-same-permissions --no-overwrite-dir -xzf "$TMP_TGZ" -C "$CANDIDATE_DIR"
 
-# 自动选路（仅默认源时）：默认首选 Gitee（用户实际链路在国内），不可用则回 GitHub 权威源。
-# 探测先于下载的理由：跨境链路的失败形态是「TCP 已建连但零字节」，直接进下载函数
-# 要等满 60s 停滞检测才放弃；而探测实测 10s 内即超时，用户少等一分钟。
-# 用户显式设过 PACKAGE_URL 时不介入（那是明确指定，尊重用户意图）。
-if [ "$CUSTOM_PACKAGE_URL" -eq 0 ]; then
-  if [ "$SOURCE_PREFERENCE" = "gitee" ]; then
-    if use_gitee; then
-      :
-    elif [ "$ALLOW_SOURCE_FALLBACK" = "1" ] && source_reachable "$PACKAGE_URL"; then
-      log "Gitee 源不可用，已回退 GitHub 权威源：$PACKAGE_URL"
-    else
-      warn "Gitee 源不可用，且未启用换源或 GitHub 也未探测通过；仍按 GitHub 地址重试"
-    fi
-  elif source_reachable "$PACKAGE_URL"; then
-    log "GitHub 源可达，使用：$PACKAGE_URL"
-  elif [ "$ALLOW_SOURCE_FALLBACK" = "1" ] && use_gitee; then
-    log "GitHub 源探测超时（${PROBE_TIMEOUT}s 内未收到数据），已自动改用 Gitee 镜像"
-  else
-    warn "GitHub 源探测超时且未启用换源，仍按 GitHub 重试"
-  fi
-fi
-
-# 下载 tar.gz（-f 失败即退出，-L 跟随重定向；停滞检测与续传见 download_with_resume）
-# 用显式标志记录成败，而非事后看文件是否存在：失败会留下非空的半截文件，
-# 「文件存在且非空」会把一次失败读成成功，报错文案随即被跳过（现象是用户只看到
-# 后续的魔术字节/摘要错误，而真正原因「下载失败」从未打印）。
-PKG_DOWNLOAD_OK=1
-if ! download_with_resume "$PACKAGE_URL" "$TMP_TGZ" "代码包"; then
-  # 兜底：探测说 GitHub 通、实际下载仍失败（探测只读 1 字节，之后可能才劣化）。
-  # 切换源前必须删除半截文件——续传靠 -C -，而两个源的字节拼接会产出损坏的包
-  # （且魔术字节检查未必能发现，因为 gzip 头来自第一个源）。
-  if [ "$CUSTOM_PACKAGE_URL" -eq 0 ] && [ "$ALLOW_SOURCE_FALLBACK" = "1" ] && [ "$SOURCE" = "Gitee" ]; then
-    warn "Gitee 源下载失败，改用 GitHub 权威源重试"
-    rm -f "$TMP_TGZ"
-    if use_github && download_with_resume "$PACKAGE_URL" "$TMP_TGZ" "代码包（GitHub）"; then
-      log "已通过 GitHub 权威源获取代码包"
-      PKG_DOWNLOAD_OK=0
-    fi
-  fi
-else
-  PKG_DOWNLOAD_OK=0
-fi
-if [ "$PKG_DOWNLOAD_OK" -ne 0 ]; then
-  err "代码包下载失败：$PACKAGE_URL"
-  # 判据必须是「用户是否显式设过 PACKAGE_URL」——不能用 `[ -n "$PACKAGE_URL" ]`：
-  # 上面的默认值赋值会让它恒非空，使 VERSION=<tag> 那条真正有用的提示变成死代码
-  # （实测：默认安装失败时，用户被告知「自定义 PACKAGE_URL 下载失败」，而他从没设过）
-  if [ "$VERSION" = "latest" ]; then
-    if [ "$CUSTOM_PACKAGE_URL" -eq 1 ]; then
-      # 自定义 PACKAGE_URL 时，latest 那套提示会文不对题，先排除这条
-      err "自定义 PACKAGE_URL 下载失败；未设置 SHA256SUMS_URL 时也无从校验完整性。"
-      err "请确认 PACKAGE_URL 可达，并一并设置指向同一 Release 的 SHA256SUMS_URL"
-    else
-      err "从发布版下载代码包失败（已重试续传，并已在 GitHub 与 Gitee 两个源上尝试）。"
-      err "可能原因：本机到两个源的网络都不通，或该版本尚无 $ASSET_NAME 产物。"
-      err "可按顺序尝试："
-      err "  1) 重跑本脚本（已下载的部分会续传，不必从 0 开始）"
-      # 变量必须写在 sudo 之后：`VERSION=x sudo cmd` 只给 sudo 自己设了变量，
-      # sudo 默认 env_reset 会丢掉它，脚本仍按 latest 跑（静默不生效）
-      err "  2) 显式指定版本：  sudo VERSION=v0.6.0 bash deploy-mc-commander.sh"
-      err "  3) 自行下载 $ASSET_NAME 并解压到 $MC_COMMANDER_DIR，然后："
-      err "     sudo SKIP_DOWNLOAD=1 bash deploy-mc-commander.sh"
-    fi
-  else
-    err "请检查版本号 $VERSION 是否已发布且含产物，或手动指定 PACKAGE_URL 环境变量"
-    err "也可以自行下载并解压到 $MC_COMMANDER_DIR 后，用 SKIP_DOWNLOAD=1 重跑"
-  fi
-  rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-  exit 1
-fi
-# 校验文件类型：tar.gz (gzip) 魔术字节为 1f 8b
-GZ_MAGIC=$(head -c 2 "$TMP_TGZ" 2>/dev/null | od -An -tx1 | tr -d ' \n')
-if [ "$GZ_MAGIC" != "1f8b" ]; then
-  err "下载的文件不是有效的 tar.gz 包（魔术字节: ${GZ_MAGIC:-空}）"
-  err "可能是网络错误或文件不存在，请检查 URL："
-  err "  $PACKAGE_URL"
-  rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-  exit 1
-fi
-# 完整性校验：取同一 Release 的 SHA256SUMS.txt，按其中登记的值比对下载文件。
-# 摘要与资产同源同 Release，Release 又已开 Immutable Releases，故这一对值不可被单方面替换。
-# 校验失败立即中止并清理临时文件（fail-closed，绝不执行未经验证的代码）
-if ! command -v sha256sum &>/dev/null; then
-  install_pkg_recorded coreutils
-fi
-if ! download_with_resume "$SHA256SUMS_URL" "$TMP_SUMS" "摘要文件"; then
-  # 摘要单独失败时也试另一个源：摘要只是校验输入，下面的 sha256 比对是 fail-closed 的，
-  # 故跨源取摘要不会降低安全性（对不上就中止），但能救「包下完了、摘要恰好没下来」。
-  SUMS_OK=1
-  if [ "$CUSTOM_PACKAGE_URL" -eq 0 ] && [ "$ALLOW_SOURCE_FALLBACK" = "1" ] && [ "$SOURCE" = "Gitee" ]; then
-    warn "Gitee 摘要文件下载失败，改用 GitHub 权威源重试"
-    rm -f "$TMP_SUMS"
-    if use_github && download_with_resume "$SHA256SUMS_URL" "$TMP_SUMS" "摘要文件（GitHub）"; then
-      SUMS_OK=0
-    fi
-  fi
-  if [ "$SUMS_OK" -ne 0 ]; then
-    err "SHA256SUMS.txt 下载失败：$SHA256SUMS_URL"
-    err "自定义 PACKAGE_URL 时请同时设置 SHA256SUMS_URL，否则无从校验完整性"
-    rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-    exit 1
-  fi
-fi
-# 摘要文件由 `sha256sum <file>` 生成，行格式为「<hash>  <文件名>」；
-# 也可能带二进制模式前缀 `*`。按下载地址的 basename 找条目，自定义 URL 同样适用
-PKG_BASENAME=$(basename "$PACKAGE_URL")
-EXPECTED_SHA256=$(awk -v f="$PKG_BASENAME" '$2 == f || $2 == "*" f {print $1; exit}' "$TMP_SUMS")
-if [ -z "$EXPECTED_SHA256" ]; then
-  err "SHA256SUMS.txt 中未找到 $PKG_BASENAME 的摘要条目：$SHA256SUMS_URL"
-  err "该 Release 的产物名与本脚本预期不一致，或摘要文件与代码包不是同一 Release"
-  rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-  exit 1
-fi
-ACTUAL_SHA256=$(sha256sum "$TMP_TGZ" | awk '{print $1}')
-if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-  err "代码包 sha256 校验失败！"
-  err "  预期（$SHA256SUMS_URL）: $EXPECTED_SHA256"
-  err "  实际（$PACKAGE_URL）: $ACTUAL_SHA256"
-  err "下载文件可能已被篡改，或代码包与摘要不是同一 Release 的产物"
-  err "已中止安装并删除临时文件。排查建议："
-  err "  1. 重新运行脚本（latest 会取到最新发布版，可能已修正）"
-  err "  2. 自定义 PACKAGE_URL 安装时，请确认 PACKAGE_URL 与 SHA256SUMS_URL 指向同一 Release"
-  err "  3. 仍无法解决时，请先人工核实下载内容来源"
-  rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-  exit 1
-fi
-log "代码包 sha256 校验通过"
-# 解压到临时目录
-if ! tar -xzf "$TMP_TGZ" -C "$TMP_EXTRACT"; then
-  err "解压失败，tar.gz 文件可能已损坏"
-  rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-  exit 1
-fi
-# 验证解压结果：必须存在 package.json（后端入口标识）
-# 契约包产物：服务端运行时经依赖解析消费 mc-schemas/dist/index.js（main 字段）。
-# 缺了它安装照样「成功」，要到启动才崩——故在解包阶段就 fail-closed。
-if [ ! -f "$TMP_EXTRACT/mc-schemas/dist/index.js" ]; then
-  err "解压后未找到 mc-schemas/dist/index.js：代码包缺少契约包产物，请反馈该发布包不完整"
-  rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-  exit 1
-fi
-if [ ! -f "$TMP_EXTRACT/package.json" ]; then
-  err "解压后未找到 package.json，代码包结构异常"
-  rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-  exit 1
-fi
-# 复制代码到安装目录（首次部署与更新共用此逻辑）
-#
-# 先清掉本次会重新铺设的条目再复制：纯覆盖会让新版本已移除的文件永久留在安装
-# 目录里，与本次的代码混在一起。清理范围严格取载荷里的顶层条目，不碰 .env
-# （配置）、var/（数据）、node_modules/（依赖）——那些不在载荷里。
-#
-# 更新前把旧代码留一份：下面任何一步失败（npm ci 失败、服务起不来）都能退回去。
-# 不留的话「代码已换新 + 依赖残缺」是不可恢复的现场——旧进程还在内存里跑着，
-# 用户看不出问题，直到下次重启才彻底起不来。
-CODE_BACKUP=""
-if [ -n "$PREVIOUS_VERSION" ]; then
-  CODE_BACKUP="$MC_COMMANDER_DIR/.rollback"
-  rm -rf "$CODE_BACKUP"
-  mkdir -p "$CODE_BACKUP"
-  for entry in src public mc-schemas package.json package-lock.json; do
-    [ -e "$MC_COMMANDER_DIR/$entry" ] && cp -a "$MC_COMMANDER_DIR/$entry" "$CODE_BACKUP/" 2>/dev/null || true
-  done
-  log "已备份当前版本代码到 $CODE_BACKUP（升级失败时可回退）"
-fi
-
-# 把代码退回升级前的那一份并重启面板。
-#
-# 两处失败共用：依赖装好但原生模块加载不起来、服务没在超时内就绪。
-# 两处的失败形态不同，但「盘上是新代码、跑不起来」的补救动作是同一个——复制两份实现
-# 只会让其中一份慢慢腐烂。首次安装没有 CODE_BACKUP，此时无事可做（也不该假装回滚）。
-restore_code_backup() {
-  if [ -z "${CODE_BACKUP:-}" ] || [ ! -d "$CODE_BACKUP" ]; then
-    return 0
-  fi
-  CODE_RESTORED=1
-  echo ""
-  log "正在回退到升级前的版本（v${PREVIOUS_VERSION}）..."
-  for entry in src public mc-schemas package.json package-lock.json; do
-    [ -e "$CODE_BACKUP/$entry" ] || continue
-    rm -rf "${MC_COMMANDER_DIR:?}/$entry"
-    cp -a "$CODE_BACKUP/$entry" "$MC_COMMANDER_DIR/" 2>/dev/null || true
-  done
-  if command -v systemctl &>/dev/null; then
-    systemctl restart mc-commander 2>/dev/null || true
-  fi
-  if wait_until_ready >/dev/null 2>&1; then
-    log "已回退到 v${PREVIOUS_VERSION}，面板可用（本次升级未生效）"
-  else
-    warn "回退后服务仍未就绪，请查看日志：journalctl -u mc-commander -n 50"
-    warn "旧代码仍在 $CODE_BACKUP，可手工恢复：cp -a $CODE_BACKUP/. $MC_COMMANDER_DIR/"
-  fi
-}
-
-for entry in src public mc-schemas; do
-  rm -rf "${MC_COMMANDER_DIR:?}/$entry"
-done
-cp -rf "$TMP_EXTRACT/." "$MC_COMMANDER_DIR/"
-# 复制 .env.example（如果不存在 .env 时作为模板）
-if [ ! -f "$MC_COMMANDER_DIR/.env" ] && [ -f "$TMP_EXTRACT/.env.example" ]; then
-  cp -f "$TMP_EXTRACT/.env.example" "$MC_COMMANDER_DIR/"
-fi
-# 清理临时文件
-rm -rf "$TMP_TGZ" "$TMP_SUMS" "$TMP_EXTRACT"
-log "代码下载完成"
-fi  # SKIP_DOWNLOAD
-
-# 7. 原生模块：走包内预编译产物，不编译（故不装 build-essential / python3）
-#
-# better-sqlite3 的 npm 包自带 prebuilds/<platform>-<arch>.node，运行时
-# lib/binding.js 的 getPrebuildPath() 优先加载它，只有找不到时才回退 build/Release。
-# 也就是说正常安装路径下**从不需要编译器**。
-#
-# 之所以仍会触发 node-gyp：包内没有 install 脚本，npm 见到 binding.gyp 就隐式跑
-# `node-gyp rebuild`。上游用 binding.gyp 的 prebuild_exists 把它变成空 target，
-# 但 node-gyp 的 configure 阶段**先找 VS / 工具链、再读 binding.gyp**——顺序决定了
-# 这个空转在 Windows 上直接报错退出（找不到 Visual Studio），在 Linux/macOS 上则是
-# 装完编译器后真的什么都没编。两条路都是白付代价。
-#
-# 因此下面用 --ignore-scripts 跳过、再用一次真实加载把「跳过」变成「已验证」：
-# 编译成功不等于二进制能加载（ABI 不匹配、下载残缺都要到 require 才暴露）。
-check_native_modules() {
-  log "检查原生模块是否可加载（预编译产物，无需编译）..."
-  local probe out rc=0
-  probe='const D=require("better-sqlite3");const db=new D(":memory:");db.exec("create table t(a)");db.prepare("insert into t values(1)").run();if(db.prepare("select a from t").get().a!==1)throw new Error("读写结果不符");db.close();'
-  # 收走 node 的原始堆栈：失败时它只说明「哪一行没加载上」，而部署者要的是
-  # 「怎么办」。堆栈仅在 DEBUG=1 时回放，避免默认输出把真正的原因淹掉
-  out="$( (cd "$MC_COMMANDER_DIR" && node -e "$probe") 2>&1 )" || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    log "原生模块可加载：better-sqlite3 读写正常"
-    return 0
-  fi
-  err "原生模块无法加载：预编译产物缺失或与当前 Node 版本不兼容"
-  [ "${DEBUG:-0}" = "1" ] && printf '%s\n' "$out" >&2
-  # 平台与 ABI 对不上时给出可执行动作，而不是只说「失败了」：prebuilds 只覆盖
-  # linux/darwin/win32 × x64/arm64，其余平台只能本地编译，需要工具链
-  err "当前平台 $(uname -s)/$(uname -m)、Node $(node -v)。若为 uncommon 平台，请自行安装编译工具后执行："
-  err "  cd $MC_COMMANDER_DIR && npm rebuild better-sqlite3"
-  return 1
-}
-
-# 8. 安装 npm 依赖（配置国内镜像加速）
-#
-# 先停面板再动依赖：npm ci 的语义是先 rm -rf node_modules 再重建，
-# 期间旧进程还在服务，任何一次运行期懒加载（升级/部署服务里的 await import）
-# 都会撞上不存在的模块而崩掉——用户在升级窗口里正好点了那个功能就中招。
-# 只在「升级」时停（首次安装还没有服务在跑），装完由后面的启动步骤拉起。
-log "安装 npm 依赖..."
-
-# 升级路径：停掉正在跑的面板，给 npm ci 一个没有读者的窗口。
-# 服务由 systemd/pm2 托管，停掉不会影响已运行的 MC 实例（KillMode=process）。
-if [ -f "$MC_COMMANDER_DIR/package.json" ] && command -v systemctl &>/dev/null; then
-  if systemctl is-active --quiet mc-commander 2>/dev/null; then
-    log "停止面板服务（升级期间不对外服务，MC 实例不受影响）..."
-    systemctl stop mc-commander 2>/dev/null || true
-    # 升级中途失败时由 on_exit 把面板拉回来：停在停机状态等于「升级失败 = 面板消失」，
-    # 而用户看到的只是一条报错，不知道服务已经不再监听
-    PANEL_STOPPED=1
-  fi
-fi
-# 用 npm ci 而非 npm install：严格按 lock 重建依赖树；升级时先清旧 node_modules，
-# 避免「半新半旧」的依赖树被 systemd 拉起来（可复现是产物带 lock 的全部意义）
-#
-# 包本体也走国内镜像：npm 包默认从 registry.npmjs.org 跨境直连，冷缓存实测 16.5 s，
-# 走 npmmirror 是 2.5 s。lock 里的 resolved 是 registry.npmjs.org，而 npm 只对**默认**
-# registry 的地址做镜像改写，故必须显式 --registry 才生效；镜像站缺包或不可达时
-# 回退官方源，不让加速变成新的失败点。
-install_deps() {
-  local registry="$1"
-  # --ignore-scripts：跳过 npm 为 binding.gyp 隐式发起的 node-gyp rebuild——它编出来的
-  # 二进制运行时根本不加载（包内 prebuilds 优先），还要求目标机装整套编译工具链。
-  # 生产依赖里没有任何包需要 install 脚本（只有 macOS 专用的 optional 包 fsevents 有，
-  # 且它在 --omit=dev 下不参与），故跳过不会漏掉任何必要的构建步骤；
-  # 「真的能用」由紧随其后的 check_native_modules 实测，不是靠信任。
-  npm ci --omit=dev --ignore-scripts --registry="$registry"
-}
-if install_deps "https://registry.npmmirror.com"; then
-  :
-else
-  warn "国内镜像安装失败，改用官方源重试..."
-  install_deps "https://registry.npmjs.org" || {
-    err "npm 依赖安装失败（国内镜像与官方源均不可用）"
+for must in package.json package-lock.json src/index.js mc-schemas/dist/index.js; do
+  [ -f "$CANDIDATE_DIR/$must" ] && [ ! -L "$CANDIDATE_DIR/$must" ] || {
+    err "候选代码不完整：缺少 $must"
     exit 1
   }
+done
+CANDIDATE_VERSION=$(node -e 'const v=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version;if(typeof v!=="string"||!/^\d+\.\d+\.\d+$/.test(v))process.exit(1);process.stdout.write(v)' "$CANDIDATE_DIR/package.json")
+[ "$RESOLVED_TAG" = latest ] || [ "$RESOLVED_TAG" = "v$CANDIDATE_VERSION" ] || {
+  err "代码包版本 $CANDIDATE_VERSION 与目标 $RESOLVED_TAG 不一致"
+  exit 1
+}
+
+if [ -n "$EXISTING_DIR" ]; then
+  if [ ! -x "$UPDATE_SCRIPT" ] || ! guard_capable "$UPDATE_SCRIPT" ||
+     [ ! -x "$NODE_UPGRADE_SCRIPT" ] || ! node_upgrade_disabled "$NODE_UPGRADE_SCRIPT" ||
+     ! grep -qF ' --recover-request' "/etc/systemd/system/$UPDATE_UNIT" 2>/dev/null ||
+     [[ "$(systemctl show -p ExecStartPre --value "$PANEL_UNIT")" != *"$UPDATE_SCRIPT --check-start"* ]]; then
+    bootstrap_update "$OFFICIAL_ARCHIVE" "$VERSION" || { err '更新组件 bootstrap 未完成'; exit 1; }
+  fi
+  SUDO_UID=0 "$UPDATE_SCRIPT" --apply-archive "$TMP_TGZ" "$EXPECTED_SHA256" "v$CANDIDATE_VERSION"
+  exit 0
 fi
 
-# 跳过编译后必须验证二进制真能加载：这是 --ignore-scripts 的安全前提，
-# 不是可选的自检。
-#
-# 失败时不能只 exit：on_exit 见 PANEL_STOPPED=1 会把面板「恢复运行」，而此时盘上
-# 是新代码 + 装坏的依赖，拉起来只会立刻崩。故先回滚代码再退出——否则用户看到的
-# 是「升级失败 + 面板再也起不来」，比不升级更糟。
-if ! check_native_modules; then
-  restore_code_backup || true
+stage_trusted_helpers "$STAGING_ROOT" "$OFFICIAL_ARCHIVE" "$VERSION" \
+  panel-update.sh panel-removal.sh panel-migrate-data.sh panel-node-upgrade.sh || {
+  err '无法验证可用的官方 root helper；未写入安装目录'
+  exit 1
+}
+bash "$STAGING_ROOT/panel-update.sh" --public-entries "$CANDIDATE_DIR/public" >/dev/null || {
+  err '候选首页或声明的 JavaScript 入口不完整；未写入安装目录'
+  exit 1
+}
+
+# 初装的候选也不以 root 安装依赖或加载归档中提供的模块。
+prepare_install_candidate() {
+  local runtime_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  chmod -R u+rwX,go+rX "$CANDIDATE_DIR" && chmod 0777 "$CANDIDATE_DIR" &&
+    systemd-run --wait --collect --quiet --pipe \
+      -p DynamicUser=yes -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes \
+      -p PrivateTmp=yes -p PrivateDevices=yes -p RestrictSUIDSGID=yes -p RestrictNamespaces=yes -p RuntimeMaxSec=450s \
+      -p "BindPaths=$CANDIDATE_DIR:/tmp/mcs-candidate" -p WorkingDirectory=/tmp/mcs-candidate \
+      /usr/bin/env -i "PATH=$runtime_path" HOME=/tmp /bin/bash -euc '
+        # npm 按路径区分两层配置，不能让 userconfig 和 globalconfig 共用同一文件。
+        (umask 077; : > /tmp/mcs-user.npmrc; : > /tmp/mcs-global.npmrc)
+        npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+          --userconfig=/tmp/mcs-user.npmrc --globalconfig=/tmp/mcs-global.npmrc \
+          --registry=https://registry.npmjs.org
+        node -e '\''const D=require("better-sqlite3");const db=new D(":memory:");db.exec("create table t(a)");db.prepare("insert into t values(1)").run();if(db.prepare("select a from t").get().a!==1)process.exit(1);db.close()'\''
+      ' </dev/null
+}
+if ! prepare_install_candidate; then
+  err "候选 npm 安装或 SQLite 读写失败；未写入安装目录"
   exit 1
 fi
+
+if [ -n "$RESUME_UNIT" ]; then
+  systemctl stop "$PANEL_UNIT"
+  state=$(systemctl show -p ActiveState --value "$PANEL_UNIT")
+  pid=$(systemctl show -p MainPID --value "$PANEL_UNIT")
+  if [[ "$state" != inactive && "$state" != failed ]] || [ "$pid" != 0 ]; then
+    err '不能确认未完成的面板已停止；未替换代码'
+    exit 1
+  fi
+elif pgrep -f -- "$MC_COMMANDER_DIR/src/index.js" >/dev/null 2>&1; then
+  err '发现未由 systemd 托管的面板，未替换代码'
+  exit 1
+fi
+# 此标记由 root 保管；首装被中断后可识别并完成自己的安装。
+if [ "$RESUMING_INSTALL" -eq 0 ]; then
+  printf '%s\n' "$MC_COMMANDER_DIR" > "$STAGING_ROOT/pending"
+  mv -T -- "$STAGING_ROOT/pending" "$INSTALL_PENDING"
+  sync -f -- "$REMOVAL_LIB_DIR"
+fi
+mkdir -p "$MC_COMMANDER_DIR"
+chown -h root:root -- "$MC_COMMANDER_DIR"
+chmod 0755 -- "$MC_COMMANDER_DIR"
+if [ -L "$MC_COMMANDER_DIR/.env" ] || [ -L "$MANIFEST" ] || [ -L "$MC_COMMANDER_DIR/var" ]; then
+  err '拒绝写入有链接的配置、清单或运行目录'
+  exit 1
+fi
+mkdir -p "$MC_COMMANDER_DIR/var"/{servers,data,backups}
+if [ -s "$MANIFEST_STAGING" ]; then cat "$MANIFEST_STAGING" >> "$MANIFEST"; fi
+touch "$MANIFEST"
+MANIFEST_READY=1
+for entry in "${INSTALL_CODE[@]}"; do
+  if [ -e "$CANDIDATE_DIR/$entry" ]; then
+    rm -rf -- "$MC_COMMANDER_DIR/$entry"
+    cp -aT -- "$CANDIDATE_DIR/$entry" "$MC_COMMANDER_DIR/$entry"
+  fi
+done
+cd "$MC_COMMANDER_DIR"
+log "探测服务器地址..."
+read -r PUBLIC_IP_DETECTED PUBLIC_IP_SOURCE <<<"$(get_public_ip)"
+case "$PUBLIC_IP_SOURCE" in
+  metadata|nic) ;;
+  *) PUBLIC_IP_DETECTED="" ;;
+esac
 
 # 9. 生成/读取 .env 配置（API Key 首次部署自动生成，更新时保留原有Key）
 # .env 只落 API_KEY_HASH（SHA-256 摘要）；明文既不落盘也不打印，需要时在面板里重新生成
@@ -1782,23 +1699,6 @@ log "启动 MC_Commander 后端..."
 check_port_free "$SERVER_PORT"
 
 if command -v systemctl &>/dev/null; then
-  # 同机第二份安装会静默顶掉第一份：unit 名与专用用户都是全局唯一的，而安装目录可覆盖。
-  # 直接覆盖会让上一份部署变成「目录还在、服务已指向别处」的孤儿，用户以为两份都在跑。
-  # 判据取 unit 的 WorkingDirectory（不是「目录是否存在」——同一目录重装/升级是正常路径）。
-  EXISTING_UNIT=/etc/systemd/system/mc-commander.service
-  if [ -f "$EXISTING_UNIT" ]; then
-    EXISTING_DIR=$(sed -n 's/^[[:space:]]*WorkingDirectory=//p' "$EXISTING_UNIT" | head -1)
-    if [ -n "$EXISTING_DIR" ] && [ "$EXISTING_DIR" != "$MC_COMMANDER_DIR" ]; then
-      err "这台机器上已有一套 MC_Commander 部署在 $EXISTING_DIR"
-      err "再装一份会顶掉它（服务名与运行用户都是全局唯一的），故本次已中止。"
-      err "要继续，请二选一："
-      err "  1) 先卸载旧的那套：sudo MC_COMMANDER_DIR=$EXISTING_DIR bash $0 --uninstall"
-      err "  2) 换一个安装目录并显式指定：sudo MC_COMMANDER_DIR=$MC_COMMANDER_DIR bash $0"
-      err "     （仍需先卸载旧的：服务名不随目录变）"
-      exit 1
-    fi
-  fi
-
   # 创建专用低权限运行用户（服务以 mc-commander 身份运行而非 root；25566 高位端口无需 root 权限）
   if ! id -u mc-commander &>/dev/null; then
     log "创建专用低权限用户 mc-commander..."
@@ -1806,11 +1706,7 @@ if command -v systemctl &>/dev/null; then
     useradd --system --home-dir "$MC_COMMANDER_DIR" --shell "$(command -v nologin || echo /usr/sbin/nologin)" mc-commander
     record_change "user-created" "mc-commander"
   fi
-  # 安装目录/数据目录属主交给该用户（服务运行需要读写 var/ 下的数据目录）
-  chown -R mc-commander:mc-commander "$MC_COMMANDER_DIR"
-  # .env 含 API Key，收紧权限为仅属主可读写
-  [ -f "$MC_COMMANDER_DIR/.env" ] && chmod 600 "$MC_COMMANDER_DIR/.env"
-  cat > /etc/systemd/system/mc-commander.service <<EOF
+  cat > "$STAGING_ROOT/$PANEL_UNIT" <<EOF
 [Unit]
 Description=MC_Commander Server
 After=network.target
@@ -1832,40 +1728,27 @@ Environment=NODE_ENV=production
 # 会把实例一并 SIGTERM 杀掉，使该语义失效
 KillMode=process
 WorkingDirectory=$MC_COMMANDER_DIR
-ExecStart=$(which node) src/index.js
+ExecStartPre=+/bin/bash $UPDATE_SCRIPT --check-start
+ExecStart=$(command -v node) src/index.js
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
+Alias=mc-commander.service
 EOF
-  record_change "systemd-unit" "/etc/systemd/system/mc-commander.service"
-
   # 彻底删除的执行单元：面板以 mc-commander 低权限运行，删不掉自己，
   # 故预置一个 root 权限、不自启、只能由面板触发的一次性单元。
   # 面板经 sudoers 白名单只允许 start 这一个单元，不能执行任意命令。
   #
-  # 脚本副本装到 root 独占目录：安装目录整体 chown 给了面板用户，root 执行的
-  # 脚本留在那儿就等于「面板只要能写文件就能改掉 root 要跑的代码」。
-  install -d -o root -g root -m 0755 "$REMOVAL_LIB_DIR"
-  install -o root -g root -m 0755 \
-    "$MC_COMMANDER_DIR/src/services/panel-removal.sh" "$REMOVAL_SCRIPT"
+  # 下载载荷只提供低权限运行的面板，root 副本从权威入口单独取得。
+  install -o root -g root -m 0755 "$STAGING_ROOT/panel-removal.sh" "$REMOVAL_SCRIPT"
   record_change "removal-lib" "$REMOVAL_SCRIPT"
-
-  # 自更新脚本同样装到 root 独占目录：它要停面板、换代码、重建依赖，
-  # 留在面板可写的位置等于「面板只要能改文件就能改掉 root 要跑的代码」。
-  install -o root -g root -m 0755 \
-    "$MC_COMMANDER_DIR/src/services/panel-update.sh" "$UPDATE_SCRIPT"
+  install -o root -g root -m 0755 "$STAGING_ROOT/panel-update.sh" "$UPDATE_SCRIPT"
   record_change "update-lib" "$UPDATE_SCRIPT"
-
-  # 数据目录迁移脚本同样 root 独占：它要停实例、搬世界存档、改 .env。
-  install -o root -g root -m 0755 \
-    "$MC_COMMANDER_DIR/src/services/panel-migrate-data.sh" "$MIGRATE_SCRIPT"
+  install -o root -g root -m 0755 "$STAGING_ROOT/panel-migrate-data.sh" "$MIGRATE_SCRIPT"
   record_change "migrate-lib" "$MIGRATE_SCRIPT"
-
-  # 运行环境升级脚本同样 root 独占：它要换 /usr/local/bin 下的软链。
-  install -o root -g root -m 0755 \
-    "$MC_COMMANDER_DIR/src/services/panel-node-upgrade.sh" "$NODE_UPGRADE_SCRIPT"
+  install -o root -g root -m 0755 "$STAGING_ROOT/panel-node-upgrade.sh" "$NODE_UPGRADE_SCRIPT"
   record_change "node-upgrade-lib" "$NODE_UPGRADE_SCRIPT"
   cat > /etc/systemd/system/mc-commander-removal.service <<EOF
 [Unit]
@@ -1896,27 +1779,8 @@ ExecStart=/bin/bash $REMOVAL_SCRIPT --keep-data
 EOF
   record_change "systemd-unit" "/etc/systemd/system/mc-commander-removal-keep.service"
 
-  # 自更新单元：固定名，目标 tag 经请求文件传。
-  #
-  # 不能用模板单元（@）：sudoers 的 command 参数里禁止通配符，实测整份文件会因
-  # `wildcards are not allowed in command arguments` 被拒载——那会让白名单里的
-  # 停止/删除/更新/迁移一起失效。固定名才能被精确授权。
-  cat > /etc/systemd/system/mc-commander-update.service <<EOF
-[Unit]
-Description=MC Commander self update
-After=network.target
-
-[Service]
-Type=oneshot
-# root：要换 /usr/local/lib 下的脚本副本、chown 安装目录、重启面板服务
-User=root
-Environment=MC_COMMANDER_DIR=$MC_COMMANDER_DIR
-Environment=UPDATE_REQUEST=$MC_COMMANDER_DIR/.update-request
-ExecStart=/bin/bash $UPDATE_SCRIPT
-# 更新最长 10 分钟：下载 + npm ci + 重启验证；超时按失败处理并回滚
-TimeoutStartSec=600
-EOF
-  record_change "systemd-unit" "/etc/systemd/system/mc-commander-update.service"
+  write_update_unit "/etc/systemd/system/$UPDATE_UNIT"
+  record_change "systemd-unit" "/etc/systemd/system/$UPDATE_UNIT"
 
   # 数据目录迁移单元：固定名、参数从面板侧写好的文件读。
   #
@@ -1964,65 +1828,53 @@ EOF
   # stop 必须显式授权：面板以 mc-commander 身份运行，systemctl stop 默认要交互式认证，
   # 面板内点「停用面板」会以退出码 1 失败（Interactive authentication required），
   # 而 API 早已回了成功——用户以为停了，实际还在跑。
-  cat > /etc/sudoers.d/mc-commander <<EOF
-mc-commander ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block mc-commander-removal.service, /usr/bin/systemctl start --no-block mc-commander-removal-keep.service, /usr/bin/systemctl stop mc-commander.service, /usr/bin/systemctl start --no-block mc-commander-update.service, /usr/bin/systemctl start --no-block mc-commander-migrate.service, /usr/bin/systemctl start --no-block mc-commander-node.service
-EOF
+  write_panel_sudoers /etc/sudoers.d/mc-commander
   chmod 440 /etc/sudoers.d/mc-commander
   record_change "sudoers" "/etc/sudoers.d/mc-commander"
 
+  # 完整写好单元后才把安装目录交给低权限用户。
+  for entry in "${INSTALL_CODE[@]}"; do
+    [ ! -e "$MC_COMMANDER_DIR/$entry" ] || chmod -R a-s -- "$MC_COMMANDER_DIR/$entry"
+  done
+  chmod 600 -- "$MC_COMMANDER_DIR/.env"
+  chown -hR -P -- mc-commander:mc-commander "$MC_COMMANDER_DIR"
+  install_text_file "$STAGING_ROOT/$PANEL_UNIT" "$SYSTEMD_UNIT" 0644
+  record_change "systemd-unit" "$SYSTEMD_UNIT"
   systemctl daemon-reload
-  systemctl enable mc-commander
-  # 面板停机不停实例：重启后面板按 pid 文件接管运行态，
-  # 但接管实例的控制台管道不可恢复——命令需 RCON，无 RCON 的实例只能强制终止
-  if pgrep -f 'servers/.*/server\.jar' >/dev/null 2>&1; then
-    warn "检测到运行中的 MC 实例：面板重启后将自动接管（运行态恢复，日志从接管时刻起）"
-    warn "接管实例的命令需启用 RCON；未启用 RCON 的实例将只能强制终止"
-  fi
-  systemctl restart mc-commander
-  # 服务已重新拉起，升级窗口结束：清掉中断恢复钩子，避免正常退出时再动一次服务
-  PANEL_STOPPED=0
-  log "已注册并启动 systemd 服务: mc-commander（以专用低权限用户 mc-commander 运行）"
-elif command -v pm2 &>/dev/null; then
-  # pm2 分支同样显式设置 NODE_ENV=production，使错误掩码/密钥校验等门控行为确定化
-  NODE_ENV=production pm2 start src/index.js --name mc-commander
-  pm2 save
-  log "已通过 pm2 启动服务（NODE_ENV=production）"
-else
-  warn "未检测到 systemd/pm2，使用 nohup 后台运行（重启后需手动启动）"
-  warn "当前将以 root 运行服务，建议改用 systemd 并配置专用低权限用户后重新启动"
-  NODE_ENV=production nohup node src/index.js > "$MC_COMMANDER_DIR/server.log" 2>&1 &
-  echo "$!" > "$MC_COMMANDER_DIR/server.pid"
-  log "已通过 nohup 启动，PID: $(cat "$MC_COMMANDER_DIR/server.pid")"
+  systemctl enable "$PANEL_UNIT"
+  bash "$UPDATE_SCRIPT" --start-install
+  log "已注册并启动 systemd 服务（专用低权限用户 mc-commander）"
 fi
 
 # 判断本次安装的面板是否真的在服务：成功返回 0，并把「端口实际答出的版本」写进 SEEN_VERSION。
 # 只判 2xx 会把旧版本面板、或任何占住该端口的进程认成本次安装成功。
 wait_until_ready() {
-  local body seen deadline
+  local body seen deadline proto origin
   SEEN_VERSION=""
   RESPONDED=0
   SERVICE_STATE=""
-  INSTALLED_VERSION=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-    "$MC_COMMANDER_DIR/package.json" 2>/dev/null | head -1 || true)
+  INSTALLED_VERSION="$CANDIDATE_VERSION"
   deadline=$((SECONDS + ${READY_TIMEOUT:-30}))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    # --max-time：对端 accept 却不回包时，无超时的 curl 会让整个等待卡在第 1 轮
-    if body=$(curl -sf --max-time 3 "http://localhost:$SERVER_PORT/health" 2>/dev/null); then
+    for proto in http https; do
+      origin="$proto://localhost:$SERVER_PORT"
+      body=$(curl -q -ksf --noproxy '*' --max-time 2 "$origin/health") || continue
       RESPONDED=1
-      seen=$(printf '%s' "$body" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true)
+      seen=$(printf '%s' "$body" | node -e '
+        try {
+          const data=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+          if (data.status !== "ok" || data.data?.status !== "ok" || typeof data.data.version !== "string") process.exit(1);
+          process.stdout.write(data.data.version);
+        } catch { process.exit(1); }
+      ') || continue
       SEEN_VERSION="$seen"
-      # 磁盘读不到版本号时退回「有响应即就绪」：此时没有可比对的基准
-      if [ -z "$INSTALLED_VERSION" ] || [ "$seen" = "$INSTALLED_VERSION" ]; then
-        # 版本对上了还不够：unit 崩溃重启期间旧进程照样答这个端口，此时「重启成功」是假的
-        if ! command -v systemctl &>/dev/null; then
-          return 0
-        fi
-        SERVICE_STATE=$(systemctl is-active mc-commander 2>/dev/null || true)
-        if [ "$SERVICE_STATE" = "active" ]; then
-          return 0
-        fi
+      [ "$seen" = "$INSTALLED_VERSION" ] || continue
+      SERVICE_STATE=$(systemctl is-active mc-commander.service 2>/dev/null || true)
+      if [ "$SERVICE_STATE" = active ] &&
+         bash "$UPDATE_SCRIPT" --probe-public "$CANDIDATE_DIR/public" "$origin" "$STAGING_ROOT/http-body"; then
+        return 0
       fi
-    fi
+    done
     sleep 1
   done
   return 1
@@ -2044,8 +1896,7 @@ if ! wait_until_ready; then
   elif [ "$RESPONDED" -eq 1 ] && [ -z "$SEEN_VERSION" ]; then
     echo "端口 $SERVER_PORT 上有程序应答，但读不出版本号，无法确认它就是本次安装的面板。"
   elif [ "$RESPONDED" -eq 1 ]; then
-    echo "端口 $SERVER_PORT 上确实是本次安装的面板（v$SEEN_VERSION），但它没有稳定运行。"
-    echo "面板服务此刻的状态是「${SERVICE_STATE:-未知}」——正在反复崩溃重启。"
+    echo "版本 v$SEEN_VERSION 已响应，但面板服务状态（${SERVICE_STATE:-未知}）或首页/JavaScript 入口校验不通过。"
   else
     echo "端口 $SERVER_PORT 上没有任何程序响应。"
   fi
@@ -2059,7 +1910,7 @@ if ! wait_until_ready; then
     fi
   fi
   if command -v systemctl &>/dev/null; then
-    SVC_STATE=$(systemctl is-active mc-commander 2>/dev/null || true)
+    SVC_STATE=$(systemctl is-active mc-commander.service 2>/dev/null || true)
     echo "面板服务状态：${SVC_STATE:-未知}"
   fi
   echo ""
@@ -2069,7 +1920,7 @@ if ! wait_until_ready; then
   else
     echo "  1. 让开端口后手动启动：cd $MC_COMMANDER_DIR && node src/index.js"
   fi
-  echo "  2. 也可以重新运行同一条部署命令，已下载的代码与配置都会保留"
+  echo "  2. 排除上述问题后，可以重新运行部署命令。"
   if command -v journalctl &>/dev/null; then
     echo "  3. 需要更多线索时看日志：sudo journalctl -u mc-commander -n 50 --no-pager"
   else
@@ -2082,29 +1933,14 @@ if ! wait_until_ready; then
     echo "SETUP_TOKEN 已生成，设密时仍需粘贴，请先保存："
     echo "  $SETUP_TOKEN"
   fi
-  # 升级失败要退回旧版本：只报「起不来」而把新代码留在盘上，用户重跑还是同一个
-  # 坏现场。回滚后服务回到升级前的版本，用户至少还有一个能用的面板。
-  restore_code_backup
-  echo ""
+  systemctl stop "$PANEL_UNIT" || warn "无法停止未就绪的面板；请检查单元状态"
   exit 1
 fi
+sync -f -- "$MC_COMMANDER_DIR" "$SYSTEMD_UNIT"
+rm -f -- "$INSTALL_PENDING"
+sync -f -- "$REMOVAL_LIB_DIR"
 log "服务已就绪（端口 $SERVER_PORT，版本 $SEEN_VERSION）"
-
-# 版本跃迁要说出来：用户重跑安装命令的目的就是换版本，只说「服务已就绪」等于
-# 让他自己去关于页核对。首次安装与同版本重跑分别有各自的说法。
-if [ -z "$PREVIOUS_VERSION" ]; then
-  log "本次为首次安装，版本 v$SEEN_VERSION"
-elif [ "$PREVIOUS_VERSION" = "$SEEN_VERSION" ]; then
-  log "版本未变（v$SEEN_VERSION），本次只重装了运行环境"
-else
-  log "版本已从 v$PREVIOUS_VERSION 升级到 v$SEEN_VERSION"
-fi
-
-# 升级成功后清掉回滚副本：留着会让下次升级把「上上次」的代码当成回退目标
-if [ -n "${CODE_BACKUP:-}" ] && [ -d "$CODE_BACKUP" ]; then
-  rm -rf "$CODE_BACKUP"
-  CODE_BACKUP=""
-fi
+log "本次为首次安装，版本 v$SEEN_VERSION"
 
 # 12. 输出部署信息
 # 用户在自己电脑的浏览器里打开面板，故 localhost 对他无意义（那指向他自己的电脑）。

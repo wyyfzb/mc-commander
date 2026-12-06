@@ -1,456 +1,787 @@
 name: Release
 
-# 三个入口共用下方同一套构建逻辑：
-#   workflow_call  —— release-please.yml 同 run 调用的正常路径
-#   push: tags     —— 人工直接推 tag（release-please 的 tag 由 API 创建，不触发 push 事件）
-#   workflow_dispatch —— 补跑兜底：某个 tag 的产物没构建成功时，从 main 手动指定 tag 重跑
-# 产物名固定为 mc-commander-server.tar.gz（不含 tag），使 releases/latest/download/<asset>
-# 可用，部署脚本因而能把默认版本设为 latest 而无需预知 tag。
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: '补跑的 tag 名（如 v0.6.0），必须已存在且与三包 version 一致。仅用于该 tag 的产物尚未成功构建时——已发布成功的 tag 在 Immutable Releases 下资产不可覆盖，重跑会失败'
+        description: '已存在的稳定版本 tag（如 v0.18.1）；从 main 补跑'
         required: true
         type: string
       sync_only:
-        description: '只同步产物到 Gitee、不重新构建（用于给已发布版本补产物：重跑构建会因 Immutable Releases 失败）'
-        required: false
+        description: '仅同步已公开的不可变版本到 Gitee'
+        default: false
+        type: boolean
+      promote_only:
+        description: '仅核验已公开的不可变版本，并在版本和提交均向前时设为 latest'
         default: false
         type: boolean
   workflow_call:
     inputs:
       tag:
-        description: 'release-please 本次创建的 tag 名'
         required: true
         type: string
-      # 显式声明而非依赖「未声明即空」：正常发版必须构建，声明成 default false 语义明确，
-      # 也避免 job 级 if 引用未声明输入时的行为歧义
+      release_sha:
+        required: true
+        type: string
       sync_only:
-        description: '只同步产物到 Gitee、不构建（正常发版恒为 false）'
-        required: false
         default: false
         type: boolean
+      promote_only:
+        default: false
+        type: boolean
+    secrets:
+      GITEE_TOKEN:
+        required: false
 
-# 双入口 + 重试可能并发打到同一个 release 上；发布动作不可中断，故排队而不取消
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  group: release-tag-${{ inputs.tag }}
+  queue: max
 
-permissions:
-  contents: write
+permissions: {}
+
+env:
+  ASSET: mc-commander-server.tar.gz
+  SUMS: SHA256SUMS.txt
+  STABLE_TAG: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
 jobs:
-  build:
-    name: 构建发布产物
+  preflight:
+    name: 核验发布目标与主干检查
     runs-on: ubuntu-latest
-    # sync_only 路径下刻意跳过：给「已发布」的版本补产物时重跑构建会走到
-    # gh release upload --clobber，而 Immutable Releases 下已发布资产不可增删改 ⇒ 必然失败。
-    # 其余入口（push tag / workflow_call）该输入为空，条件为真，构建照常。
-    if: ${{ inputs.sync_only != true }}
-    # TAG_REF：push tag 事件 = tag 名；dispatch / workflow_call 补跑 = 入参 tag
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      tag_ref: ${{ steps.target.outputs.tag_ref }}
+      tag_object: ${{ steps.target.outputs.tag_object }}
+      sha: ${{ steps.target.outputs.sha }}
     env:
-      TAG_REF: ${{ inputs.tag || github.ref_name }}
+      TAG: ${{ inputs.tag }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+      SYNC_ONLY: ${{ inputs.sync_only }}
+      PROMOTE_ONLY: ${{ inputs.promote_only }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 解析完整 tag 引用及提交
+        id: target
+        shell: bash
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main ]] || fail '发布和镜像补跑必须从 main 触发。'
+          [[ "$TAG" =~ $STABLE_TAG ]] || fail 'tag 必须是稳定版本 vX.Y.Z，各段不得有前导零。'
+          [[ "$SYNC_ONLY" != true || "$PROMOTE_ONLY" != true ]] || fail '不能同时补镜像和确认稳定发布。'
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              [[ "$SYNC_ONLY" != true && "$PROMOTE_ONLY" != true && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] \
+                || fail '自动发版必须使用 Release Please 回执中的提交。'
+              ;;
+            workflow_dispatch) ;;
+            *) fail '不支持此发布入口。' ;;
+          esac
+          api="repos/$GITHUB_REPOSITORY"
+          ref="refs/tags/$TAG"
+          object=$(timeout 20s gh api "$api/git/ref/tags/$TAG" | jq -ec --arg ref "$ref" 'select(.ref == $ref) | .object')
+          tag_object=$(jq -er '.sha | select(test("^[0-9a-f]{40}$"))' <<< "$object")
+          # 附注 tag 可以指向另一层 tag；构建必须固定到剥离后的提交。
+          for ((i=0; i<16; i++)); do
+            sha=$(jq -er '.sha | select(test("^[0-9a-f]{40}$"))' <<< "$object")
+            case "$(jq -r '.type' <<< "$object")" in
+              commit) break ;;
+              tag) object=$(timeout 20s gh api "$api/git/tags/$sha" | jq -ec '.object') ;;
+              *) fail 'tag 最终指向的不是 Git 提交。' ;;
+            esac
+          done
+          [[ "$(jq -r '.type + ":" + .sha' <<< "$object")" == "commit:$sha" ]] || fail '未能解析 tag 的 peeled SHA。'
+          if [[ "$GITHUB_EVENT_NAME" == push && "$sha" != "$RELEASE_SHA" ]]; then
+            fail 'tag 的 peeled SHA 与 Release Please 回执不一致。'
+          fi
+          if [[ "$SYNC_ONLY" != true ]]; then
+            # Release Please 读取实时 main；触发工作流的 push 不一定是它处理的合并提交。
+            timeout 30s gh api --paginate "$api/commits/$sha/pulls?per_page=100" | jq -es \
+              --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
+                length > 0 and all(.[]; type == "array") and
+                ([.[][] | select(.merge_commit_sha == $sha and (.merged_at | type) == "string"
+                  and .base.ref == "main" and .base.repo.full_name == $repo
+                  and .head.ref == "release-please--branches--main" and .head.repo.full_name == $repo)] | length == 1)' \
+              >/dev/null || fail '没有找到与 tag 提交一致的已合并 Release PR。'
+          fi
+
+          visibility=$(timeout 60s gh api --paginate "$api/releases?per_page=100" | jq -ser --arg tag "$TAG" '
+            if length > 0 and all(.[]; type == "array") then
+              if any(.[][]; .tag_name == $tag and .draft == false) then "public" else "not-public" end
+            else error("无法确认 Release 公开状态") end')
+          if [[ "$SYNC_ONLY" == true ]]; then
+            [[ "$GITHUB_REPOSITORY" == wyyfzb/mc-commander ]] || fail 'sync_only 仅用于主仓库的 Gitee 镜像。'
+          fi
+          if [[ "$SYNC_ONLY" == true || "$PROMOTE_ONLY" == true ]]; then
+            [[ "$visibility" == public ]] || fail '补镜像或补设 latest 只接受已公开的 GitHub Release。'
+          else
+            [[ "$visibility" == not-public ]] || fail 'GitHub Release 已公开；只可补设 latest 或同步镜像，不重新构建。'
+          fi
+          if [[ "$SYNC_ONLY" != true ]]; then
+            main=$(timeout 20s gh api "$api/git/ref/heads/main" | jq -er '
+              select(.ref == "refs/heads/main" and .object.type == "commit") | .object.sha | select(test("^[0-9a-f]{40}$"))')
+            timeout 25s gh api "$api/compare/$sha...$main?per_page=1" | jq -e --arg sha "$sha" '
+              .merge_base_commit.sha == $sha and (.status == "ahead" or .status == "identical")' >/dev/null \
+              || fail 'tag 提交必须属于 main 的提交历史。'
+          fi
+          if [[ "$SYNC_ONLY" != true ]]; then
+            # 组包或复验已公开资产时，冒烟工具必须来自 tag 对应的提交。
+            tree_sha=$(timeout 20s gh api "$api/git/commits/$sha" | jq -er --arg sha "$sha" '
+              select(.sha == $sha) | .tree.sha | select(test("^[0-9a-f]{40}$"))') \
+              || fail '无法确认 tag 提交的 Git 树；请从 main 补跑同一 tag。'
+            missing=$(timeout 25s gh api "$api/git/trees/$tree_sha?recursive=1" | jq -r --arg tree "$tree_sha" '
+              if .sha != $tree or .truncated != false or (.tree | type) != "array" then error("Git 树不完整") else
+                [.tree[] | select(.type == "blob" and (.mode == "100644" or .mode == "100755")) | .path] as $files
+                | ($ARGS.positional - $files) | join("、") end' --args \
+              tools/deploy/stage-payload.mjs tools/deploy/release-smoke.mjs tools/ci/audit-production.mjs) \
+              || fail '无法完整核验 tag 的发布工具；未构建或发布。'
+            [[ -z "$missing" ]] || fail "不支持补发 $TAG：该提交缺少常规文件 $missing。请经 main 合入所需改动，用包含发布工具的新版本正常发版；不要移动此 tag。"
+            repo_visibility=$(timeout 20s gh api "$api" | jq -er '.visibility | select(type == "string")') \
+              || fail '无法核验仓库可见性；未发布。'
+            [[ "$repo_visibility" == public ]] || fail '发版要求匿名核验公共下载；不支持非公开仓库。'
+          fi
+          printf 'tag_ref=%s\ntag_object=%s\nsha=%s\n' "$ref" "$tag_object" "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: 等待同一提交的 CI 和 CodeQL push 检查
+        if: inputs.sync_only != true
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+        shell: bash
+        run: |
+          deadline=$((SECONDS + 1200))
+          while (( SECONDS < deadline )); do
+            ready=0
+            for workflow in ci.yml codeql.yml; do
+              if ! runs=$(timeout 20s gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$SHA&per_page=100"); then
+                echo "::warning::暂时无法查询 $workflow 的主干检查。"
+                continue
+              fi
+              state=$(jq -er --arg sha "$SHA" '
+                .workflow_runs | if type != "array" then error("无法读取检查列表") else
+                map(select(.event == "push" and .head_branch == "main" and .head_sha == $sha))
+                | max_by(.id)
+                | if . == null then "等待创建" elif .status != "completed" then "等待完成"
+                  else (.conclusion // "未知结论") end end' <<< "$runs")
+              case "$state" in
+                success) ready=$((ready + 1)) ;;
+                等待创建|等待完成) echo "$workflow：$state" ;;
+                *) echo "::error::$workflow 的 main push 检查未成功（$state）：$SHA"; exit 1 ;;
+              esac
+            done
+            if (( ready == 2 && SECONDS < deadline )); then exit 0; fi
+            sleep 15
+          done
+          echo "::error::等待 $SHA 的 CI 和 CodeQL 主干 push 检查超时；未发布。"
+          exit 1
+
+  build:
+    name: 构建最终发布包
+    needs: preflight
+    if: inputs.sync_only != true && inputs.promote_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+      artifact_digest: ${{ steps.artifact.outputs.artifact-digest }}
+      tar_digest: ${{ steps.package.outputs.tar_digest }}
+      sums_digest: ${{ steps.package.outputs.sums_digest }}
+    steps:
+      # runner 只检出可信工作流对应的提交；目标 tag 在无 Actions 凭据的容器中取源码。
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 隔离构建并核验发布包摘要
+        id: package
+        env:
+          SHA: ${{ needs.preflight.outputs.sha }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/release-package"
+          bash tools/deploy/release-sandbox.sh build "$GITHUB_REPOSITORY" "$SHA" "$TAG" "$out"
+          cd "$out" || exit 1
+          sha256sum --text "$ASSET" > "$SUMS"
+          read -r tar_digest _ < "$SUMS"
+          read -r sums_digest _ < <(sha256sum "$SUMS")
+          printf 'artifact_name=release-%s-%s\ntar_digest=%s\nsums_digest=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$tar_digest" "$sums_digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        id: artifact
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: |
+            ${{ runner.temp }}/release-package/mc-commander-server.tar.gz
+            ${{ runner.temp }}/release-package/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  smoke:
+    name: 发布包冒烟（${{ matrix.arch }}）
+    needs: [preflight, build]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG_REF }}
-
-      - uses: actions/setup-node@v7
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
         with:
-          node-version: 24
-          cache: npm
-          # workspace 根只有一份 lock（包级 lock 不再存在）：路径必须指向它，
-          # 指错会让 setup-node 直接失败（"paths were not resolved"）而整个发版构建中止
-          cache-dependency-path: package-lock.json
-
-      # 版本链校验（发布卫生）：产物 = tag 指向的提交构建，要求 tag → 仓库 → 产物三者一致。
-      # 三包由 release-please 的 extra-files 同步 bump，任一侧漂移都会发布出版本号错配的产物，
-      # 故在构建前即中止
-      - name: 校验 tag 与三包 version 一致
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release-package
+          merge-multiple: true
+      - name: 核验摘要并隔离运行压缩包冒烟
         env:
-          REF_NAME: ${{ env.TAG_REF }}
+          SHA: ${{ needs.preflight.outputs.sha }}
+          TAG: ${{ inputs.tag }}
+          TAR_DIGEST: ${{ needs.build.outputs.tar_digest }}
+          SUMS_DIGEST: ${{ needs.build.outputs.sums_digest }}
+        shell: bash
         run: |
-          node <<'EOF'
-          const fs = require('fs');
-          const expect = process.env.REF_NAME.replace(/^v/, '');
-          const paths = [
-            'apps/server/package.json',
-            'apps/web/package.json',
-            'apps/schemas/package.json',
-          ];
-          const bad = paths.filter((p) => JSON.parse(fs.readFileSync(p, 'utf8')).version !== expect);
-          if (bad.length) {
-            console.error(`版本链不一致：tag=${process.env.REF_NAME}，三包 version 应为 ${expect}`);
-            bad.forEach((p) => console.error(`  ${p}: ${JSON.parse(fs.readFileSync(p, 'utf8')).version}`));
-            console.error(`请先 bump 三包 version 至 ${expect} 并合并，再打 tag ${process.env.REF_NAME}`);
-            process.exit(1);
-          }
-          console.log(`版本链校验通过: tag ${process.env.REF_NAME} ↔ 三包 version ${expect}`);
-          EOF
+          bash tools/deploy/release-sandbox.sh smoke "$GITHUB_REPOSITORY" "$SHA" "$TAG" \
+            "$RUNNER_TEMP/release-package" "$TAR_DIGEST" "$SUMS_DIGEST"
 
-      # 三个包的依赖都在根一次装齐（根 lock 是唯一事实源）
-      # --ignore-scripts：与用户机部署脚本走同一条安装路径——用户机上同样不装编译工具链，
-      # 靠包内 prebuilds 运行。这里若允许编译，发布前的 sanity check 就验证不了
-      # 用户真正会遇到的那条路。
-      - name: 安装依赖（workspace 根）
-        run: npm ci --ignore-scripts
-
-      # 产物组成的唯一声明处就是这一步调用的脚本：白名单（默认拒绝）+ 前端与契约包产物
-      # 现场构建注入 + 依赖改写 + lock 生成，产物里出现白名单外的文件即 fail-closed。
-      # 本地直传打包调用的是同一个脚本，故不存在两份产物清单。
-      - name: 组装发布载荷
-        run: node tools/deploy/stage-payload.mjs --out .staging
-
-      # 按用户解包后的流程真装一次并起进程：产物缺失/依赖悬空这类问题只在安装期暴露，
-      # 构建期检查看不见，故发布前必须实测「装得上、起得来」。
-      - name: 发布前 sanity check
-        run: |
-          cd .staging
-          npm ci --omit=dev --ignore-scripts
-          node -e "const schemas = require('@mc-commander/schemas'); const keys = Object.keys(schemas); if (!keys.length) throw new Error('schemas 加载为空对象'); console.log('sanity check 通过: @mc-commander/schemas 加载成功，' + keys.length + ' 个导出')"
-          # 原生模块必须能真加载：部署脚本跳过 node-gyp 后靠的就是包内 prebuilds，
-          # 这条断言与部署脚本的 check_native_modules 同口径
-          node -e "const D=require('better-sqlite3');const db=new D(':memory:');db.exec('create table t(a)');db.prepare('insert into t values(1)').run();if(db.prepare('select a from t').get().a!==1)throw new Error('读写结果不符');db.close();console.log('sanity check 通过: better-sqlite3 预编译产物可加载')"
-
-      # 资产名不含 tag：部署脚本用 releases/latest/download/<asset> 取最新版，
-      # 该地址无法预知 tag，故名字必须固定
-      - name: 打包 tarball
-        run: |
-          tar -czf mc-commander-server.tar.gz \
-            --exclude=node_modules --exclude=var --exclude=.env \
-            -C .staging .
-
-      - name: 产物敏感排除自检
-        run: |
-          LEAKS=$(tar -tzf mc-commander-server.tar.gz | grep -E '(^|/)(node_modules|var|\.env|tests|coverage)(/|$)|tsbuildinfo' || true)
-          if [ -n "$LEAKS" ]; then
-            echo "发现敏感路径进入发布产物："
-            echo "$LEAKS"
-            exit 1
-          fi
-          echo '敏感排除自检通过'
-
-      - name: 生成 SHA256SUMS
-        run: sha256sum mc-commander-server.tar.gz > SHA256SUMS.txt
-
-      # 发布分三步，顺序不可换：draft 阶段上传（不受 immutable 约束）→ 全部资产就位 → 才发布。
-      # 一旦发布，immutable 生效，资产不可增删改；若在资产未齐时发布，这个版本就永久残缺。
-      # 正常路径下 release-please 已建好 draft release；补跑路径可能连 release 都没有，先补建。
-      - name: 确保 Release 存在
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$TAG_REF" >/dev/null 2>&1; then
-            echo "Release $TAG_REF 已存在"
-          else
-            echo "Release $TAG_REF 不存在，补建 draft"
-            gh release create "$TAG_REF" \
-              --draft \
-              --title "$TAG_REF" \
-              --notes "由 release.yml 兜底创建，见 CHANGELOG.md"
-          fi
-
-      # --clobber 让重试可覆盖上次半途上传的资产
-      - name: 上传产物到 draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG_REF" mc-commander-server.tar.gz SHA256SUMS.txt --clobber
-
-      - name: 发布（draft → published）
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$TAG_REF" --draft=false --latest
-
-  # Gitee 镜像产物同步（国内用户下载出路）
-  # 为什么是兄弟 job 而不是 on: release 触发的独立工作流：本 job 的上游 build 用
-  # ${{ github.token }} 执行 gh release edit，而「用 GITHUB_TOKEN 执行的动作所触发的事件
-  # 不会创建新的 workflow run」（GitHub 防递归机制）⇒ on: release 永远不会被触发。
-  # 必须同 run 内接续，且在 build 之后（资产刚发布、同源可取）。
-  #
-  # 失败隔离：build 不 needs 本 job，故 build 的结论在本 job 开始前就已定稿——
-  # Gitee 侧任何失败在结构上都不可能阻断 GitHub 发布；continue-on-error 让它不把 run 标红
-  # （避免误判成「发布失败」而重跑，重跑在 Immutable Releases 下是危险的）。
-  sync-gitee:
-    name: 同步产物到 Gitee Release
-    needs: build
+  publish:
+    name: 校验并公开 GitHub Release
+    needs: [preflight, build, smoke]
+    if: inputs.sync_only != true && inputs.promote_only != true
     runs-on: ubuntu-latest
-    continue-on-error: true
-    # 三件事：
-    # ① always() 必需——默认「上游被跳过则下游也跳过」，而 sync_only 路径下 build 正是被跳过的，
-    #    不加就永远补不上产物；
-    # ② 但只接受 success 或 skipped：build 真失败时不同步，否则会把一个残缺版本的产物推出去；
-    # ③ 限本仓库，fork 与未配置场景不噪声失败（job 内还有 token 空值静默跳过）。
-    if: ${{ always() && github.repository == 'wyyfzb/mc-commander' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    timeout-minutes: 15
     permissions:
-      contents: read # 只读 GitHub：产物从本仓库 Release 取，最小权限
-    env:
-      TAG_REF: ${{ inputs.tag || github.ref_name }}
-      GITEE_OWNER: wyyfzb
-      GITEE_REPO: mc-commander
+      actions: read
+      contents: write
     steps:
-      - name: 检查 GITEE_TOKEN 是否配置
-        id: cfg
+      - name: 下载同 run 的已验证产物
         env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-        run: |
-          # job 的 if 已限定本仓库，故这里取空只可能是 secret 被删或改名——不是 fork 场景。
-          # 静默跳过会让同步永久停摆且无人察觉，必须报错。
-          if [ -z "$GITEE_TOKEN" ]; then
-            echo "::error::未配置 GITEE_TOKEN，Gitee 产物同步无法进行"
-            echo "### 缺少 GITEE_TOKEN" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-
-      # Gitee 的仓库镜像有滞后（最小同步间隔数分钟），tag 未到就建 release 会失败。
-      # 轮询而非固定 sleep：多数情况下几秒内就绪，避免白等。
-      #
-      # 先探 API 再轮询：把「域名不可达/凭据失效」与「tag 还没同步」分开报，
-      # 否则真实原因会被「等了 30 分钟」掩盖，而这两类问题的处置完全不同。
-      - name: 等待 Gitee 侧 tag 同步
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-        run: |
-          set -uo pipefail
-          API="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO"
-          if ! curl -fsS --max-time 20 -H "Authorization: token $GITEE_TOKEN" "$API" >/dev/null 2>&1; then
-            echo "::error::Gitee API 不可达或凭据无效（不是 tag 未同步）"
-            echo "### Gitee API 不可达或凭据无效" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          for i in $(seq 1 30); do
-            if curl -sS --max-time 20 -H "Authorization: token $GITEE_TOKEN" \
-                 "$API/tags?per_page=100" \
-               | grep -qF "\"name\":\"$TAG_REF\""; then
-              echo "Gitee 侧 tag $TAG_REF 已就绪"
-              exit 0
-            fi
-            echo "等待 tag 同步… ($i/30)"
-            sleep 60
-          done
-          echo "::error::等待 30 分钟仍未在 Gitee 看到 tag $TAG_REF"
-          {
-            echo "### Gitee 镜像未同步 \`$TAG_REF\`"
-            echo ""
-            echo "镜像的 Pull 同步可能已停（凭据过期时整段静默失效）。处理："
-            echo "1. Gitee 仓库 → 镜像管理 → 更新 GitHub 凭据并手动触发一次同步"
-            echo "2. 同步完成后补产物：\`gh workflow run release.yml --ref main -f tag=$TAG_REF -f sync_only=true\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 1
-
-      - name: 同步产物与摘要到 Gitee Release
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          TAR_DIGEST: ${{ needs.build.outputs.tar_digest }}
+          SUMS_DIGEST: ${{ needs.build.outputs.sums_digest }}
+        shell: bash
         run: |
-          set -uo pipefail
-          API="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO"
-          AUTH="Authorization: token $GITEE_TOKEN"
-          # Gitee 的 API 与附件接口都会抖动，而 GitHub 给 run: 的默认 shell 是 `bash -e`：
-          # 未 guard 的 curl 一失败就会让脚本带着裸退出码中止。故统一带重试，
-          # 并按「必须成功 / 尽力而为」分别显式处理。
-          RETRY=(--retry 2 --retry-delay 5 --retry-all-errors)
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          for digest in "$ARTIFACT_DIGEST" "$TAR_DIGEST" "$SUMS_DIGEST"; do [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; done
+          url="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          timeout 30s gh api "$url" | jq -e --arg run "$GITHUB_RUN_ID" --arg digest "sha256:$ARTIFACT_DIGEST" '
+            (.workflow_run.id | tostring) == $run and .expired == false and .digest == $digest' >/dev/null
+          dir="$RUNNER_TEMP/release-package"
+          mkdir "$dir"
+          timeout 180s gh api "$url/zip" > "$dir/artifact.zip"
+          printf '%s  %s\n' "$ARTIFACT_DIGEST" "$dir/artifact.zip" | sha256sum --strict -c -
+          # 仅提取两个固定名称；写权 job 不读取仓库脚本，也不解开候选 tar。
+          members=$(unzip -Z1 "$dir/artifact.zip" | LC_ALL=C sort)
+          [[ "$members" == "$SUMS"$'\n'"$ASSET" ]]
+          unzip -p "$dir/artifact.zip" "$ASSET" > "$dir/$ASSET"
+          unzip -p "$dir/artifact.zip" "$SUMS" > "$dir/$SUMS"
+          printf '%s  %s\n' "$TAR_DIGEST" "$dir/$ASSET" "$SUMS_DIGEST" "$dir/$SUMS" | sha256sum --strict -c -
+          printf '%s  %s\n' "$TAR_DIGEST" "$ASSET" | cmp -s - "$dir/$SUMS"
 
-          # 取 release：存在则复用其 id，不存在才创建。
-          # 必须复用而非「存在就跳过」——已存在的 release 可能一个附件都没有
-          # （例如手工占位建的），跳过会让这个版本永远缺产物。
-          # || true：查询失败与「真的没有」都落到空串，随后按空串走创建/报错分支，
-          # 不把一次 API 抖动升级成裸退出码
-          RID=$(curl -sS "${RETRY[@]}" --max-time 30 -H "$AUTH" "$API/releases/tags/$TAG_REF" \
-                | jq -r 'if type=="object" and .id then .id else empty end' || true)
-
-          if [ -z "$RID" ]; then
-            echo "→ Gitee 侧无 $TAG_REF 的 release（或查询失败），尝试创建"
-            RID=$(curl -sS "${RETRY[@]}" --max-time 30 -X POST -H "$AUTH" \
-                    --data-urlencode "tag_name=$TAG_REF" \
-                    --data-urlencode "name=$TAG_REF" \
-                    --data-urlencode "body=详见仓库根 CHANGELOG.md 对应版本段落。" \
-                    --data-urlencode "target_commitish=main" \
-                    "$API/releases" | jq -r '.id // empty' || true)
-          else
-            # 已存在则修正占位名（手工建的可能是 "test" 之类），并保证 body 非空。
-            # 这一步是装饰性的：失败只告警，不能因此中断产物同步。
-            echo "→ 复用已有 release id=$RID，并规整 title"
-            curl -sS "${RETRY[@]}" --max-time 30 -X PATCH -H "$AUTH" \
-              --data-urlencode "name=$TAG_REF" \
-              --data-urlencode "body=详见仓库根 CHANGELOG.md 对应版本段落。" \
-              "$API/releases/$RID" >/dev/null \
-              || echo "::warning::规整 Gitee release title 失败（与产物无关，继续）"
-          fi
-          [ -n "$RID" ] || { echo "::warning::未能取得 Gitee release id"; exit 1; }
-          echo "Gitee release id=$RID"
-
-          failed=0
-          # 资产名与打包步骤保持一致
-          assets=(mc-commander-server.tar.gz SHA256SUMS.txt)
-          for f in "${assets[@]}"; do
-            # 从 GitHub Release 取资产（同 run 刚发布，同源、无跨境风险）
-            curl -fsSL --retry 3 --max-time 300 -o "/tmp/$f" \
-              "https://github.com/${{ github.repository }}/releases/download/$TAG_REF/$f" \
-              || { echo "::warning::GitHub 侧取 $f 失败"; failed=1; continue; }
-
-            # 幂等：同名附件先删再传（Gitee 附件可增删，重跑安全）。
-            # 同名可能**不止一条**（Gitee 允许重名：一次「查询失败 ⇒ 跳过删除 ⇒ 直接上传」
-            # 就会留下重复），故列出全部同名 id 逐个删除，否则重复会随每次重跑累积。
-            OLDS=$(curl -sS "${RETRY[@]}" --max-time 30 -H "$AUTH" \
-                     "$API/releases/$RID/attach_files?per_page=100" \
-                   | jq -r --arg n "$f" '.[] | select(.name==$n) | .id' || true)
-            if [ -z "$OLDS" ]; then
-              echo "::notice::未查到同名旧附件（或查询失败），直接上传 $f"
-            else
-              mapfile -t olds <<< "$OLDS"
-              for old in "${olds[@]}"; do
-                curl -sS "${RETRY[@]}" --max-time 30 -X DELETE -H "$AUTH" \
-                  "$API/releases/$RID/attach_files/$old" >/dev/null \
-                  || echo "::warning::删除同名旧附件 $f（id=$old）失败"
-              done
-              echo "已清理同名旧附件 $f：${#olds[@]} 条"
-            fi
-
-            # 上传必须自带重试：跨境上传会在超时或 reset 上半途失败，留下残缺镜像。
-            # curl 默认只重试它认定的「瞬时错误」，故显式加 --retry-all-errors；
-            # 幂等由上面的「先删同名附件」保证。
-            # --http1.1 + 关掉 Expect: 100-continue：curl 对大 body 会先发 100-continue 等应答，
-            # 配 HTTP/2 在跨境链路上会卡在「连响应都没开始」的状态。
-            # --max-time 给到 30 分钟：curl 那句 “0 bytes received” 对 POST 而言往往只是
-            # 「超时前还没传完」，不等于连接死了。真正卡死交给 --speed-limit/--speed-time 判
-            # （60 秒内平均不足 1KB/s 才放弃）⇒「慢但在动」能传完，「不动」一分钟就重试。
-            curl -fsS --max-time 1800 --speed-limit 1024 --speed-time 60 --http1.1 -H "Expect:" \
-              --retry 3 --retry-delay 5 --retry-all-errors \
-              -X POST -H "$AUTH" -F "file=@/tmp/$f" "$API/releases/$RID/attach_files" >/dev/null \
-              || { echo "::warning::上传 $f 到 Gitee 失败"; failed=1; continue; }
-            echo "✓ 已上传 $f"
-          done
-
-          # 回读校验：确认附件真的在（以 Gitee 的登记为准，不信上传时的响应）
-          # 「读不到」与「附件缺失」必须分开报——列表接口同样会抖动，把读失败当成缺失会报出
-          # 假缺失（判据缺失 ≠ 判据为假）。读成功才判缺失；读失败则如实说「未能核验」并让
-          # 该 job 红（continue-on-error 保证它不把 run 标红，补跑走 sync_only 路径即可）。
-          got=""
-          for attempt in 1 2 3; do
-            if files=$(curl -fsS --max-time 30 --retry 2 --retry-delay 5 --retry-all-errors \
-                        -H "$AUTH" "$API/releases/$RID/attach_files?per_page=100"); then
-              printf '%s' "$files" | jq -r '.[] | "  \(.name)  \(.size) bytes"'
-              got=$(printf '%s' "$files" | jq -r '.[].name' | sort | tr '\n' ' ')
-              break
-            fi
-            echo "::warning::回读 Gitee 附件列表失败（第 $attempt 次）"
-            sleep 5
-          done
-          if [ -z "$got" ]; then
-            echo "::warning::无法回读 Gitee 附件列表 ⇒ 本次**未核验**（不是「附件缺失」）"
-            exit 1
-          fi
-          echo "Gitee 附件: $got"
-
-          for f in "${assets[@]}"; do
-            echo "$got" | grep -qF "$f" || { echo "::warning::Gitee 侧缺少 $f"; failed=1; }
-          done
-          exit "$failed"
-
-      # 同步完成即回读校验下载可达性：用真实下载路径而非 API，
-      # 因为 API 有附件 ≠ 用户能下载（Gitee 的下载会 302 到带签名的 CDN）
-      - name: 校验 Gitee 下载路径可达
+      - name: 上传并回读 draft 资产，公开但不设为 latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_REF: ${{ needs.preflight.outputs.tag_ref }}
+          TAG_OBJECT: ${{ needs.preflight.outputs.tag_object }}
+          SHA: ${{ needs.preflight.outputs.sha }}
+        shell: bash
         run: |
-          # 同样加重试：这条软校验只 warn 不红，但没有重试时一次抖动会被读成「路径不可达」
-          curl -fsSL --max-time 60 --retry 2 --retry-delay 5 --retry-all-errors -o /dev/null \
-            "https://gitee.com/$GITEE_OWNER/$GITEE_REPO/releases/download/$TAG_REF/SHA256SUMS.txt" \
-            && echo "✓ Gitee 下载路径可达" \
-            || echo "::warning::Gitee 下载路径不可达（附件可能尚未就绪）"
+          fail() { echo "::error::$*"; exit 1; }
+          api="repos/$GITHUB_REPOSITORY"
+          dir="$RUNNER_TEMP/release-package"
+          gh_read() { timeout 60s gh api "$@"; }
+          verify_ref() {
+            gh_read "$api/git/ref/tags/$TAG" | jq -e --arg ref "$TAG_REF" --arg sha "$TAG_OBJECT" \
+              '.ref == $ref and .object.sha == $sha' >/dev/null || fail 'tag 引用已变化或无法读取；未发布。'
+          }
+          release_list() {
+            gh_read --paginate "$api/releases?per_page=100" | jq -esc '
+              if length > 0 and all(.[]; type == "array") then add else error("无法读取 Release 列表") end
+              | if all(.[]; (.id | type) == "number" and (.tag_name | type) == "string"
+                  and (.draft | type) == "boolean" and (.prerelease | type) == "boolean")
+                then . else error("Release 列表字段不完整") end'
+          }
+          verify_draft() {
+            gh_read "$api/releases/$id" | jq -e --arg tag "$TAG" --argjson id "$id" \
+              '.id == $id and .tag_name == $tag and .draft == true and .prerelease == false' >/dev/null \
+              || fail '目标不是该 tag 的 draft；若已公开，仅可复验或补镜像。'
+          }
+          release_assets() {
+            gh_read --paginate "$api/releases/$id/assets?per_page=100" | jq -esc '
+              if length > 0 and all(.[]; type == "array") then add else error("无法读取 GitHub 资产列表") end'
+          }
 
-  # 只判最终事实、不判同步过程：sync-gitee 过程抖动不红，结果不齐必红。
-  verify-mirror:
-    name: 校验两端对齐
-    needs: [build, sync-gitee]
+          verify_ref
+          releases=$(release_list)
+          candidate=$(jq -c --arg tag "$TAG" '[.[] | select(.tag_name == $tag)] | if length > 1 then error("存在多个同 tag Release") else .[0] end' <<< "$releases")
+          if [[ "$candidate" == null ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || fail '未找到 release-please 创建的 draft。'
+            timeout 60s gh release create "$TAG" --verify-tag --draft --latest=false --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" --notes '详见仓库根 CHANGELOG.md 对应版本。'
+            releases=$(release_list)
+            candidate=$(jq -ec --arg tag "$TAG" '[.[] | select(.tag_name == $tag)] | select(length == 1) | .[0]' <<< "$releases")
+          fi
+          id=$(jq -er '.id | select(type == "number" and . > 0)' <<< "$candidate")
+          verify_draft
+          assets=$(release_assets)
+          old_ids=$(jq -r --arg a "$ASSET" --arg b "$SUMS" '.[] |
+            if (.name == $a or .name == $b) and (.id | type) == "number" and .id > 0 then .id
+            else error("GitHub draft 含有未经授权的资产或无效资产 ID") end' <<< "$assets")
+          while IFS= read -r old_id; do
+            [[ -n "$old_id" ]] || continue
+            verify_draft
+            gh_read --method DELETE "$api/releases/assets/$old_id" >/dev/null
+          done <<< "$old_ids"
+          for name in "$ASSET" "$SUMS"; do
+            verify_draft
+            status=$(curl -fsS --max-time 240 -o /dev/null -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$dir/$name" "https://uploads.github.com/$api/releases/$id/assets?name=$name")
+            [[ "$status" == 201 ]]
+          done
+          assets=$(release_assets)
+          jq -e 'length == 2' <<< "$assets" >/dev/null || fail 'GitHub draft 资产不是预期的一对文件。'
+          for name in "$ASSET" "$SUMS"; do
+            size=$(stat -c %s "$dir/$name")
+            read -r digest _ < <(sha256sum "$dir/$name")
+            jq -e --arg name "$name" --argjson size "$size" --arg digest "sha256:$digest" '
+              any(.[]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)' \
+              <<< "$assets" >/dev/null || fail "GitHub 资产 $name 的状态、大小或摘要不匹配。"
+          done
+
+          verify_ref
+          verify_draft
+          # 预发布不进入稳定版发现范围，即使仓库还没有 latest。
+          timeout 60s gh api --method PATCH "$api/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
+            | jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == true and (.published_at | type == "string")' >/dev/null
+          echo "已按固定 tag 公开 $TAG，待核验后转为稳定版。"
+
+      - name: 给出公开写入结果未知时的恢复路径
+        if: failure()
+        env:
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          printf "先检查 GitHub Release 状态：仍为 draft 才补跑构建；已公开且不可变则用 \`gh workflow run release.yml --ref main -f tag=%s -f promote_only=true\`。\n" "$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  verify-public:
+    name: 核验 GitHub 公开不可变资产
+    needs: [preflight, build, publish]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      ((inputs.sync_only == true || inputs.promote_only == true) && needs.publish.result == 'skipped' ||
+      (inputs.sync_only != true && inputs.promote_only != true && needs.publish.result == 'success'))
     runs-on: ubuntu-latest
-    # sync_only 补产物时 build 被跳过，那时照样要验
-    if: ${{ always() && github.repository == 'wyyfzb/mc-commander' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    timeout-minutes: 15
+    permissions: {}
+    outputs:
+      release_id: ${{ steps.github_public.outputs.release_id }}
+      artifact_id: ${{ steps.public_assets.outputs.artifact-id }}
+      tar_digest: ${{ steps.github_public.outputs.tar_digest }}
+      sums_digest: ${{ steps.github_public.outputs.sums_digest }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: 下载并核验已公开的 GitHub 资产对
+        id: github_public
+        env:
+          SYNC_ONLY: ${{ inputs.sync_only }}
+          PROMOTE_ONLY: ${{ inputs.promote_only }}
+          TAR_DIGEST: ${{ needs.build.outputs.tar_digest }}
+          SUMS_DIGEST: ${{ needs.build.outputs.sums_digest }}
+        shell: bash
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          dir="$RUNNER_TEMP/github-public"
+          mkdir "$dir"
+          retry=(--retry 3 --retry-delay 5 --retry-max-time 120 --retry-all-errors)
+          status=$(curl -q -fsS "${retry[@]}" --max-time 30 -w '%{http_code}' -o "$dir/release.json" \
+            -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG") \
+            || fail '无法匿名读取已公开的 GitHub Release。'
+          [[ "$status" == 200 ]] || fail "无法匿名读取 GitHub Release（HTTP $status）。"
+          id=$(jq -er --arg tag "$TAG" --arg sync "$SYNC_ONLY" '
+            select(.tag_name == $tag and .draft == false and (.prerelease | type) == "boolean"
+              and ($sync != "true" or .prerelease == false) and .immutable == true
+              and (.published_at | type) == "string" and (.assets | type) == "array")
+            | .id | select(type == "number" and . > 0 and . == floor)' "$dir/release.json") \
+            || fail '该 GitHub Release 尚未公开或未锁定；同步镜像还要求它已成为稳定版。'
+          for name in "$ASSET" "$SUMS"; do
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+            asset_info=$(jq -ec --arg name "$name" --arg url "$url" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0]
+              | select(.state == "uploaded" and .browser_download_url == $url and (.size | type) == "number"
+                and .size > 0 and (.digest | test("^sha256:[0-9a-f]{64}$")))' "$dir/release.json") \
+              || fail "无法确认 GitHub 公共资产 $name 的元数据。"
+            size=$(jq -r '.size' <<< "$asset_info")
+            digest=$(jq -r '.digest | ltrimstr("sha256:")' <<< "$asset_info")
+            if [[ "$name" == "$ASSET" ]]; then
+              public_tar_digest="$digest"
+              expected="$TAR_DIGEST"
+            else
+              public_sums_digest="$digest"
+              expected="$SUMS_DIGEST"
+            fi
+            if [[ "$SYNC_ONLY" != true && "$PROMOTE_ONLY" != true ]]; then
+              [[ "$digest" == "$expected" ]] || fail "GitHub 公共资产 $name 与通过冒烟的产物摘要不符。"
+            fi
+            status=$(curl -q -fsSL "${retry[@]}" --max-time 300 --proto-redir '=https' \
+              -w '%{http_code}' -o "$dir/$name" "$url") || fail "无法完整匿名下载 GitHub 公共资产 $name。"
+            [[ "$status" == 200 && "$(stat -c %s "$dir/$name")" == "$size" ]] \
+              || fail "GitHub 公共资产 $name 的 HTTP 状态或大小不符。"
+            printf '%s  %s\n' "$digest" "$dir/$name" | sha256sum --strict -c -
+          done
+          read -r digest _ < <(sha256sum "$dir/$ASSET")
+          printf '%s  %s\n' "$digest" "$ASSET" | cmp -s - "$dir/$SUMS" \
+            || fail 'GitHub 公共下载的摘要文件与压缩包不匹配。'
+          printf 'release_id=%s\ntar_digest=%s\nsums_digest=%s\n' "$id" "$public_tar_digest" "$public_sums_digest" >> "$GITHUB_OUTPUT"
+          echo "GitHub 的 $TAG 两项公共资产已核验。"
+      - uses: actions/upload-artifact@v7
+        if: github.repository == 'wyyfzb/mc-commander' || inputs.promote_only == true
+        id: public_assets
+        with:
+          name: public-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/github-public/mc-commander-server.tar.gz
+            ${{ runner.temp }}/github-public/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: 给出公开验证失败的恢复路径
+        if: failure()
+        env:
+          SYNC_ONLY: ${{ inputs.sync_only }}
+        shell: bash
+        run: |
+          echo '::error::未确认不可变公共资产；不要重建、覆盖或移动已公开版本。若资产有误或未锁定，须在启用不可变发布后发新版本。'
+          mode=promote_only
+          [[ "$SYNC_ONLY" != true ]] || mode=sync_only
+          printf "公共下载恢复后补跑：\`gh workflow run release.yml --ref main -f tag=%s -f %s=true\`。\n" "$TAG" "$mode" >> "$GITHUB_STEP_SUMMARY"
+
+  recovery-smoke:
+    name: 复验已公开原包（${{ matrix.arch }}）
+    needs: [preflight, verify-public]
+    if: inputs.promote_only == true
     permissions:
       contents: read
-    env:
-      REPO: ${{ github.repository }}
-      TAG_REF: ${{ inputs.tag || github.ref_name }}
-      GITEE_OWNER: wyyfzb
-      GITEE_REPO: mc-commander
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
-      - name: 比对两端 tag 与产物
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.verify-public.outputs.artifact_id }}
+          path: ${{ runner.temp }}/github-public
+          merge-multiple: true
+      - name: 隔离复验公开原包，不重新组包
+        env:
+          SHA: ${{ needs.preflight.outputs.sha }}
+          TAG: ${{ inputs.tag }}
+          TAR_DIGEST: ${{ needs.verify-public.outputs.tar_digest }}
+          SUMS_DIGEST: ${{ needs.verify-public.outputs.sums_digest }}
+        shell: bash
+        run: |
+          bash tools/deploy/release-sandbox.sh smoke "$GITHUB_REPOSITORY" "$SHA" "$TAG" \
+            "$RUNNER_TEMP/github-public" "$TAR_DIGEST" "$SUMS_DIGEST"
+
+  promote:
+    name: 确认为稳定版并按发布顺序设置 latest
+    needs: [preflight, verify-public, recovery-smoke]
+    if: >-
+      !cancelled() && inputs.sync_only != true && needs.verify-public.result == 'success' &&
+      ((inputs.promote_only == true && needs.recovery-smoke.result == 'success') ||
+      (inputs.promote_only != true && needs.recovery-smoke.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # latest 的顺序判定和写入必须串行；构建、冒烟和镜像不占用此锁。
+    concurrency:
+      group: release-promote
+      queue: max
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      TAG_REF: ${{ needs.preflight.outputs.tag_ref }}
+      TAG_OBJECT: ${{ needs.preflight.outputs.tag_object }}
+      SHA: ${{ needs.preflight.outputs.sha }}
+      RELEASE_ID: ${{ needs.verify-public.outputs.release_id }}
+      TAR_DIGEST: ${{ needs.verify-public.outputs.tar_digest }}
+      SUMS_DIGEST: ${{ needs.verify-public.outputs.sums_digest }}
+    steps:
+      - name: 核对不可变 Release 身份并串行推进最新版
+        shell: bash
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && "$TAR_DIGEST" =~ ^[0-9a-f]{64}$ && "$SUMS_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          api="repos/$GITHUB_REPOSITORY"
+          gh_read() { timeout 60s gh api "$@"; }
+          same_release() {
+            jq -e --arg tag "$TAG" --argjson id "$RELEASE_ID" --arg a "$ASSET" --arg b "$SUMS" \
+              --arg tar "sha256:$TAR_DIGEST" --arg sums "sha256:$SUMS_DIGEST" '
+                .id == $id and .tag_name == $tag and .draft == false and .immutable == true
+                and (.prerelease | type) == "boolean" and (.published_at | type) == "string"
+                and any(.assets[]; .name == $a and .digest == $tar and .state == "uploaded")
+                and any(.assets[]; .name == $b and .digest == $sums and .state == "uploaded")' >/dev/null
+          }
+          gh_read "$api/git/ref/tags/$TAG" | jq -e --arg ref "$TAG_REF" --arg sha "$TAG_OBJECT" \
+            '.ref == $ref and .object.sha == $sha' >/dev/null || fail 'tag 引用已变化；未设置稳定版。'
+          candidate=$(gh_read "$api/releases/$RELEASE_ID")
+          same_release <<< "$candidate" || fail 'GitHub Release 不再匹配已验收的不可变资产。'
+
+          make_latest=false
+          tmp=$(mktemp -d)
+          status=$(curl -q -sS --max-time 30 -o "$tmp/latest-before.json" -w '%{http_code}' \
+            -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/$api/releases/latest")
+          case "$status" in
+            404)
+              releases=$(gh_read --paginate "$api/releases?per_page=100" | jq -esc '
+                if length > 0 and all(.[]; type == "array") then add else error("无法读取 Release 列表") end
+                | if all(.[]; (.id | type) == "number" and (.draft | type) == "boolean" and (.prerelease | type) == "boolean")
+                  then . else error("Release 列表字段不完整") end')
+              if jq -e --argjson id "$RELEASE_ID" 'any(.[]; .id != $id and .draft == false and .prerelease == false)' <<< "$releases" >/dev/null; then
+                fail '已有其他稳定版，但查不到 latest；不能确认发布顺序。'
+              fi
+              make_latest=true
+              ;;
+            200)
+              current=$(jq -er 'select(.draft == false and .prerelease == false and (.published_at | type == "string")) | .tag_name' "$tmp/latest-before.json")
+              [[ "$current" =~ $STABLE_TAG ]] || fail 'latest 的 tag 无法用于判断发布顺序。'
+              if [[ "$current" == "$TAG" ]]; then
+                same_release < "$tmp/latest-before.json" || fail 'latest 与已验收资产不一致。'
+                echo "$TAG 已是稳定版和 latest，无需写入。"
+                exit 0
+              fi
+              if [[ "$(printf '%s\n' "$current" "$TAG" | LC_ALL=C sort -V | tail -n 1)" == "$TAG" ]]; then
+                object=$(gh_read "$api/git/ref/tags/$current" | jq -ec --arg ref "refs/tags/$current" 'select(.ref == $ref) | .object')
+                for ((i=0; i<16; i++)); do
+                  tip=$(jq -er '.sha | select(test("^[0-9a-f]{40}$"))' <<< "$object")
+                  kind=$(jq -r '.type' <<< "$object")
+                  [[ "$kind" == tag ]] || break
+                  object=$(gh_read "$api/git/tags/$tip" | jq -ec '.object')
+                done
+                [[ "$kind" == commit ]] || fail '无法解析 latest 的提交 SHA。'
+                compare=$(gh_read "$api/compare/$tip...$SHA?per_page=1")
+                order=$(jq -er '.status | select(. == "ahead" or . == "behind" or . == "identical" or . == "diverged")' <<< "$compare")
+                if [[ "$order" == ahead ]]; then
+                  jq -e --arg tip "$tip" '.merge_base_commit.sha == $tip' <<< "$compare" >/dev/null
+                  make_latest=true
+                fi
+              fi
+              ;;
+            *) fail "无法读取 GitHub latest（HTTP $status）；未设置稳定版。" ;;
+          esac
+
+          if [[ "$make_latest" == true || "$(jq -r .prerelease <<< "$candidate")" == true ]]; then
+            confirmed=$(timeout 60s gh api --method PATCH "$api/releases/$RELEASE_ID" -F prerelease=false -f make_latest="$make_latest")
+            same_release <<< "$confirmed"
+            jq -e '.prerelease == false' <<< "$confirmed" >/dev/null
+          fi
+          resource="releases/tags/$TAG"
+          [[ "$make_latest" != true ]] || resource=releases/latest
+          status=$(curl -q -fsS --retry 3 --retry-delay 5 --max-time 30 -o "$tmp/stable-after.json" \
+            -w '%{http_code}' -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/$api/$resource")
+          if [[ "$status" != 200 ]] || ! same_release < "$tmp/stable-after.json" \
+            || ! jq -e '.prerelease == false' "$tmp/stable-after.json" >/dev/null; then
+            fail '匿名读回未确认已验收的稳定版；不要重建或替换资产。'
+          fi
+          echo "$TAG 已经公开读回为稳定版（make_latest=$make_latest）。"
+      - name: 给出稳定版确认失败的恢复路径
+        if: failure()
+        shell: bash
+        run: |
+          printf "核对 GitHub 当前状态后，复验原包并补设稳定版：\`gh workflow run release.yml --ref main -f tag=%s -f promote_only=true\`。\n" "$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  sync-gitee:
+    name: 将已核验的 GitHub 稳定版同步至 Gitee
+    needs: [preflight, verify-public, promote]
+    if: >-
+      !cancelled() && github.repository == 'wyyfzb/mc-commander' && needs.verify-public.result == 'success' &&
+      ((inputs.sync_only == true && needs.promote.result == 'skipped') ||
+      (inputs.sync_only != true && needs.promote.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions: {}
+    env:
+      TAG: ${{ inputs.tag }}
+      TAG_REF: ${{ needs.preflight.outputs.tag_ref }}
+      SHA: ${{ needs.preflight.outputs.sha }}
+      GITEE_REPO: wyyfzb/mc-commander
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ needs.verify-public.outputs.artifact_id }}
+          path: ${{ runner.temp }}/github-public
+          merge-multiple: true
+      - name: 核对镜像来源是已验收的公开字节
+        env:
+          TAR_DIGEST: ${{ needs.verify-public.outputs.tar_digest }}
+          SUMS_DIGEST: ${{ needs.verify-public.outputs.sums_digest }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/github-public" || exit 1
+          [[ "$TAR_DIGEST" =~ ^[0-9a-f]{64}$ && "$SUMS_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$TAR_DIGEST" "$ASSET" "$SUMS_DIGEST" "$SUMS" | sha256sum --strict -c -
+      - name: 等待 Gitee 镜像 tag 指向同一提交
+        if: github.repository == 'wyyfzb/mc-commander'
+        shell: bash
+        run: |
+          deadline=$((SECONDS + 1800))
+          while (( SECONDS < deadline )); do
+            if refs=$(GIT_TERMINAL_PROMPT=0 timeout 20s git ls-remote --exit-code \
+              "https://gitee.com/$GITEE_REPO.git" "$TAG_REF" "$TAG_REF^{}"); then
+              peeled=$(awk -v ref="$TAG_REF^{}" '$2 == ref {print $1}' <<< "$refs")
+              object=$(awk -v ref="$TAG_REF" '$2 == ref {print $1}' <<< "$refs")
+              if [[ "${peeled:-$object}" == "$SHA" ]]; then exit 0; fi
+              echo '::warning::Gitee tag 指向的提交与 GitHub 不一致，等待镜像更新。'
+            fi
+            sleep 30
+          done
+          echo '::error::Gitee 镜像 tag 未同步；检查镜像 Pull 配置后，再使用 sync_only=true。'
+          exit 1
+
+      - name: 逐项核验并补齐 Gitee 公共附件
+        if: github.repository == 'wyyfzb/mc-commander'
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          set -uo pipefail
-          API="https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_REPO"
-          RETRY=(--retry 3 --retry-delay 5 --retry-all-errors)
-          ASSETS=(mc-commander-server.tar.gz SHA256SUMS.txt)
-          PROBLEMS=()
-          NAMES=""
-
-          # 有 / 确实没有 / 读不到，三者必须分开：把网络抖动读成「缺产物」，
-          # 这条断言就会在链路不稳时天天误红，红久了没人看。
-          probe_release() { # $1=端名 $2=url 其余=curl 头
-            local label=$1 url=$2; shift 2
-            local out code body
-            out=$(curl -sS "${RETRY[@]}" --max-time 30 -w '\n%{http_code}' "$@" "$url" 2>/dev/null || true)
-            code=${out##*$'\n'}
-            body=${out%$'\n'*}
-            # Gitee 对不存在的 release 回 200 + 字面量 null，与 GitHub 的 404 是同一件事
-            if [ "$code" = "404" ] || [ "$(tr -d ' \n\r\t' <<< "$body")" = "null" ]; then
-              PROBLEMS+=("$label 没有 $TAG_REF 的 Release")
-              return 1
-            fi
-            if [ "$code" != "200" ] || ! jq -e '.assets' <<< "$body" >/dev/null 2>&1; then
-              PROBLEMS+=("读不到 $label 的 $TAG_REF Release（HTTP ${code:-无响应}），无法断言对齐")
-              return 1
-            fi
-            NAMES=$(jq -r '.assets[].name' <<< "$body")
-            return 0
+          fail() { echo "::error::$*"; exit 1; }
+          [[ -n "$GITEE_TOKEN" ]] || fail '未配置 GITEE_TOKEN。'
+          site="https://gitee.com/$GITEE_REPO"
+          api="https://gitee.com/api/v5/repos/$GITEE_REPO"
+          source="$RUNNER_TEMP/github-public"
+          dir=$(mktemp -d)
+          auth=(-H "Authorization: token $GITEE_TOKEN")
+          retry=(--retry 2 --retry-delay 5 --retry-max-time 120 --retry-all-errors)
+          release_id() {
+            jq -er --arg tag "$TAG" 'select(.tag_name == $tag and .prerelease == false) | .id
+              | select(type == "number" and . > 0 and . == floor)'
+          }
+          get_public() {
+            local name="$1" out="$2"
+            shift 2
+            curl -q -sSL "${retry[@]}" --max-time 300 --proto-redir '=https' "$@" \
+              -w '%{http_code}\t%header{content-disposition}' -o "$out" "$site/releases/download/$TAG/$name"
           }
 
-          if probe_release GitHub "https://api.github.com/repos/$REPO/releases/tags/$TAG_REF" \
-               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json"; then
-            for f in "${ASSETS[@]}"; do
-              grep -qxF "$f" <<< "$NAMES" || PROBLEMS+=("GitHub 缺 $f")
+          status=$(curl -q -fsS "${retry[@]}" --max-time 30 "${auth[@]}" -w '%{http_code}' -o /dev/null "$api")
+          [[ "$status" == 200 ]] || fail "无法确认 Gitee 仓库访问权限（HTTP $status），未写入。"
+          status=$(curl -q -sS "${retry[@]}" --max-time 30 "${auth[@]}" \
+            -w '%{http_code}' -o "$dir/release.json" "$api/releases/tags/$TAG") \
+            || fail 'Gitee Release 查询失败，未写入。'
+          case "$status" in
+            200) release=$(jq -sc 'if length == 1 then .[0] else error("Gitee Release 响应不是单一 JSON 值") end' "$dir/release.json") ;;
+            404) release=null ;;
+            *) fail "无法读取 Gitee Release（HTTP $status），未写入。" ;;
+          esac
+          rid=
+          files='[]'
+          if [[ "$release" != null ]]; then
+            rid=$(release_id <<< "$release") || fail '无法确认 Gitee Release ID，未写入。'
+            for ((page=1; ; page++)); do
+              batch=$(curl -q -fsS "${retry[@]}" --max-time 30 "${auth[@]}" "$api/releases/$rid/attach_files?per_page=100&page=$page")
+              count=$(jq -er 'select(type == "array" and all(.[]; (.name | type) == "string")) | length' <<< "$batch")
+              files=$(jq -cn --argjson files "$files" --argjson batch "$batch" --arg a "$ASSET" --arg b "$SUMS" \
+                '$files + [$batch[] | select(.name == $a or .name == $b)]')
+              if (( count < 100 )); then break; fi
+              (( page < 100 )) || fail '无法完整读取 Gitee 附件列表，未写入。'
             done
           fi
 
-          if [ -z "${GITEE_TOKEN:-}" ]; then
-            PROBLEMS+=("未配置 GITEE_TOKEN，无法校验 Gitee 侧")
-          else
-            auth=(-H "Authorization: token $GITEE_TOKEN")
-            gitee_tags=$(curl -sS "${RETRY[@]}" --max-time 30 "${auth[@]}" \
-                           "$API/tags?per_page=100" 2>/dev/null | jq -r '.[].name? // empty' 2>/dev/null || true)
-            if [ -z "$gitee_tags" ]; then
-              PROBLEMS+=("读不到 Gitee 的 tag 列表（网络或凭据），无法断言对齐")
-            elif ! grep -qxF "$TAG_REF" <<< "$gitee_tags"; then
-              PROBLEMS+=("Gitee 镜像里没有 tag $TAG_REF：镜像的 Pull 同步已停")
-            fi
-            if probe_release Gitee "$API/releases/tags/$TAG_REF" "${auth[@]}"; then
-              for f in "${ASSETS[@]}"; do
-                grep -qxF "$f" <<< "$NAMES" || PROBLEMS+=("Gitee 缺 $f")
-              done
-            fi
-          fi
+          jq -e 'length == ([.[].id] | unique | length)' <<< "$files" >/dev/null \
+            || fail 'Gitee 附件列表的 ID 重复，未写入。'
+          # 先完整判定两项；404 必须与附件列表一致，200 必须收齐附件列表声明的字节。
+          declare -A repair=()
+          for name in "$ASSET" "$SUMS"; do
+            url="$site/releases/download/$TAG/$name"
+            entry=$(jq -ec --arg name "$name" --arg url "$url" '[.[] | select(.name == $name)]
+              | if length == 0 then null elif length == 1 then .[0]
+                | if (.id | type) == "number" and .id > 0 and (.id == (.id | floor))
+                    and (.size | type) == "number" and .size >= 0 and (.size == (.size | floor)) and .browser_download_url == $url
+                  then . else error("无效的 Gitee 附件元数据") end
+                else error("存在同名 Gitee 附件") end | {id, size}' <<< "$files") \
+              || fail "无法唯一确认 Gitee 附件 $name，未写入。"
+            id=$(jq -r '.id // empty' <<< "$entry")
+            response=$(get_public "$name" "$dir/$name") || fail "未能完整读取 Gitee 公共附件 $name，未写入。"
+            status=${response%%$'\t'*}
+            case "$status" in
+              404)
+                [[ -z "$id" ]] || fail "Gitee 附件 $name 已列出，但公共地址返回 404，未写入。"
+                repair[$name]=missing
+                ;;
+              200)
+                size=$(jq -r '.size' <<< "$entry")
+                [[ -n "$id" && "$(stat -c %s "$dir/$name")" == "$size" ]] \
+                  || fail "Gitee 附件 $name 的下载大小与附件列表不一致，未写入。"
+                if cmp -s "$source/$name" "$dir/$name"; then
+                  echo "Gitee 附件 $name 已核验，保留。"
+                else
+                  [[ "$?" == 1 ]] || fail "无法比较 Gitee 附件 $name，未写入。"
+                  disposition=${response#*$'\t'}
+                  # 成功状态码下的错误页不是可替换的附件。
+                  [[ "${disposition,,}" == attachment\;* ]] \
+                    || fail "未能确认 Gitee 公共响应是附件 $name，未写入。"
+                  repair[$name]=$id
+                fi
+                ;;
+              *) fail "无法读取 Gitee 公共附件 $name（HTTP $status），未写入。" ;;
+            esac
+          done
 
-          if [ ${#PROBLEMS[@]} -eq 0 ]; then
-            echo "✓ 两端对齐：$TAG_REF，${#ASSETS[@]} 个产物都在"
-            exit 0
+          if [[ -z "$rid" ]]; then
+            status=$(curl -q -fsS --max-time 30 "${auth[@]}" -X POST -w '%{http_code}' -o "$dir/created.json" "$api/releases" \
+              --data-urlencode "tag_name=$TAG" --data-urlencode "name=$TAG" \
+              --data-urlencode 'body=详见仓库根 CHANGELOG.md 对应版本。' --data-urlencode "target_commitish=$SHA")
+            [[ "$status" == 201 ]] || fail "Gitee 创建 Release 返回 HTTP $status。"
+            rid=$(release_id < "$dir/created.json") || fail '无法确认新建的 Gitee Release ID。'
           fi
+          attach="$api/releases/$rid/attach_files"
+          for name in "$ASSET" "$SUMS"; do
+            id=${repair[$name]:-}
+            [[ -n "$id" ]] || continue
+            if [[ "$id" != missing ]]; then
+              status=$(curl -q -fsS --max-time 30 "${auth[@]}" -X DELETE -w '%{http_code}' -o /dev/null "$attach/$id")
+              [[ "$status" == 204 ]] || fail "Gitee 删除不符附件 $name 返回 HTTP $status。"
+            fi
+            # 写入超时的结果未知；补跑从公共地址重新判定，不盲目重试写请求。
+            status=$(curl -q -fsS --max-time 1800 --speed-limit 1024 --speed-time 60 --http1.1 -H 'Expect:' \
+              "${auth[@]}" -X POST -F "file=@$source/$name" -w '%{http_code}' -o /dev/null "$attach")
+            [[ "$status" == 201 ]] || fail "Gitee 上传附件 $name 返回 HTTP $status。"
+          done
+          for name in "$ASSET" "$SUMS"; do
+            response=$(get_public "$name" "$dir/final-$name" -f) || fail "无法完整回读 Gitee 公共附件 $name。"
+            if [[ "${response%%$'\t'*}" != 200 ]] || ! cmp -s "$source/$name" "$dir/final-$name"; then
+              fail "Gitee 公共下载的 $name 与 GitHub 字节不一致。"
+            fi
+          done
+          echo "GitHub 与 Gitee 的 $TAG 公共资产逐字节一致。"
 
-          for p in "${PROBLEMS[@]}"; do echo "::error::$p"; done
-          {
-            echo "### 发布面不一致：\`$TAG_REF\`"
-            echo ""
-            echo "GitHub Release 已发布成功，本红叉只表示镜像侧没跟上。**不要重跑本工作流**——"
-            echo "已发布 tag 在 Immutable Releases 下资产不可覆盖，重跑构建必然失败。"
-            echo ""
-            echo "差异："
-            for p in "${PROBLEMS[@]}"; do echo "- $p"; done
-            echo ""
-            echo "补同步（只传产物、不重建）："
-            echo "\`gh workflow run release.yml --ref main -f tag=$TAG_REF -f sync_only=true\`"
-            echo ""
-            echo "镜像里连 tag 都没有时先修镜像：Gitee 仓库 → 镜像管理 → 更新 GitHub 凭据 → 手动同步一次。"
-          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          exit 1
+      - name: 给出镜像失败恢复路径
+        if: failure()
+        shell: bash
+        run: |
+          printf "仅补同步：\`gh workflow run release.yml --ref main -f tag=%s -f sync_only=true\`。\n" "$TAG" >> "$GITHUB_STEP_SUMMARY"

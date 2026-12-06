@@ -10,7 +10,7 @@
  * ③ **空态不撒谎**：崩溃历史为空与面板日志不存在时，说的是「没有读到」而不是「从未发生」。
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
@@ -550,6 +550,14 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
     if (!el) throw new Error(`没有锚点容器：${id}`)
     return el
   }
+
+  it('归档日志搜索只在选定服务器后开放输入', () => {
+    useServerStore.setState({ instanceId: null })
+    renderPanel()
+    expect(screen.getByRole('textbox', { name: '搜索归档日志' })).toBeDisabled()
+    act(() => useServerStore.setState({ instanceId: 'inst-1' }))
+    expect(screen.getByRole('textbox', { name: '搜索归档日志' })).toBeEnabled()
+  })
 
   it('崩溃历史端点被真实消费：两条记录、类型词与原因都在', async () => {
     renderPanel()

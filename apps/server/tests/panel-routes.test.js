@@ -3,27 +3,49 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { getServerVersion } from '../src/utils/version.js';
 import express from 'express';
 import request from 'supertest';
 
-vi.mock('../src/config.js', () => ({
-  default: {
-    // 安装目录指向临时位置：自更新与迁移都把请求文件写在这里，
-    // 写死真实路径会让用例在开发机上因目录不存在而失败
-    get rootDir() {
-      return globalThis.__testRoot ?? '/tmp/none';
+const { sudo, systemctl } = vi.hoisted(() => ({ sudo: vi.fn(), systemctl: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    spawnSync: (command, ...args) => {
+      if (command === 'sudo') return sudo(...args);
+      if (command === '/usr/bin/systemctl') return systemctl(...args);
+      return actual.spawnSync(command, ...args);
     },
-    get serversDir() {
-      return path.join(globalThis.__testRoot ?? '/tmp/none', 'servers');
+    spawn: (command, ...args) =>
+      command === 'sudo' ? { unref() {} } : actual.spawn(command, ...args),
+  };
+});
+
+vi.mock('../src/config.js', async (importOriginal) => {
+  const { OFFICIAL_UPDATE_REPO } = await importOriginal();
+  return {
+    OFFICIAL_UPDATE_REPO,
+    default: {
+      repoPath: OFFICIAL_UPDATE_REPO,
+      get panelUpdateStatusPath() {
+        return path.join(globalThis.__testRoot ?? '/tmp/none', 'helper-status');
+      },
+      get rootDir() {
+        return globalThis.__testRoot ?? '/tmp/none';
+      },
+      get serversDir() {
+        return path.join(globalThis.__testRoot ?? '/tmp/none', 'servers');
+      },
+      get dataDir() {
+        return path.join(globalThis.__testRoot ?? '/tmp/none', 'data');
+      },
+      get backupsDir() {
+        return path.join(globalThis.__testRoot ?? '/tmp/none', 'backups');
+      },
     },
-    get dataDir() {
-      return path.join(globalThis.__testRoot ?? '/tmp/none', 'data');
-    },
-    get backupsDir() {
-      return path.join(globalThis.__testRoot ?? '/tmp/none', 'backups');
-    },
-  },
-}));
+  };
+});
 
 vi.mock('../src/utils/audit.js', () => ({
   recordAudit: vi.fn(),
@@ -52,30 +74,43 @@ vi.mock('../src/utils/totp.js', () => ({
 
 const { createPanelRoutes } = await import('../src/routes/panel.js');
 
-/**
- * 用假 sudo 替换 PATH 里的那个：真实 sudo 的行为取决于这台机器装了什么、是不是 root，
- * 断言会随环境变。假 sudo 把收到的参数写文件并按指定退出码返回，两个分支都能稳定复现。
- */
 function withFakeSudo({ status = 0, stderr = '' } = {}) {
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-sudo-'));
-  const argvFile = path.join(bin, 'argv');
-  fs.writeFileSync(
-    path.join(bin, 'sudo'),
-    `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${argvFile}"\nprintf '%s' "${stderr}" >&2\nexit ${status}\n`,
-    { mode: 0o755 },
-  );
-  const originalPath = process.env.PATH;
-  process.env.PATH = [bin, originalPath].join(path.delimiter);
+  sudo.mockReturnValue({ status, stderr });
   return {
-    argv: () => fs.readFileSync(argvFile, 'utf8').trim().split('\n'),
-    restore: () => {
-      process.env.PATH = originalPath;
-      fs.rmSync(bin, { recursive: true, force: true });
-    },
+    argv: () => sudo.mock.lastCall[0],
+    restore: () => sudo.mockReset(),
   };
 }
 
+const operationId = '57e91bc7-5903-42e4-95b2-4ec49d795cca';
+const otherOperationId = '328443e8-e7cc-4b33-94a5-d8e21f8ea3fa';
 let root;
+
+function helperStatus(overrides = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const status = {
+    version: 1,
+    operationId,
+    targetTag: 'v9.9.1',
+    state: 'succeeded',
+    stage: 'done',
+    message: '版本校验通过',
+    error: '',
+    startedAt: now - 5,
+    updatedAt: now,
+    finishedAt: now,
+    healthVersion: '9.9.1',
+    rollbackHealthVersion: '',
+    ...overrides,
+  };
+  fs.writeFileSync(
+    path.join(root, 'helper-status'),
+    Object.entries(status)
+      .map(([key, value]) => `${key}=${value}\n`)
+      .join(''),
+  );
+  return status;
+}
 
 function buildApp() {
   const app = express();
@@ -84,18 +119,12 @@ function buildApp() {
   return app;
 }
 
-// 依赖 sudo + systemd 的端点在这台机器上跑不通，且不是「桩没生效」那么简单：
-// Windows 自带的 sudo.exe 在 System32 里，而 Node 的 spawn 在 Windows 上会搜
-// 系统目录，PATH 前缀挡不住它，于是桩被真 sudo 顶掉（它还只认 `--` 语法、不认 `-n`）。
-//
-// 但同组里的清点/导出/migrate 校验/removal-preview 这些端点不碰 sudo，照常能测，
-// 故只给真正驱动 systemd 的用例打 skip。
-// oxlint-disable-next-line vitest/expect-expect -- 这是用例别名，不是用例本身
-const linuxIt = it.skipIf(process.platform !== 'linux');
 describe('面板去留端点', () => {
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-routes-'));
     globalThis.__testRoot = root;
+    sudo.mockReset().mockReturnValue({ status: 0 });
+    systemctl.mockReset().mockReturnValue({ status: 0, stdout: 'inactive\n' });
     mockAccount.totp_enabled = false;
   });
 
@@ -142,7 +171,7 @@ describe('面板去留端点', () => {
     expect(list.stdout).toContain('inst-1/server.jar');
   });
 
-  linuxIt('POST /panel/stop 先回确认文案（停服务在响应之后）', async () => {
+  it('POST /panel/stop 先回确认文案（停服务在响应之后）', async () => {
     const fake = withFakeSudo({ status: 0 });
     try {
       const res = await request(buildApp()).post('/api/panel/stop').send({});
@@ -162,7 +191,7 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('POST /panel/migrate 校验类别与目标路径，拒绝相对路径与非空目标', async () => {
+  it('POST /panel/migrate 校验类别与目标路径，拒绝相对路径与非空目标', async () => {
     const fake = withFakeSudo({ status: 0 });
     try {
       // 相对路径会按 root 的 cwd 解析，落到谁也找不到的位置
@@ -184,7 +213,8 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('POST /panel/migrate 目标非空时拒绝（两份数据会混在一起）', async () => {
+  // 迁移只接受 Linux 绝对路径，非空分支需要实际的 POSIX 目录。
+  it.skipIf(process.platform === 'win32')('POST /panel/migrate 拒绝非空的目标目录', async () => {
     const fake = withFakeSudo({ status: 0 });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'migrate-nonempty-'));
     try {
@@ -200,7 +230,7 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('POST /panel/migrate 父目录不存在时拒绝并说清怎么办', async () => {
+  it('POST /panel/migrate 父目录不存在时拒绝并说清怎么办', async () => {
     const fake = withFakeSudo({ status: 0 });
     try {
       const res = await request(buildApp())
@@ -215,40 +245,156 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('POST /panel/update 先校验权限，再触发更新单元，且 tag 带进单元名', async () => {
-    const fake = withFakeSudo({ status: 0 });
+  it('POST /panel/update 回执与请求文件对应，且固定更新单元', async () => {
+    withFakeSudo();
+    const app = buildApp();
+    const res = await request(app).post('/api/panel/update').send({ tag: 'v9.9.1' });
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe('已受理更新请求');
+    const { operationId: id } = res.body.data;
+    expect(res.body.data).toEqual({ operationId: id, targetTag: 'v9.9.1', startConfirmed: true });
+    expect(fs.readFileSync(path.join(root, '.update-request'), 'utf8')).toMatch(
+      new RegExp(`^v9\\.9\\.1\\noperationId=${id}\\nrequestedAt=\\d+\\n$`),
+    );
+    expect(sudo.mock.calls.map(([args]) => args)).toEqual([
+      ['-n', '-l', '/usr/bin/systemctl', 'start', '--no-block', 'mc-commander-update.service'],
+      ['-n', '/usr/bin/systemctl', 'start', '--no-block', 'mc-commander-update.service'],
+    ]);
+    const status = await request(app).get('/api/panel/update-status').query({ operationId: id });
+    expect(status.body.data).toEqual({ available: false, operationId: id });
+  });
+
+  it('只读本机维护状态，区分等待接收、候选验收与未确认回退', async () => {
+    const app = buildApp();
+    const read = () => request(app).get('/api/panel/update-readiness');
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
     try {
-      const res = await request(buildApp()).post('/api/panel/update').send({ tag: 'v0.10.4' });
-      expect(res.status).toBe(200);
-      expect(res.body.message).toContain('已开始更新');
-      // 桩记的是最后一次调用（真实触发），探测与触发两次都得验。
-      // 单元名必须固定：sudoers 的 command 参数禁止通配符，按 tag 拼实例名会让
-      // 整份白名单被拒载（实测报 wildcards are not allowed in command arguments）
-      expect(fake.argv()).toEqual([
-        '-n',
-        '/usr/bin/systemctl',
-        'start',
-        '--no-block',
-        'mc-commander-update.service',
-      ]);
+      const idle = await read();
+      expect(idle.status).toBe(200);
+      expect(idle.headers['cache-control']).toBe('no-store');
+      expect(idle.body.data).toEqual({ current: getServerVersion(), updateBlocked: null });
+
+      const queued = path.join(root, '.update-request');
+      fs.writeFileSync(queued, '待处理的合成请求');
+      expect((await read()).body.data.updateBlocked).toBe('in_progress');
+      fs.unlinkSync(queued);
+
+      helperStatus({ state: 'running', stage: 'start', finishedAt: '', healthVersion: '' });
+      expect((await read()).body.data.updateBlocked).toBe('in_progress');
+
+      helperStatus({ state: 'failed', stage: 'rollback', healthVersion: '' });
+      expect((await read()).body.data.updateBlocked).toBe('rollback_unverified');
+
+      helperStatus();
+      expect((await read()).body.data.updateBlocked).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(systemctl).not.toHaveBeenCalled();
     } finally {
-      fake.restore();
+      vi.unstubAllGlobals();
     }
   });
 
-  it('版本号形态非法时拒绝，不把它拼进单元名', async () => {
-    // tag 会被拼进 systemd 单元实例名与下载 URL：放任任意字符串等于开放参数注入
-    for (const tag of ['0.10.4', 'v1.2', 'v1.2.3.4', '../etc', 'v1.2.3; rm -rf /', '']) {
+  it('收到当前操作以外的状态时保持未知，且响应不缓存', async () => {
+    const status = helperStatus();
+    const app = buildApp();
+    const matching = await request(app).get('/api/panel/update-status').query({ operationId });
+    expect(matching.headers['cache-control']).toBe('no-store');
+    expect(matching.body.data).toMatchObject({
+      operationId,
+      available: true,
+      state: 'succeeded',
+      healthVersion: '9.9.1',
+      finishedAt: status.finishedAt,
+    });
+    const other = await request(app)
+      .get('/api/panel/update-status')
+      .query({ operationId: otherOperationId });
+    expect(other.body.data).toEqual({ available: false, operationId: otherOperationId });
+    const invalid = await request(app)
+      .get('/api/panel/update-status')
+      .query({ operationId: 'invalid' });
+    expect(invalid.status).toBe(400);
+  });
+
+  it('不发布没有健康验收证据的成功或回退终态', async () => {
+    const app = buildApp();
+    for (const terminal of [
+      { healthVersion: '9.9.2' },
+      { finishedAt: '' },
+      { state: 'rolled_back', stage: 'rollback', rollbackHealthVersion: '' },
+    ]) {
+      helperStatus(terminal);
+      const res = await request(app).get('/api/panel/update-status').query({ operationId });
+      expect(res.body.data).toEqual({ available: false, operationId });
+    }
+  });
+
+  it('在途更新和未消费请求均阻止新操作，不覆盖请求文件', async () => {
+    const app = buildApp();
+    withFakeSudo();
+    helperStatus({ state: 'running', stage: 'start', finishedAt: '', healthVersion: '' });
+    const active = await request(app).post('/api/panel/update').send({ tag: 'v9.9.1' });
+    expect(active.status).toBe(409);
+    expect(sudo).not.toHaveBeenCalled();
+
+    helperStatus();
+    const file = path.join(root, '.update-request');
+    fs.writeFileSync(file, '未消费请求');
+    const queued = await request(app).post('/api/panel/update').send({ tag: 'v9.9.2' });
+    expect(queued.status).toBe(409);
+    expect(fs.readFileSync(file, 'utf8')).toBe('未消费请求');
+    expect(sudo).toHaveBeenCalledTimes(1);
+
+    const old = new Date(Date.now() - 17 * 60_000);
+    fs.utimesSync(file, old, old);
+    const retry = await request(app).post('/api/panel/update').send({ tag: 'v9.9.2' });
+    expect(retry.status).toBe(200);
+    expect(fs.readFileSync(file, 'utf8')).toMatch(/^v9\.9\.2\n/);
+  });
+
+  it('触发被拒时清理请求；触发超时时保留操作标识供查询', async () => {
+    const app = buildApp();
+    const file = path.join(root, '.update-request');
+    sudo
+      .mockReturnValueOnce({ status: 0 })
+      .mockReturnValueOnce({ status: 1, stderr: '单元不可用' });
+    const rejected = await request(app).post('/api/panel/update').send({ tag: 'v9.9.1' });
+    expect(rejected.status).toBe(500);
+    expect(fs.existsSync(file)).toBe(false);
+
+    sudo
+      .mockReturnValueOnce({ status: 0 })
+      .mockReturnValueOnce({ status: null, error: { code: 'ETIMEDOUT' } });
+    const unconfirmed = await request(app).post('/api/panel/update').send({ tag: 'v9.9.1' });
+    expect(unconfirmed.status).toBe(202);
+    expect(unconfirmed.body.message).toContain('尚未确认');
+    expect(unconfirmed.body.data).toMatchObject({ targetTag: 'v9.9.1', startConfirmed: false });
+    expect(fs.readFileSync(file, 'utf8')).toContain(
+      `operationId=${unconfirmed.body.data.operationId}\n`,
+    );
+  });
+
+  it('版本号必须是稳定 tag，不接受路径段或前导零', async () => {
+    for (const tag of [
+      '0.10.4',
+      'v1.2',
+      'v1.2.3.4',
+      'v01.2.3',
+      'v1.2.3-beta',
+      'v1.2.3/extra',
+      '',
+    ]) {
       const res = await request(buildApp()).post('/api/panel/update').send({ tag });
       expect(res.status).toBe(400);
       expect(res.body.message).toContain('版本号格式不正确');
     }
   });
 
-  linuxIt('没有自更新权限 → 500 并说清怎么办，不谎报已开始', async () => {
+  it('没有自更新权限 → 500 并说清怎么办，不谎报已开始', async () => {
     const fake = withFakeSudo({ status: 1, stderr: 'sudo: a password is required' });
     try {
-      const res = await request(buildApp()).post('/api/panel/update').send({ tag: 'v0.10.4' });
+      const res = await request(buildApp()).post('/api/panel/update').send({ tag: 'v9.9.1' });
       expect(res.status).toBe(500);
       expect(res.body.message).toContain('没有自更新的权限');
       expect(res.body.message).not.toContain('已开始更新');
@@ -257,34 +403,39 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('POST /panel/runtime-upgrade 触发固定的运行环境单元', async () => {
-    const fake = withFakeSudo({ status: 0 });
-    try {
-      const res = await request(buildApp()).post('/api/panel/runtime-upgrade').send({});
-      expect(res.status).toBe(200);
-      expect(res.body.message).toContain('已开始升级运行环境');
-      // 单元名固定：sudoers 的 command 参数禁止通配符
-      expect(fake.argv()).toEqual([
-        '-n',
-        '/usr/bin/systemctl',
-        'start',
-        '--no-block',
-        'mc-commander-node.service',
-      ]);
-    } finally {
-      fake.restore();
-    }
+  it.each(['v0.0.0', `v${getServerVersion()}`])('API 不为 %s 写入请求或启动单元', async (tag) => {
+    const res = await request(buildApp()).post('/api/panel/update').send({ tag });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40926);
+    expect(sudo).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(root, '.update-request'))).toBe(false);
   });
 
-  linuxIt('没有升级运行环境的权限 → 500 且不谎报已开始', async () => {
-    const fake = withFakeSudo({ status: 1, stderr: 'sudo: a password is required' });
-    try {
-      const res = await request(buildApp()).post('/api/panel/runtime-upgrade').send({});
-      expect([404, 500]).toContain(res.status);
-      if (res.status === 500) expect(res.body.message).not.toContain('已开始升级');
-    } finally {
-      fake.restore();
-    }
+  it('运行环境单元在途时不启动面板更新', async () => {
+    const app = buildApp();
+    systemctl.mockReturnValueOnce({ status: 0, stdout: 'activating\n' });
+    const update = await request(app).post('/api/panel/update').send({ tag: 'v9.9.1' });
+    expect(update.status).toBe(409);
+    expect(update.body.message).toContain('运行环境正在升级');
+    expect(systemctl.mock.lastCall[0]).toEqual([
+      'show',
+      '-p',
+      'ActiveState',
+      '--value',
+      'mc-commander-node.service',
+    ]);
+
+    expect(sudo).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(root, '.update-request'))).toBe(false);
+  });
+
+  it('一键升级停用时拒绝直接请求，不调用系统单元并告知更新渠道', async () => {
+    const res = await request(buildApp()).post('/api/panel/runtime-upgrade').send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40927);
+    expect(res.body.message).toContain('请通过原安装渠道升级 Node.js');
+    expect(sudo).not.toHaveBeenCalled();
+    expect(systemctl).not.toHaveBeenCalled();
   });
 
   it('GET /panel/runtime 返回当前版本与可升级判据', async () => {
@@ -305,9 +456,8 @@ describe('面板去留端点', () => {
       // 只取同一大版本线的条目：跨线版本（v1.0.0）不能被当成「这条线的最新」
       expect(res.body.data.latest).toBe(newer);
       expect(res.body.data.hasUpdate).toBe(true);
-      // managed 决定能不能给升级按钮：非面板安装时必须带原因，否则用户看到禁用按钮却不知为何
-      expect(typeof res.body.data.managed).toBe('boolean');
-      if (!res.body.data.managed) expect(res.body.data.reason).toBeTruthy();
+      expect(res.body.data.managed).toBe(false);
+      expect(res.body.data.reason).toContain('安全切换与回退尚未通过验证');
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -328,7 +478,7 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('没有停自身的权限 → 500 并说清怎么办，不谎报已停止', async () => {
+  it('没有停自身的权限 → 500 并说清怎么办，不谎报已停止', async () => {
     // 实机复现：sudo -u mc-commander systemctl stop 退出码 1 + Interactive authentication required
     const fake = withFakeSudo({ status: 1, stderr: 'Interactive authentication required' });
     try {
@@ -375,7 +525,7 @@ describe('面板去留端点', () => {
   });
 
   /* 删除触发失败必须当场回错：回「已开始清理」而实际没动，用户会一直等一个不会来的结果 */
-  linuxIt('删除执行单元缺失 → 500 且说明该走哪条路，不回成功文案', async () => {
+  it('删除执行单元缺失 → 500 且说明该走哪条路，不回成功文案', async () => {
     const fake = withFakeSudo({
       status: 5,
       stderr:
@@ -393,7 +543,7 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('sudo 白名单缺失 → 500 且指出是权限问题', async () => {
+  it('sudo 白名单缺失 → 500 且指出是权限问题', async () => {
     const fake = withFakeSudo({ status: 1, stderr: 'sudo: a password is required' });
     try {
       const res = await request(buildApp())
@@ -406,7 +556,7 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('触发成功才回「已开始清理」，且用 --no-block 让 oneshot 单元不阻塞', async () => {
+  it('触发成功才回「已开始清理」，且用 --no-block 让 oneshot 单元不阻塞', async () => {
     const fake = withFakeSudo();
     try {
       const res = await request(buildApp())
@@ -426,7 +576,7 @@ describe('面板去留端点', () => {
     }
   });
 
-  linuxIt('勾了保留存档 → 指向 keep 单元', async () => {
+  it('勾了保留存档 → 指向 keep 单元', async () => {
     const fake = withFakeSudo();
     try {
       await request(buildApp())

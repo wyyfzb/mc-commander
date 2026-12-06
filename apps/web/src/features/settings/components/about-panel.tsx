@@ -1,13 +1,10 @@
 /**
  * AboutPanel —— 「关于」子页的静态内容：应用信息 + 开源声明 + 相关链接 + 版权。
  *
- * 这一页没有可操作的东西，但它是「我在跑哪个版本、去哪反馈」的唯一常驻入口，
- * 故用子页承载而不是弹窗：弹窗再套一层卡片面，同屏会多出「外壳 → 弹窗 → 卡片」
- * 三级面层，且关掉就找不到。更新检查与运行环境由子页组合，不在本组件里。
- *
- * 返回 Fragment 而不是自带列容器的 div：间距由 AboutSettingsPage 一处给，
- * 静态块与更新卡同属一列，不在中间多垫一层 flex 容器。
+ * 版本标识和当前更新状态相邻；更新动作由子页组合，静态内容不发请求。
+ * 静态块与状态卡同属一列，间距由页面容器统一分配。
  */
+import type { ReactNode } from 'react'
 import {
   ChevronRight,
   Code,
@@ -60,7 +57,7 @@ const LINKS = [
   },
 ] as const
 
-export function AboutPanel() {
+export function AboutPanel({ versionStatus }: { versionStatus?: ReactNode }) {
   return (
     <>
       {/* ── 应用信息：应用名 + 副标题 + 版本徽章 ── */}
@@ -73,6 +70,8 @@ export function AboutPanel() {
           v{__APP_VERSION__}
         </span>
       </Card>
+
+      {versionStatus}
 
       {/* ── 开源声明 ── */}
       <NoticeBanner variant="success" form="card" icon={Heart}>

@@ -1,282 +1,523 @@
-/**
- * UpdateCheckSection —— 面板版本检查 + 自更新进度（关于页）
- *
- * 检查：npm/GitHub releases，1h staleTime，不轮询。
- * 更新：由 root 单元在面板进程之外执行（停面板 → 换代码 → 重装依赖 → 起 → 验版本）。
- * 故提交成功后不能只把按钮改成「正在更新…」就停住——面板此刻会断开，页面必须以
- * 可见状态一直等到它回来：
- * - 等待期轮询 `/health`，显示已等待时长；面板回来且版本变了 → 自动重新加载新界面
- *   （刷新是加载新界面必需的一步，不留给用户点按钮）
- * - 面板停过又回到原版本 → 更新失败/自动回退，给重新检查入口
- * - 长时间连不上 → 如实说明还没回来，不把「等」伪装成「成功」
- *
- * 判据用本页构建版本（__APP_VERSION__）而不是「目标版本」：页面加载的是旧 bundle，
- * 面板只要换成了任何别的版本，这个页面就需要刷新才能对上。
- */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { focusManager, skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  panelUpdateAcceptedSchema,
+  panelUpdateReadinessSchema,
+  panelUpdateStatusSchema,
+  type PanelUpdateAccepted,
+  type UpdateCheckResult,
+} from '@mc-commander/schemas'
 import { CheckCircle2, ExternalLink, Loader2, RefreshCw, RotateCcw, WifiOff } from 'lucide-react'
-import { useCheckUpdate, usePanelHealth } from '@/api/queries'
-import { applyPanelUpdate } from '@/api/panel'
+import { queryKeys } from '@/api/queries'
+import { ApiError, apiGet } from '@/api/client'
+import { ErrorCode } from '@/api/errors'
+import { apiPanelUpdateReadiness, apiPanelUpdateStatus, applyPanelUpdate } from '@/api/panel'
 import { useConnectionStore } from '@/stores/connection'
 import { useNow } from '@/hooks/use-now'
-import { scheduleAutoReload } from '@/lib/panel-update-reload'
+import { panelAddress } from '@/lib/mc-connection'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/mcs/card'
-import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
+import { SEMANTIC_TONE_CLASSES } from '@/components/mcs/tone'
+import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 
-/** 等待面板重启时的健康检查间隔 */
-const PROGRESS_POLL_MS = 3_000
-/**
- * 提交后这么久还没看到面板停过一次，说明更新可能没有真正开始（例如单元被拒）。
- * 仍继续等，只在进度里补一句「还没检测到重启」，不据此判定失败。
- */
-const NOT_RESTARTED_AFTER_MS = 60_000
-/**
- * 面板停过又一直不回来：安装依赖可能需要几分钟，超过这个时长才提示去服务器确认。
- * 不自动判定失败——面板没回来时前端拿不到任何终态，断言失败是撒谎。
- */
-const NOT_BACK_AFTER_MS = 10 * 60_000
-
-interface UpdateRun {
-  /** 目标版本（不带 v） */
-  target: string
+interface UpdateRun extends PanelUpdateAccepted {
   startedAt: number
-  /** 提交时的累计探测失败次数：两次新失败才算「面板停过」，单次网络抖动不判回退 */
-  failuresAtStart: number
 }
 
-export function UpdateCheckSection() {
+const PANEL_UPDATE_POLL_INTERVAL_MS = 3_000
+const STATUS_GRACE_MS = 60_000
+const STATUS_DEADLINE_MS = 15 * 60_000
+const RECEIPT_TTL_MS = 24 * 60 * 60_000
+
+/** 切回标签时先核验本机；定时采样不反复把可用的按钮置灰。 */
+function usePanelUpdateReadiness() {
   const config = useConnectionStore()
-  const { data, isLoading, isError, refetch } = useCheckUpdate()
-  const [submitting, setSubmitting] = useState(false)
-  const [run, setRun] = useState<UpdateRun | null>(null)
-  // 等待期每秒刷新已等待时长；空闲时降到一分钟一次，避免整页无意义重渲染
-  const now = useNow(run ? 1_000 : 60_000)
-
-  const pageVersion = __APP_VERSION__
-  const health = usePanelHealth({
-    enabled: run !== null,
-    // 面板带回新版本就停轮询：成功了没有必要继续 3s 一探；停过又回到本页版本
-    // 则是回退，同样没有继续等下去的理由。仍在断开时保持轮询。
-    refetchInterval: (query) => {
-      const version = query.state.data?.version
-      if (version != null && version !== pageVersion) return false
-      const failuresSinceStart =
-        run !== null ? query.state.errorUpdateCount - run.failuresAtStart : 0
-      if (query.state.status === 'success' && version === pageVersion && failuresSinceStart >= 2) {
-        return false
-      }
-      return PROGRESS_POLL_MS
-    },
+  const enabled = config.status === 'ready'
+  const query = useQuery({
+    queryKey: queryKeys.panelUpdateReadiness(config.baseUrl),
+    queryFn: async ({ signal }) =>
+      panelUpdateReadinessSchema.parse(await apiPanelUpdateReadiness(config, signal)),
+    enabled,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchInterval: PANEL_UPDATE_POLL_INTERVAL_MS,
+    networkMode: 'always',
+    retry: false,
   })
-  const serverVersion = health.data?.version
-  const updated = run !== null && serverVersion != null && serverVersion !== pageVersion
-  const elapsed = run ? Math.max(0, now - run.startedAt) : 0
-  // 更新单元先停面板再换代码。连续两次探测失败才认定「面板确实停过」：
-  // 单次失败可能只是网络抖动，据此宣布「更新失败/已回退」会诬告一次正在进行的更新。
-  // 用累计错误数而非 ref：React Compiler 禁止渲染期读 ref，且该计数在 query 缓存里，
-  // 成功响应也不会把它清零。
-  const failuresSinceStart = run !== null ? health.errorUpdateCount - run.failuresAtStart : 0
-  const sawDown = failuresSinceStart >= 2
-  const rolledBack =
-    run !== null && !updated && sawDown && health.isSuccess && serverVersion === pageVersion
-  const notRestarted =
-    run !== null &&
-    !updated &&
-    !rolledBack &&
-    !sawDown &&
-    health.isSuccess &&
-    serverVersion === pageVersion &&
-    elapsed >= NOT_RESTARTED_AFTER_MS
-  const notBack =
-    run !== null && !updated && !rolledBack && health.isError && elapsed >= NOT_BACK_AFTER_MS
-
-  // 更新完成不需要用户点刷新：页面自己重新加载以换上新界面。
-  // 延迟几秒只为让「已更新到 vX」被看见；卸载时清掉定时器（测试与快速导航不残留）。
-  useEffect(() => {
-    if (!updated || serverVersion == null) return
-    const timer = scheduleAutoReload(serverVersion)
-    return () => {
-      if (timer !== null) window.clearTimeout(timer)
+  const { refetch } = query
+  const [rechecking, setRechecking] = useState(false)
+  const recheck = useCallback(async () => {
+    setRechecking(true)
+    try {
+      return await refetch({ cancelRefetch: false })
+    } finally {
+      setRechecking(false)
     }
-  }, [updated, serverVersion])
+  }, [refetch])
+
+  useEffect(() => {
+    if (!enabled) return
+    return focusManager.subscribe((focused) => {
+      if (focused) void recheck()
+    })
+  }, [enabled, recheck])
+  return { ...query, rechecking, recheck }
+}
+
+function useCheckUpdate(current: string | undefined, enabled: boolean) {
+  const config = useConnectionStore()
+  return useQuery({
+    queryKey: queryKeys.checkUpdate(config.baseUrl, current),
+    queryFn: ({ signal }) =>
+      apiGet<UpdateCheckResult>(
+        '/api/v1/check-update',
+        config,
+        AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+      ),
+    enabled,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    // 若维护恰在两次查询之间开始，发布检查只回在途状态，不访问外部。
+    refetchInterval: (query) =>
+      query.state.data?.updateBlocked === 'in_progress' ? PANEL_UPDATE_POLL_INTERVAL_MS : false,
+  })
+}
+
+function readReceipt(key: string): UpdateRun | null {
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return null
+    const receipt = JSON.parse(raw) as { startedAt?: unknown } | null
+    const accepted = panelUpdateAcceptedSchema.safeParse(receipt)
+    const startedAt = receipt?.startedAt
+    if (!accepted.success || typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt)) {
+      return null
+    }
+    const age = Date.now() - startedAt
+    return age >= 0 && age < RECEIPT_TTL_MS ? { ...accepted.data, startedAt } : null
+  } catch {
+    return null
+  }
+}
+
+function saveReceipt(key: string, run: UpdateRun | null) {
+  try {
+    if (run) sessionStorage.setItem(key, JSON.stringify(run))
+    else sessionStorage.removeItem(key)
+  } catch {
+    // 禁用存储时，仍可在当前页面跟踪更新。
+  }
+}
+
+type RenderRuntime = (blockedReason: string | null) => ReactNode
+
+function availableUpdateTag(data?: UpdateCheckResult) {
+  return data?.hasUpdate &&
+    data.latest &&
+    !data.updateBlocked &&
+    !data.manualOnly &&
+    !data.offline &&
+    !data.mirrorOnly
+    ? `v${data.latest}`
+    : null
+}
+
+export function UpdateCheckSection({ renderRuntime }: { renderRuntime?: RenderRuntime }) {
+  const baseUrl = useConnectionStore((state) => state.baseUrl)
+  const address = panelAddress(baseUrl)
+  return <UpdateCheck key={address} address={address} renderRuntime={renderRuntime} />
+}
+
+function UpdateCheck({
+  address,
+  renderRuntime,
+}: {
+  address: string
+  renderRuntime?: RenderRuntime
+}) {
+  const storageKey = `mcs-panel-update:${address}`
+  const config = useConnectionStore()
+  const queryClient = useQueryClient()
+  const [submitting, setSubmitting] = useState(false)
+  const [confirmTag, setConfirmTag] = useState<string | null>(null)
+  const [run, setRun] = useState(() => readReceipt(storageKey))
+  const readiness = usePanelUpdateReadiness()
+  const liveVersion = readiness.data?.current
+  const checkingReadiness =
+    config.status === 'ready' && (!readiness.isFetchedAfterMount || readiness.rechecking)
+  const readinessKnown =
+    config.status === 'ready' && readiness.isFetchedAfterMount && readiness.isSuccess
+  const checkRelease = run === null && readinessKnown && readiness.data?.updateBlocked === null
+  const release = useCheckUpdate(liveVersion, checkRelease)
+  const data = release.data?.current === liveVersion ? release.data : undefined
+  const updateBlock = readinessKnown
+    ? (readiness.data.updateBlocked ?? (release.isSuccess ? data?.updateBlocked : undefined))
+    : undefined
+  const { isFetching, isError, refetch } = release
+  const updateStatus = useQuery({
+    queryKey: queryKeys.panelUpdateStatus(config.baseUrl, run?.operationId ?? 'none'),
+    queryFn: run
+      ? async ({ signal }) => {
+          const result = panelUpdateStatusSchema.safeParse(
+            await apiPanelUpdateStatus(config, run.operationId, signal),
+          )
+          if (
+            !result.success ||
+            result.data.operationId !== run.operationId ||
+            (result.data.available && result.data.targetTag !== run.targetTag)
+          ) {
+            throw new Error('未取得本次操作的有效状态')
+          }
+          return result.data
+        }
+      : skipToken,
+    enabled: run !== null && config.status === 'ready',
+    staleTime: (query) =>
+      query.state.data?.available && query.state.data.finishedAt !== null ? Infinity : 0,
+    refetchInterval: (query) =>
+      query.state.data?.available && query.state.data.finishedAt !== null
+        ? false
+        : PANEL_UPDATE_POLL_INTERVAL_MS,
+    retry: false,
+  })
+  const status = updateStatus.data?.available ? updateStatus.data : null
+  const pending = run !== null && (status === null || status.finishedAt === null)
+  const now = useNow(pending ? 1_000 : 60_000)
+  const elapsed = run ? Math.max(0, now - run.startedAt) : 0
+  const finishedAt = status?.finishedAt
+
+  useEffect(() => {
+    if (finishedAt != null && address === panelAddress('')) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.panelHealth() })
+    }
+  }, [address, finishedAt, queryClient])
+
+  const availableTag = readinessKnown && !updateBlock && !isError ? availableUpdateTag(data) : null
+  const checkingUpdate = checkingReadiness || isFetching
+  if (confirmTag !== null && availableTag === null && !submitting) setConfirmTag(null)
 
   const startUpdate = async () => {
-    if (!data?.latest) return
-    const failuresAtStart = health.errorUpdateCount
+    const tag = confirmTag
+    if (!tag || tag !== availableTag || submitting || checkingUpdate) return
     setSubmitting(true)
     try {
-      await applyPanelUpdate(config, `v${data.latest}`)
-      setRun({ target: data.latest, startedAt: Date.now(), failuresAtStart })
-      toast.success('已开始更新，面板会短暂断开', {
-        description: '面板回来后页面会自动重新加载，无需手动刷新。',
-        duration: 8000,
-      })
+      const fresh = await refetch({ throwOnError: true })
+      if (availableUpdateTag(fresh.data) !== tag || fresh.data?.current !== liveVersion) {
+        void readiness.recheck()
+        throw new Error('已不能更新到该版本，请按当前检查结果操作。')
+      }
+      const accepted = panelUpdateAcceptedSchema.safeParse(await applyPanelUpdate(config, tag))
+      if (!accepted.success || accepted.data.targetTag !== tag) {
+        throw new Error('未收到与目标版本匹配的更新回执')
+      }
+      const receipt = { ...accepted.data, startedAt: Date.now() }
+      saveReceipt(storageKey, receipt)
+      setRun(receipt)
     } catch (err) {
-      // 服务端已把失败原因本地化（安装目录不可写 / sudo 白名单缺失等），必须原样透出：
-      // 否则点击后按钮只闪一下，用户看到的是「没有任何反应」。
-      toast.error('更新未能启动', {
-        description: err instanceof Error ? err.message : '请检查面板连接后重试',
-        duration: 8000,
+      if (
+        err instanceof ApiError &&
+        (err.code === ErrorCode.PANEL_UPDATE_NOT_NEWER ||
+          err.code === ErrorCode.PANEL_UPDATE_IN_PROGRESS)
+      ) {
+        void readiness.recheck()
+        void refetch()
+      }
+      toast.error('未确认更新请求已受理', {
+        description: err instanceof Error ? err.message : '请检查面板连接后重试。',
+        duration: 8_000,
       })
     } finally {
       setSubmitting(false)
+      setConfirmTag(null)
     }
   }
 
-  const resetRun = () => {
-    setRun(null)
-    void refetch()
+  const recheckVersion = async () => {
+    const fresh = await readiness.recheck()
+    if (
+      checkRelease &&
+      fresh.isSuccess &&
+      fresh.data.updateBlocked === null &&
+      fresh.data.current === liveVersion
+    ) {
+      void refetch({ cancelRefetch: false })
+    }
   }
 
-  // ── 更新进行中 / 已落地 / 已回退：优先于版本检查自身的加载与失败态 ──
-  if (run) {
-    if (updated) {
+  const resetRun = async () => {
+    await readiness.recheck()
+    saveReceipt(storageKey, null)
+    setRun(null)
+  }
+  const blockedReason =
+    updateBlock === 'rollback_unverified'
+      ? '回退结果尚未确认，恢复后才能升级运行环境。'
+      : submitting || pending || updateBlock === 'in_progress'
+        ? '请等面板更新确认结果后再升级运行环境。'
+        : checkingReadiness
+          ? '正在确认面板状态，确认后才能升级运行环境。'
+          : !readinessKnown
+            ? '尚未确认面板状态，请先重试状态检查。'
+            : null
+
+  function renderStatus() {
+    // 回执只证明本次结果，不能替代本机当前的维护状态。
+    if (status && finishedAt != null && readinessKnown && !checkingReadiness && !updateBlock) {
+      const succeeded = status.state === 'succeeded'
+      const rolledBack = status.state === 'rolled_back'
       return (
-        <NoticeBanner variant="success" form="card" icon={CheckCircle2}>
-          <div className="min-w-0">
-            <div className="font-semibold text-mcs-text-default">已更新到 v{serverVersion}</div>
-            <div className="text-mcs-xs text-mcs-text-muted">正在自动重新加载新界面…</div>
+        <NoticeBanner
+          variant={succeeded ? 'success' : rolledBack ? 'warning' : 'error'}
+          form="card"
+          role={status.state === 'failed' ? 'alert' : 'status'}
+          icon={rolledBack ? RotateCcw : undefined}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div className="min-w-0">
+              <div className="font-semibold">
+                {succeeded
+                  ? `已更新到 v${status.healthVersion}`
+                  : rolledBack
+                    ? `已回退到 v${status.rollbackHealthVersion}`
+                    : '更新失败'}
+              </div>
+              <div className="text-mcs-xs text-mcs-text-muted">
+                {succeeded
+                  ? '目标版本已通过健康检查。'
+                  : rolledBack
+                    ? '旧版本已通过健康检查，可以继续使用。'
+                    : (status.error ?? status.message ?? '请在服务器上查看更新服务日志。')}
+              </div>
+              {rolledBack && (
+                <div className="text-mcs-xs text-mcs-text-muted">
+                  未完成更新到 {status.targetTag}。{status.error ?? '可查看更新服务日志。'}
+                </div>
+              )}
+            </div>
+            <NoticeBannerAction
+              size="sm"
+              onClick={() => void resetRun()}
+              disabled={readiness.rechecking}
+            >
+              重新检查版本
+            </NoticeBannerAction>
           </div>
         </NoticeBanner>
       )
     }
 
-    if (rolledBack) {
+    if (run && pending) {
+      const waiting = !updateStatus.isSuccess || status === null || config.status !== 'ready'
+      const unknown = waiting && elapsed >= STATUS_GRACE_MS
+      if (unknown) {
+        return (
+          <NoticeBanner variant="warning" form="card" icon={WifiOff}>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <div className="min-w-0">
+                <div className="font-semibold">尚未确认更新结果</div>
+                <div className="text-mcs-xs text-mcs-text-muted">
+                  页面会继续查询。若长时间没有结果，请查看 mc-commander-update.service 日志。
+                  {elapsed >= STATUS_DEADLINE_MS && '停止追踪不会取消更新。'}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {elapsed >= STATUS_DEADLINE_MS && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void resetRun()}
+                    disabled={readiness.rechecking}
+                  >
+                    停止追踪
+                  </Button>
+                )}
+                <NoticeBannerAction size="sm" onClick={() => void updateStatus.refetch()}>
+                  重新查询
+                </NoticeBannerAction>
+              </div>
+            </div>
+          </NoticeBanner>
+        )
+      }
+      return (
+        <div className="flex flex-col gap-1.5">
+          <NoticeBanner variant="neutral" form="card" icon={Loader2} iconClassName="animate-spin">
+            <div className="font-semibold">
+              {waiting ? `已提交更新请求：${run.targetTag}` : `正在更新到 ${run.targetTag}…`}
+            </div>
+            <div className="text-mcs-xs text-mcs-text-muted">
+              {waiting
+                ? run.startConfirmed
+                  ? '等待面板返回本次更新状态。'
+                  : '请求已记录，尚未确认更新服务接收。'
+                : (status?.message ?? '更新期间面板可能短暂断开。')}
+            </div>
+            {elapsed >= STATUS_DEADLINE_MS && (
+              <div className="text-mcs-xs text-mcs-text-muted">
+                更新仍在进行。若长时间停在同一阶段，请查看更新服务日志。
+              </div>
+            )}
+          </NoticeBanner>
+          <p className="px-3 text-mcs-xs text-mcs-text-muted">
+            已等待 {Math.floor(elapsed / 1_000)} 秒
+          </p>
+        </div>
+      )
+    }
+
+    if (updateBlock === 'in_progress') {
+      return (
+        <NoticeBanner variant="neutral" form="card" icon={Loader2} iconClassName="animate-spin">
+          <div className="font-semibold">面板更新进行中</div>
+          <div className="text-mcs-xs text-mcs-text-muted">
+            页面会自动刷新维护状态，无需再次发起更新。
+          </div>
+        </NoticeBanner>
+      )
+    }
+
+    if (updateBlock === 'rollback_unverified') {
       return (
         <NoticeBanner variant="warning" form="card" icon={RotateCcw}>
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="min-w-0">
-              <div className="font-semibold text-mcs-text-default">更新没有生效</div>
+              <div className="font-semibold">回退结果未确认</div>
               <div className="text-mcs-xs text-mcs-text-muted">
-                {`面板已回到 v${serverVersion}。安装或启动校验失败时，更新脚本会自动回退；可以稍后重试，或到 Releases 查看该版本说明。`}
+                请在服务器上查看 mc-commander-update.service 日志，恢复后再检查版本。
               </div>
             </div>
-            <Button variant="outline" size="sm" onClick={resetRun}>
-              重新检查
-            </Button>
+            <NoticeBannerAction
+              size="sm"
+              onClick={() => void recheckVersion()}
+              disabled={checkingUpdate}
+            >
+              {run ? '重新检查状态' : '重新检查版本'}
+            </NoticeBannerAction>
           </div>
         </NoticeBanner>
       )
     }
 
-    if (notBack) {
+    if ((checkingReadiness && !readinessKnown) || (checkingUpdate && !data?.hasUpdate)) {
       return (
-        <NoticeBanner variant="warning" form="card" icon={WifiOff}>
+        <NoticeBanner variant="neutral" icon={Loader2} iconClassName="animate-spin">
+          正在检查更新…
+        </NoticeBanner>
+      )
+    }
+
+    if (!readinessKnown || isError || !data || data.offline || data.mirrorOnly || !data.latest) {
+      return (
+        <NoticeBanner variant="neutral" form="card" icon={WifiOff}>
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="min-w-0">
-              <div className="font-semibold text-mcs-text-default">
-                面板还没有回来（已等待 {Math.floor(elapsed / 60_000)} 分钟）
+              <div className="font-semibold">
+                {readinessKnown ? '没查到最新版本' : '尚未确认面板状态'}
               </div>
               <div className="text-mcs-xs text-mcs-text-muted">
-                安装依赖可能需要较长时间。若一直停在这里，请在服务器上确认
-                mc-commander-update.service 的运行结果。
+                {!readinessKnown
+                  ? '未能确认面板状态，请检查连接后重试。'
+                  : isError || !data
+                    ? '未收到面板的版本检查结果，请检查面板连接后重试。'
+                    : data.mirrorOnly && data.latest
+                      ? `镜像可见 v${data.latest}，但无法连接 GitHub 确认最新版。`
+                      : '无法连接更新源，不影响面板使用。'}
               </div>
             </div>
-            <Button variant="outline" size="sm" onClick={() => void health.refetch()}>
-              重新探测
-            </Button>
+            <NoticeBannerAction size="sm" onClick={() => void recheckVersion()}>
+              重试
+            </NoticeBannerAction>
           </div>
         </NoticeBanner>
       )
     }
 
-    return (
-      <NoticeBanner variant="neutral" form="card" icon={Loader2} iconClassName="animate-spin">
-        <div className="min-w-0">
-          <div className="font-semibold text-mcs-text-default">正在更新到 v{run.target}…</div>
-          <div className="text-mcs-xs text-mcs-text-muted">
-            {`更新在面板进程之外进行，面板会停止几分钟，完成后自动恢复。已等待 ${Math.floor(elapsed / 1_000)} 秒。`}
-          </div>
-          {notRestarted && (
-            <div className="mt-1 text-mcs-xs text-mcs-warning-fg">
-              还没有检测到面板重启；更新可能仍在准备，页面会继续等待。
-            </div>
-          )}
-        </div>
-      </NoticeBanner>
-    )
-  }
-
-  // ── 版本检查常态 ──
-  if (isLoading) {
-    return (
-      <Card className="flex items-center gap-3 px-4 py-3">
-        <Loader2 className="size-4 animate-spin text-mcs-text-muted" aria-hidden />
-        <span className="text-mcs-sm text-mcs-text-muted">正在检查更新…</span>
-      </Card>
-    )
-  }
-
-  // 检查失败不能静默留白：用户点进「关于」就是要知道有没有新版，空白等于什么都没说
-  if (isError || !data) {
-    return (
-      <NoticeBanner variant="neutral" icon={WifiOff}>
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <span>没查到最新版本（面板连不上更新源，不影响使用）</span>
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            className="text-mcs-xs font-medium text-mcs-info-fg hover:underline"
+    if (!data.hasUpdate) {
+      return (
+        <Card className="flex items-center gap-3 px-4 py-3">
+          <span
+            className={cn(
+              'flex size-8 shrink-0 items-center justify-center rounded-mcs-sm',
+              SEMANTIC_TONE_CLASSES.success.bg,
+              SEMANTIC_TONE_CLASSES.success.text,
+            )}
           >
-            重试
-          </button>
+            <CheckCircle2 className="size-4" aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-mcs-sm font-semibold text-mcs-text-default">
+              {data.latest === data.current ? '已是最新版本' : '没有可用更新'}
+            </div>
+            <div className="text-mcs-xs text-mcs-text-muted">当前 v{data.current}</div>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => void recheckVersion()}
+            aria-label="重新检查"
+          >
+            <RefreshCw aria-hidden />
+          </Button>
+        </Card>
+      )
+    }
+
+    return (
+      <NoticeBanner variant="warning" form="card" icon={RefreshCw}>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="min-w-0">
+            <div className="font-semibold">发现新版本 v{data.latest}</div>
+            <div className="text-mcs-xs text-mcs-text-muted">
+              当前 v{data.current}
+              {data.manualOnly ? ' · 自定义发布源仅支持手动更新' : ''}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {data.url && (
+              <a
+                href={data.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-mcs-xs font-medium text-mcs-warning-fg hover:underline"
+              >
+                查看发布页 <ExternalLink className="size-3" aria-hidden />
+              </a>
+            )}
+            {availableTag && (
+              <ConfirmDialog
+                open={confirmTag !== null}
+                onOpenChange={(open) => {
+                  if (!submitting) setConfirmTag(open ? availableTag : null)
+                }}
+                trigger={
+                  <Button size="sm" disabled={checkingUpdate}>
+                    立即更新
+                  </Button>
+                }
+                title={`更新面板到 ${confirmTag ?? availableTag}？`}
+                description="更新会重启面板，管理连接会短暂中断。不会主动停止 Minecraft 实例。"
+                confirmText="更新并重启面板"
+                confirmDisabled={checkingUpdate || confirmTag !== availableTag}
+                warning={
+                  confirmTag !== availableTag ? '可用版本已变化，请取消后重新确认。' : undefined
+                }
+                loading={submitting}
+                onConfirm={() => void startUpdate()}
+              />
+            )}
+          </div>
         </div>
       </NoticeBanner>
     )
   }
 
-  // 已是最新
-  if (!data.hasUpdate) {
-    return (
-      <Card className="flex items-center gap-3 px-4 py-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-mcs-sm bg-mcs-success-bg-subtle">
-          <CheckCircle2 className="size-4 text-mcs-success-fg" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="text-mcs-sm font-semibold text-mcs-text-default">已是最新版本</div>
-          <div className="text-mcs-xs text-mcs-text-muted">
-            {data.offline ? '无法连接更新服务器（离线）' : `当前 v${data.current}`}
-          </div>
-        </div>
-        {data.offline && <WifiOff className="size-4 text-mcs-text-muted" aria-hidden />}
-        <button
-          type="button"
-          onClick={() => void refetch()}
-          className="text-mcs-xs text-mcs-info-fg hover:underline"
-          aria-label="重新检查"
-        >
-          <RefreshCw className="size-3.5" aria-hidden />
-        </button>
-      </Card>
-    )
-  }
-
-  // 有更新可用
   return (
-    <NoticeBanner variant="warning" form="card" icon={RefreshCw}>
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <div className="min-w-0">
-          <div className="font-semibold text-mcs-text-default">发现新版本 v{data.latest}</div>
-          <div className="text-mcs-xs text-mcs-text-muted">当前 v{data.current}</div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {data.url && (
-            <a
-              href={data.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-mcs-xs font-medium text-mcs-warning-fg hover:underline"
-            >
-              查看 <ExternalLink className="size-3" aria-hidden />
-            </a>
-          )}
-          <Button size="sm" onClick={() => void startUpdate()} disabled={submitting}>
-            {submitting ? '正在更新…' : '立即更新'}
-          </Button>
-        </div>
-      </div>
-    </NoticeBanner>
+    <>
+      {renderStatus()}
+      {renderRuntime?.(blockedReason)}
+    </>
   )
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 
 // 聚合层路由全部 mock（与 health.test.js 同范式解耦子路由实现）：
 // 仅验证 index.js 自身行为——check-update 四分支、根清单、notFoundHandler。
@@ -64,8 +64,7 @@ describe('routes/index.js 聚合层', () => {
   });
 
   describe('GET /api/v1/check-update', () => {
-    /** 造一个 releases/latest 的 302 响应（Location 的最后一段是 tag） */
-    function redirect(tag, host = 'https://gitee.com') {
+    function redirect(tag, host = 'https://github.com') {
       return {
         status: 302,
         headers: {
@@ -87,15 +86,18 @@ describe('routes/index.js 聚合层', () => {
         ),
       );
 
-    it('两源版本不同时取较高者：镜像落后不掩盖新版本', async () => {
-      byHost('v0.8.0', 'v9.9.9');
+    it.each(['v0.8.0', 'v9.9.10'])(
+      '镜像提供 %s 时仍以 GitHub 版本和链接为准',
+      async (mirrorTag) => {
+        byHost(mirrorTag, 'v9.9.9');
 
-      const res = await apiGet('/api/v1/check-update');
+        const res = await apiGet('/api/v1/check-update');
 
-      expect(res.body.data.latest).toBe('9.9.9');
-      expect(res.body.data.hasUpdate).toBe(true);
-      expect(res.body.data.url).toBe(`https://github.com/${config.repoPath}/releases/tag/v9.9.9`);
-    });
+        expect(res.body.data.latest).toBe('9.9.9');
+        expect(res.body.data.hasUpdate).toBe(true);
+        expect(res.body.data.url).toBe(`https://github.com/${config.repoPath}/releases/tag/v9.9.9`);
+      },
+    );
 
     it('同版本时下载链接指向就近源', async () => {
       byHost('v9.9.9', 'v9.9.9');
@@ -107,7 +109,7 @@ describe('routes/index.js 聚合层', () => {
     });
 
     it('有新版本：tag 高于当前版本 → hasUpdate true + releases 链接', async () => {
-      fetchMock.mockResolvedValue(redirect('v9.9.9'));
+      byHost('v9.9.9', 'v9.9.9');
 
       const res = await apiGet('/api/v1/check-update');
 
@@ -134,6 +136,50 @@ describe('routes/index.js 聚合层', () => {
       expect(res.body.data.hasUpdate).toBe(false);
     });
 
+    it('候选存活时不查发布源、不宣告版本，只有验收后才恢复检查', async () => {
+      const readFile = fs.readFileSync;
+      const operation = 'version=1\noperationId=57e91bc7-5903-42e4-95b2-4ec49d795cca\n';
+      const target = `targetTag=v${SERVER_VERSION}\nstartedAt=100\nupdatedAt=101\n`;
+      let transaction = 'state=running\nstage=start\nfinishedAt=\n';
+      const read = vi
+        .spyOn(fs, 'readFileSync')
+        .mockImplementation((file, ...options) =>
+          file === config.panelUpdateStatusPath
+            ? operation + target + transaction
+            : readFile(file, ...options),
+        );
+      byHost(`v${SERVER_VERSION}`, `v${SERVER_VERSION}`);
+      try {
+        const running = await apiGet('/api/v1/check-update');
+        expect(running.body.data).toEqual({
+          current: SERVER_VERSION,
+          latest: null,
+          hasUpdate: false,
+          updateBlocked: 'in_progress',
+        });
+        expect(running.status).toBe(200);
+        expect(running.headers['cache-control']).toBe('no-store');
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        transaction = 'state=failed\nstage=rollback\nfinishedAt=102\n';
+        const blocked = await apiGet('/api/v1/check-update');
+        expect(blocked.body.data).toMatchObject({
+          latest: null,
+          hasUpdate: false,
+          updateBlocked: 'rollback_unverified',
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        transaction = `state=succeeded\nstage=done\nfinishedAt=103\nhealthVersion=${SERVER_VERSION}\n`;
+        const verified = await apiGet('/api/v1/check-update');
+        expect(verified.body.data).toMatchObject({ latest: SERVER_VERSION, hasUpdate: false });
+        expect(verified.body.data).not.toHaveProperty('updateBlocked');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        read.mockRestore();
+      }
+    });
+
     it('旧版本（回退过）不算有更新：0.8.0 对 0.9.0 → false', async () => {
       // 字符串比较会把 0.8.0 判成更新，故必须逐段数值比较
       fetchMock.mockResolvedValue(redirect('v0.8.0'));
@@ -143,20 +189,43 @@ describe('routes/index.js 聚合层', () => {
       expect(res.body.data.hasUpdate).toBe(false);
     });
 
-    it('Gitee 取不到 → 回退 GitHub，仍能拿到版本', async () => {
-      fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
-      // 与 redirect() 同一构造函数：写死 `get: () => 值` 的桩会吞掉参数名，
-      // 把实现改成读别的头也照样绿（实测打穿）
-      fetchMock.mockResolvedValueOnce(redirect('v9.9.9'));
+    it('Gitee 不可达时仍能提供 GitHub 版本与发布页', async () => {
+      byHost('not-a-tag', 'v9.9.9');
 
       const res = await apiGet('/api/v1/check-update');
 
-      expect(res.body.data.latest).toBe('9.9.9');
-      expect(fetchMock).toHaveBeenNthCalledWith(
-        2,
+      expect(res.body.data).toMatchObject({
+        latest: '9.9.9',
+        hasUpdate: true,
+        url: `https://github.com/${config.repoPath}/releases/tag/v9.9.9`,
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
         `https://github.com/${config.repoPath}/releases/latest`,
         expect.objectContaining({ redirect: 'manual' }),
       );
+    });
+
+    it('GitHub 不可达时只展示镜像版本，不宣告有可自动安装的更新', async () => {
+      fetchMock.mockImplementation(async (url) => {
+        if (url.startsWith('https://github.com')) throw new TypeError('fetch failed');
+        return redirect('v9.9.9', 'https://gitee.com');
+      });
+
+      const res = await apiGet('/api/v1/check-update');
+
+      expect(res.body.data).toEqual({
+        current: SERVER_VERSION,
+        latest: '9.9.9',
+        mirrorOnly: true,
+        hasUpdate: false,
+        url: `https://gitee.com/${config.repoPath}/releases/tag/v9.9.9`,
+      });
+    });
+
+    it('带版本号的跨站跳转不算权威版本', async () => {
+      fetchMock.mockResolvedValue(redirect('v9.9.9', 'https://release.example.test'));
+      const res = await apiGet('/api/v1/check-update');
+      expect(res.body.data).toMatchObject({ latest: null, hasUpdate: false, offline: true });
     });
 
     it('两源都取不到 → 降级 offline:true 且 200，不抛 500', async () => {

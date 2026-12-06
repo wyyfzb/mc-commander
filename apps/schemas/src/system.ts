@@ -45,13 +45,75 @@ export const systemStatsSchema = z.object({
   memoryAlert: memoryAlertThresholdsSchema.optional(),
 })
 
+const panelUpdateBlockSchema = z.enum(['in_progress', 'rollback_unverified'])
+
+export const panelUpdateReadinessSchema = z.object({
+  current: z.string(),
+  updateBlocked: panelUpdateBlockSchema.nullable(),
+})
+
 export const updateCheckResultSchema = z.object({
   current: z.string(),
   latest: z.string().nullable(),
   hasUpdate: z.boolean(),
+  updateBlocked: panelUpdateBlockSchema.optional(),
   offline: z.boolean().optional(),
+  mirrorOnly: z.boolean().optional(),
+  manualOnly: z.boolean().optional(),
   url: z.string().optional(),
 })
+
+export const panelUpdateOperationIdSchema = z.uuid()
+const panelVersion = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)'
+export const panelUpdateTagSchema = z.string().regex(new RegExp(`^v${panelVersion}$`))
+const panelHealthVersionSchema = z.string().regex(new RegExp(`^${panelVersion}$`))
+
+const panelUpdateOperationSchema = z.object({
+  operationId: panelUpdateOperationIdSchema,
+  targetTag: panelUpdateTagSchema,
+})
+
+export const panelUpdateAcceptedSchema = panelUpdateOperationSchema.extend({
+  startConfirmed: z.boolean(),
+})
+
+export const panelUpdateStatusSchema = z
+  .discriminatedUnion('available', [
+    z.object({ available: z.literal(false), operationId: panelUpdateOperationIdSchema }),
+    panelUpdateOperationSchema.extend({
+      available: z.literal(true),
+      state: z.enum(['queued', 'running', 'succeeded', 'failed', 'rolled_back']),
+      stage: z.enum([
+        'prepare',
+        'download',
+        'verify',
+        'extract',
+        'stop',
+        'switch',
+        'install',
+        'probe',
+        'start',
+        'rollback',
+        'health',
+        'done',
+      ]),
+      message: z.string().nullable(),
+      error: z.string().nullable(),
+      startedAt: z.number().int().positive(),
+      updatedAt: z.number().int().positive(),
+      finishedAt: z.number().int().positive().nullable(),
+      healthVersion: panelHealthVersionSchema.nullable(),
+      rollbackHealthVersion: panelHealthVersionSchema.nullable(),
+    }),
+  ])
+  .refine((status) => {
+    if (!status.available) return true
+    if (status.state === 'queued' || status.state === 'running') return status.finishedAt === null
+    if (status.finishedAt === null) return false
+    if (status.state === 'succeeded') return status.healthVersion === status.targetTag.slice(1)
+    if (status.state === 'rolled_back') return status.rollbackHealthVersion !== null
+    return true
+  })
 
 /** 面板数据占用调查的一项：一个运行期目录的规模与所在文件系统余量 */
 export const panelDataItemSchema = z.object({
@@ -131,6 +193,8 @@ export type DiskAlertThresholds = z.infer<typeof diskAlertThresholdsSchema>
 export type MemoryAlertThresholds = z.infer<typeof memoryAlertThresholdsSchema>
 export type SystemStats = z.infer<typeof systemStatsSchema>
 export type UpdateCheckResult = z.infer<typeof updateCheckResultSchema>
+export type PanelUpdateAccepted = z.infer<typeof panelUpdateAcceptedSchema>
+export type PanelUpdateStatus = z.infer<typeof panelUpdateStatusSchema>
 export type PanelErrorEntry = z.infer<typeof panelErrorEntrySchema>
 export type PanelErrors = z.infer<typeof panelErrorsSchema>
 

@@ -5,10 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # ready_for_review 在同一 SHA 上启动完整 CI；converted_to_draft 触发新 run 以取消进行中的检查。
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # PR 内旧提交的 run 取消省资源；主干 push run 排队不取消，保每个合并点的完整验证
+  # 发布等待确切的 main SHA；独立分组避免 GitHub 用新提交替换尚未开始的主干检查。
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # 默认最小权限：仓库默认的 GITHUB_TOKEN 是读写全开，CI 里只有读代码的需求。
@@ -26,10 +28,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    if: >-
-      github.event_name == 'push' ||
-      !github.event.pull_request.draft
     steps:
+      # GitHub 将 skipped job 视为满足必需检查；在现有必需检查内阻断 Draft，不消耗构建与测试资源。
+      - name: 阻断 Draft PR 的必需检查
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        run: |
+          echo '::error::Draft PR 不执行完整 CI；标记 Ready for review 后将重新运行。'
+          exit 1
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -61,11 +66,18 @@ jobs:
       - name: workflow 语法检查（actionlint）
         env:
           ACTIONLINT_VERSION: 1.7.7
+          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+        shell: bash
         run: |
-          curl -fsSL -o /tmp/actionlint.tar.gz \
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          curl -q -fsSL --retry 2 --max-time 60 --proto-redir '=https' -o "$dir/actionlint.tar.gz" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
-          if ! out=$(/tmp/actionlint 2>&1); then
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$dir/actionlint.tar.gz" | sha256sum --strict -c -
+          tar -xzf "$dir/actionlint.tar.gz" -C "$dir" actionlint
+          # 发布队列用 GitHub 的 queue: max；tools 测试校验允许的位置和值。
+          unsupported_queue='^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+          if ! out=$("$dir/actionlint" -ignore "$unsupported_queue" 2>&1); then
             # 首个错误压成 annotation：日志与检查状态走不同域名取值，
             # annotation 能随检查状态一起读到，排障不必先去取日志
             echo "::error::$(printf '%s' "$out" | head -4 | tr '\n' ' ')"
@@ -73,14 +85,35 @@ jobs:
             exit 1
           fi
           printf '%s\n' "${out:-actionlint: 全部 workflow 通过}"
+      - name: 验证发布容器组包并冒烟同一份归档
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 20
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- .github/workflows/release.yml tools/deploy/; then
+            exit 0
+          else
+            [[ "$?" == 1 ]] || exit 1
+          fi
+          target=$(git rev-parse --verify HEAD)
+          tag=$(node -p '"v" + require("./apps/server/package.json").version')
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          archive="$dir/release-package"
+          bash tools/deploy/release-sandbox.sh build "$GITHUB_REPOSITORY" "$target" "$tag" "$archive"
+          (
+            cd "$archive" || exit 1
+            sha256sum --text mc-commander-server.tar.gz > SHA256SUMS.txt
+            read -r tar_digest _ < SHA256SUMS.txt
+            read -r sums_digest _ < <(sha256sum SHA256SUMS.txt)
+            cd "$GITHUB_WORKSPACE" || exit 1
+            bash tools/deploy/release-sandbox.sh smoke "$GITHUB_REPOSITORY" "$target" "$tag" \
+              "$archive" "$tar_digest" "$sums_digest"
+          )
 
-  # 生产依赖漏洞门禁：只读 lock 文件，不需要 node_modules 也不需要 npm ci
-  # （实测 npm audit 仅凭 package.json + package-lock.json 即可判定），故独立成 job
-  # 只要一次 checkout，不与三个包 job 争 setup-node 的缓存。
-  # 只判生产依赖（--omit=dev）：devDependencies 不进产物，其 advisory 不构成上线风险；
-  # 阈值取 high（实测 --audit-level=high 对仅 moderate 的样本 exit 0、moderate 档 exit 1），
-  # 留出 moderate/low 的处置余量，避免上游发 advisory 时无关 PR 被红灯堵住。
-  # 三包任一有 high 及以上即失败。
+  # 根 lock 覆盖三个 workspace；审计不需要安装依赖。
   dependency-audit:
     name: 生产依赖漏洞门禁（npm audit --omit=dev）
     runs-on: ubuntu-latest
@@ -92,23 +125,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: 三包生产依赖零高危
-        run: |
-          failed=0
-          # 逐包跑而非在根跑一次：npm audit 按 cwd 解析依赖子树，包级调用只见该包的生产依赖
-          # （实测 schemas 子树 1 条链 / web 590 条链，dompurify 这类只在 web 出现），
-          # 报错时能直接指向是哪个包拖进来的。
-          for pkg in apps/schemas apps/server apps/web; do
-            echo "::group::$pkg"
-            if ! (cd "$pkg" && npm audit --omit=dev --audit-level=high); then
-              # file= 必须指真实存在的文件：单 lock 后包内无 package-lock.json，
-              # 指它会生成指向幽灵路径的注解，看的人按图索骥只会扑空。
-              echo "::error file=package-lock.json::$pkg 存在 high 及以上生产依赖漏洞——在仓库根执行 npm audit fix 后重建 lock（加 --registry=https://registry.npmjs.org）"
-              failed=1
-            fi
-            echo "::endgroup::"
-          done
-          exit "$failed"
+      - run: node tools/ci/audit-production.mjs
 
   schemas:
     name: 契约包（lint + schemas 测试 + 构建产物）
@@ -232,10 +249,13 @@ jobs:
       - run: npm run test:e2e
         env:
           E2E_SERVER: preview
-      - name: 上传失败现场
-        if: failure()
+      - name: 上传 E2E 报告与重试证据
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report
-          path: tools/e2e/playwright-report/
+          path: |
+            tools/e2e/playwright-report/
+            tools/e2e/test-results/
+          if-no-files-found: ignore
           retention-days: 7

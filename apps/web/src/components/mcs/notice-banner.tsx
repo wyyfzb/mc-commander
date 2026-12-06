@@ -12,7 +12,7 @@
  */
 import type { LucideIcon } from 'lucide-react'
 import { CircleAlert, CircleCheck, Info, TriangleAlert } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import type { SemanticTone } from '@/components/mcs/tone'
@@ -138,23 +138,17 @@ export function NoticeBanner({
  * 跌破交互边界 3:1——鼠标一放上去按钮就溶解在横幅里。
  */
 export function NoticeBannerAction({
-  onClick,
-  disabled,
-  children,
-}: {
-  onClick: () => void
-  disabled?: boolean
-  children: ReactNode
+  size = 'xs',
+  ...props
+}: Omit<ComponentProps<typeof Button>, 'variant' | 'size' | 'className' | 'asChild'> & {
+  size?: 'xs' | 'sm'
 }) {
   return (
     <Button
+      {...props}
       variant="outline"
-      size="xs"
+      size={size}
       className="shrink-0 border-mcs-border-default! bg-mcs-bg-default! text-mcs-text-default hover:border-mcs-border-default! hover:bg-mcs-state-hover!"
-      onClick={onClick}
-      disabled={disabled}
-    >
-      {children}
-    </Button>
+    />
   )
 }

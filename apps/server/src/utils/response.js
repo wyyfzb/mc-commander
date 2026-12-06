@@ -39,6 +39,18 @@ export const ErrorCodes = {
 
   // 部署互斥：已有部署在途（部署实例尚未入库，重复发起会产出重复实例目录与 DB 记录）
   DEPLOY_IN_PROGRESS: { code: 40905, message: 'A deployment is already in progress', status: 409 },
+  // 面板更新由 root 单元异步执行：在途时不能覆盖请求文件，否则前一轮的回退材料会失去归属。
+  PANEL_UPDATE_IN_PROGRESS: { code: 40925, message: '面板已有更新请求在途', status: 409 },
+  PANEL_UPDATE_NOT_NEWER: {
+    code: 40926,
+    message: '目标版本不高于当前版本，面板未重启',
+    status: 409,
+  },
+  PANEL_RUNTIME_UPGRADE_DISABLED: {
+    code: 40927,
+    message: '一键 Node.js 升级已停用：安全切换与回退尚未通过验证。请通过原安装渠道升级 Node.js。',
+    status: 409,
+  },
   // 取消部署时无可取消对象（部署已终态、被取消过、或进程重启后注册表为空）：
   // 明确拒绝而非静默成功——静默成功会让客户端一直等一个不会到来的终态事件
   DEPLOY_NOT_IN_FLIGHT: {

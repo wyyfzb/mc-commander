@@ -12,47 +12,86 @@
  * 前置：依赖已安装（根 `npm ci`）。前端与契约包产物由本脚本现场构建（不信任既有 dist）。
  */
 import { execFileSync } from 'node:child_process'
-import os from 'node:os'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const SCHEMAS_WORKSPACE = 'apps/schemas'
+const SERVER_WORKSPACE = 'apps/server'
+const schemasName = JSON.parse(
+  fs.readFileSync(path.join(REPO, SCHEMAS_WORKSPACE, 'package.json'), 'utf8'),
+).name
 
 /**
  * 载荷白名单：产物里允许出现的**全部**路径。
  * 判据是「谁消费它」——① 运行时进程 ② 安装过程 ③ 目标机运维者；三者都解释不了的就不进。
  *   - `.env.example`：安装脚本据此生成 `.env`（只能带模板，绝不能带真 `.env`）
  *   - `package.json`：运行时版本单一来源（utils/version.js 等读它）+ 安装依赖声明
- *   - `package-lock.json`：本脚本现场生成 ⇒ 用户侧安装可复现
- *   - `src/**`：运行时全部代码（唯一入口 src/index.js）
+ *   - `package-lock.json`：由仓库根锁投影，保留生产依赖的实际解析结果
+ *   - `src/**`：运行时全部代码（入口 `src/index.js`，也可 `npm start`）
  *   - `public/**`：前端构建产物（面板 UI + PWA，安装时不再构建）
- *   - `mc-schemas/package.json`：服务端依赖目标的清单（只含运行期字段）
- *   - `mc-schemas/dist/index.js`：服务端 `require('@mc-commander/schemas')` 的实现
+ *   - `mc-schemas/package.json`：随包交付的契约包清单
+ *   - `mc-schemas/dist/index.js`：契约包的运行时入口
  */
 export const PAYLOAD = {
   serverFiles: ['.env.example', 'package.json'],
   serverDirs: ['src'],
+  publicDir: 'public',
   publicFrom: 'apps/web/dist',
   schemasFiles: ['package.json', 'dist/index.js'],
   generatedFiles: ['package-lock.json'],
   schemasDirName: 'mc-schemas',
 }
 
-/** 载荷里允许的相对路径（前缀匹配用）；`mc-schemas/` 内部再按 schemasFiles 精确判定。 */
-export function allowedPaths() {
-  const allowed = [
-    ...PAYLOAD.serverFiles,
-    ...PAYLOAD.generatedFiles,
-    ...PAYLOAD.serverDirs.map((d) => `${d}/`),
-  ]
-  return allowed
-}
+const exactFiles = [
+  ...PAYLOAD.serverFiles,
+  ...PAYLOAD.generatedFiles,
+  ...PAYLOAD.schemasFiles.map((file) => `${PAYLOAD.schemasDirName}/${file}`),
+]
+const trees = [...PAYLOAD.serverDirs, PAYLOAD.publicDir]
+const excludedSegments = new Set([
+  '',
+  '.',
+  '..',
+  '.env',
+  '.npmrc',
+  'var',
+  'node_modules',
+  'tests',
+  'coverage',
+])
 
-/**
- * 校验一份产物**文件**清单是否只含白名单内容（只传文件，不传目录）。返回违规路径数组。
- * 单独导出是为了能被测试直接调用（可离线造一棵含多余文件的树来验证它真的会红）。
- */
+export const requiredInstallHelpers = [
+  'src/services/panel-update.sh',
+  'src/services/panel-removal.sh',
+  'src/services/panel-migrate-data.sh',
+  'src/services/panel-node-upgrade.sh',
+]
+
+export const requiredPayloadFiles = [
+  ...exactFiles,
+  ...requiredInstallHelpers,
+  'src/index.js',
+  `${PAYLOAD.publicDir}/index.html`,
+]
+
+export function isPayloadPath(rel, directory = false) {
+  if (
+    /[\\:]/.test(rel) ||
+    Array.from(rel).some((character) => character < ' ' || character === '\x7f') ||
+    rel.split('/').some((part) => excludedSegments.has(part)) ||
+    rel.endsWith('.tsbuildinfo') ||
+    rel.endsWith('/package-lock.json')
+  )
+    return false
+  return directory
+    ? trees.some((root) => rel === root || rel.startsWith(`${root}/`)) ||
+        exactFiles.some((file) => file.startsWith(`${rel}/`))
+    : exactFiles.includes(rel) || trees.some((root) => rel.startsWith(`${root}/`))
+}
 /**
  * 服务端对契约包的导入必须都能在构建出的 dist 上解析成功，否则装入用户机后模块链接
  * 就失败（`does not provide an export named ...`），面板进程起不来——这条只在运行时暴露。
@@ -62,13 +101,13 @@ export function allowedPaths() {
  * 在子进程里跑并把 dist 的真实导出喂进去，链接失败即报错，报错里带缺失的名字。
  */
 export function findUnlinkableContractImports(files, distFile) {
-  const payload = JSON.stringify({ files, distFile })
+  const payload = JSON.stringify({ files, distFile, schemasName })
   const script = `
     import vm from 'node:vm'
     import { readFileSync } from 'node:fs'
     import { pathToFileURL } from 'node:url'
     // process.argv = [node, runner.mjs, payload.json]
-    const { files, distFile } = JSON.parse(readFileSync(process.argv[2], 'utf8'))
+    const { files, distFile, schemasName } = JSON.parse(readFileSync(process.argv[2], 'utf8'))
     ;(async () => {
       // 真导出：直接 import 构建好的 dist，导出集合以运行时为准
       const ns = await import(pathToFileURL(distFile).href)
@@ -79,58 +118,39 @@ export function findUnlinkableContractImports(files, distFile) {
         function () {
           for (const k of this.names) this.setExport(k, ns[k])
         },
-        { identifier: '@mc-commander/schemas' },
+        { identifier: schemasName },
       )
       await synthetic.link(() => {})
       // 非契约来源一律放行：抛错会让整个文件被跳过，于是「文件里还有一处真契约缺失」
       // 就永远看不见了（文件里几乎总有其它 import）。放行意味着**只判契约包**，
       // 其它来源的名字由 Node 自己报，不在本自检的判定面内。
       // 名字来源：链接报错会逐个点名缺哪个导出，补上再试，直到这个来源不再报错。
-      const stubCache = new Map()
-      const stubFor = (spec) => {
-        if (!stubCache.has(spec)) stubCache.set(spec, { names: new Set(), mod: null })
-        const entry = stubCache.get(spec)
-        entry.mod = new vm.SyntheticModule([...entry.names], function () {
-          for (const n of this.names) this.setExport(n, {})
-        }, { identifier: spec })
-        return entry
-      }
-      const MISSING = /does not provide an export named '([^']+)'/
-
+      const known = new Map()
+      const missingExport = /^The requested module '([^']+)' does not provide an export named '([^']+)'$/
       const bad = []
       for (const f of files) {
-        let mod
-        try {
-          mod = new vm.SourceTextModule(f.code, { identifier: f.rel })
-        } catch (err) {
-          bad.push({ rel: f.rel, reason: 'SyntaxError: ' + String(err && err.message) })
-          continue
-        }
-        // 逐次补足非契约来源的导出名；补不动了还报错才是真的要报
-        for (let attempt = 0; attempt < 40; attempt += 1) {
+        for (;;) {
+          const stubs = new Map()
           try {
+            // SourceTextModule 链接失败后不能复用；同一轮的同名导入必须共用一个模块。
+            const mod = new vm.SourceTextModule(f.code, { identifier: f.rel })
             await mod.link((spec) => {
-              if (spec === '@mc-commander/schemas') return synthetic
-              const entry = stubCache.get(spec) ?? stubFor(spec)
-              entry.mod = new vm.SyntheticModule([...entry.names], function () {
-                for (const n of this.names) this.setExport(n, {})
-              }, { identifier: spec })
-              return entry.mod
+              if (spec === schemasName) return synthetic
+              if (!stubs.has(spec)) {
+                stubs.set(spec, new vm.SyntheticModule([...(known.get(spec) ?? [])], () => {}, { identifier: spec }))
+              }
+              return stubs.get(spec)
             })
             break
           } catch (err) {
-            const msg = String(err && err.message)
-            const hit = msg.match(MISSING)
-            // 缺的不是契约包 ⇒ 补进对应来源，再来一次；契约包缺项才记一笔
-            if (hit && !msg.includes('@mc-commander/schemas')) {
-              const spec = (mod.moduleRequests ?? [])
-                .map((r) => r.specifier)
-                .find((sp) => sp !== '@mc-commander/schemas')
-              stubFor(spec).names.add(hit[1])
-              continue
+            const reason = String(err && err.message)
+            const [, spec, name] = reason.match(missingExport) ?? []
+            if (!spec || !stubs.has(spec) || known.get(spec)?.has(name)) {
+              bad.push({ rel: f.rel, reason })
+              break
             }
-            bad.push({ rel: f.rel, reason: msg })
-            break
+            if (!known.has(spec)) known.set(spec, new Set())
+            known.get(spec).add(name)
           }
         }
       }
@@ -158,24 +178,45 @@ export function findUnlinkableContractImports(files, distFile) {
 }
 
 export function findViolations(relPaths) {
-  const violations = []
-  for (const rel of relPaths) {
-    const ok =
-      PAYLOAD.serverFiles.includes(rel) ||
-      PAYLOAD.generatedFiles.includes(rel) ||
-      PAYLOAD.serverDirs.some((d) => rel.startsWith(`${d}/`)) ||
-      rel.startsWith('public/') ||
-      PAYLOAD.schemasFiles.some((f) => rel === `${PAYLOAD.schemasDirName}/${f}`)
-    if (!ok) violations.push(rel)
-  }
-  return violations
+  return relPaths.filter((rel) => !isPayloadPath(rel))
 }
 
-/** 契约包的运行期清单：只保留运行时需要的字段（去 scripts/devDependencies/exports.types/files）。 */
+export function runtimeServerPackageJson(pkg, vendorName) {
+  const { scripts, devDependencies: _devDependencies, ...runtime } = pkg
+  if (runtime.dependencies?.[vendorName] !== '*') {
+    throw new Error('服务端与契约包必须通过 workspace 链接')
+  }
+  if (!scripts?.start) throw new Error('服务端缺少 npm start 入口')
+  return {
+    ...runtime,
+    // README 的手动启动入口与 systemd 的直接入口指向同一个文件。
+    scripts: { start: scripts.start },
+    dependencies: { ...runtime.dependencies, [vendorName]: `file:./${PAYLOAD.schemasDirName}` },
+  }
+}
+
+const dependencyFields = [
+  'dependencies',
+  'optionalDependencies',
+  'peerDependencies',
+  'peerDependenciesMeta',
+]
+
+/** 契约包随载荷保留运行期依赖，删除指向未交付源码的 types 入口。 */
 export function runtimePackageJson(pkg) {
-  const keep = ['name', 'version', 'description', 'type', 'main', 'license', 'engines']
-  const out = {}
-  for (const k of keep) if (pkg[k] !== undefined) out[k] = pkg[k]
+  const keep = [
+    'name',
+    'version',
+    'description',
+    'type',
+    'main',
+    'license',
+    'engines',
+    ...dependencyFields,
+  ]
+  const out = Object.fromEntries(
+    keep.filter((key) => pkg[key] !== undefined).map((key) => [key, pkg[key]]),
+  )
   // exports 只留运行期入口：types 指向 src/，而 src/ 不进产物，留着就是死指针
   out.exports = { '.': { default: pkg.main ?? './dist/index.js' } }
   return out
@@ -204,22 +245,180 @@ export function findForeignResolved(lockText, allowedHost = 'registry.npmjs.org'
   } catch {
     return ['package-lock.json 不是合法 JSON']
   }
+  if (!lock?.packages || typeof lock.packages !== 'object' || Array.isArray(lock.packages)) {
+    return ['package-lock.json 缺少有效的 packages']
+  }
   const bad = []
-  for (const [name, entry] of Object.entries(lock.packages ?? {})) {
-    if (!entry || typeof entry !== 'object') continue
-    if (entry.link === true) continue
-    const resolved = entry.resolved
-    if (typeof resolved !== 'string') continue
-    let host
-    try {
-      host = new URL(resolved).host
-    } catch {
-      bad.push(`${name}: ${resolved}`)
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    const resolved = entry?.resolved
+    if (entry?.link === true) {
+      if (resolved !== PAYLOAD.schemasDirName) bad.push(`${name}: ${resolved}`)
       continue
     }
-    if (host !== allowedHost) bad.push(`${name}: ${resolved}`)
+    if (resolved === undefined) continue
+    try {
+      const url = new URL(resolved)
+      if (url.protocol === 'https:' && url.host === allowedHost && !url.username && !url.password)
+        continue
+    } catch {
+      // npm 的本地路径不含 registry，只有随包契约链接例外。
+    }
+    bad.push(`${name}: ${resolved}`)
   }
   return bad
+}
+
+function nestedPackage(from, name) {
+  return `${from ? `${from}/` : ''}node_modules/${name}`
+}
+
+function resolveLocked(packages, from, name) {
+  for (let base = from; ; ) {
+    const key = nestedPackage(base, name)
+    const item = packages[key]
+    if (item) return item.link ? item.resolved : key
+    if (!base) return undefined
+    const nested = base.lastIndexOf('/node_modules/')
+    base =
+      nested !== -1
+        ? base.slice(0, nested)
+        : base.startsWith('node_modules/')
+          ? ''
+          : path.posix.dirname(base)
+    if (base === '.') base = ''
+  }
+}
+
+function productionEdges(pkg) {
+  const { dependencies, optionalDependencies, peerDependencies, peerDependenciesMeta } = pkg
+  return Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies }).map(
+    (name) => ({
+      name,
+      optional: Boolean(
+        optionalDependencies?.[name] ||
+          (!dependencies?.[name] && peerDependenciesMeta?.[name]?.optional),
+      ),
+      peer: Boolean(
+        peerDependencies?.[name] && !dependencies?.[name] && !optionalDependencies?.[name],
+      ),
+    }),
+  )
+}
+
+/** 保留各条依赖边实际解析到的版本；只改独立载荷所需的 node_modules 布局。 */
+export function projectRuntimeLock(workspaceLock, server, vendor) {
+  const input = workspaceLock.packages
+  if (
+    workspaceLock.lockfileVersion !== 3 ||
+    !input?.[SERVER_WORKSPACE] ||
+    !input[SCHEMAS_WORKSPACE]
+  ) {
+    throw new Error('发布需要 npm workspace 的 v3 锁文件')
+  }
+  const vendorPath = PAYLOAD.schemasDirName
+  const workspaceServer = input[SERVER_WORKSPACE]
+  const workspaceVendor = input[SCHEMAS_WORKSPACE]
+  const fileSpec = `file:./${vendorPath}`
+  if (
+    workspaceServer.dependencies?.[vendor.name] !== '*' ||
+    server.dependencies?.[vendor.name] !== fileSpec ||
+    input[nestedPackage('', vendor.name)]?.link !== true ||
+    input[nestedPackage('', vendor.name)].resolved !== SCHEMAS_WORKSPACE ||
+    resolveLocked(input, SERVER_WORKSPACE, vendor.name) !== SCHEMAS_WORKSPACE
+  )
+    throw new Error('载荷清单与 workspace 契约包链接不一致')
+  const serverDeps = { ...workspaceServer.dependencies, [vendor.name]: fileSpec }
+  for (const [runtime, locked, deps] of [
+    [server, workspaceServer, serverDeps],
+    [vendor, workspaceVendor, workspaceVendor.dependencies],
+  ]) {
+    if (
+      runtime.name !== locked.name ||
+      runtime.version !== locked.version ||
+      !isDeepStrictEqual(runtime.dependencies, deps) ||
+      dependencyFields.slice(1).some((key) => !isDeepStrictEqual(runtime[key], locked[key]))
+    )
+      throw new Error(`载荷清单与 workspace 锁不一致：${runtime.name}`)
+  }
+
+  const graph = new Map()
+  function visit(key) {
+    if (graph.has(key)) return
+    if (!input[key]) throw new Error(`锁文件缺少依赖目标：${key}`)
+    const edges = productionEdges(input[key]).flatMap(({ name, optional, peer }) => {
+      const to = resolveLocked(input, key, name)
+      if (!to && optional) return []
+      if (!to) throw new Error(`锁文件缺少依赖：${key} → ${name}`)
+      return [{ name, to, peer }]
+    })
+    graph.set(key, edges)
+    for (const { to } of edges) visit(to)
+  }
+  visit(SERVER_WORKSPACE)
+
+  const lockFields = ['name', 'version', 'license', 'engines', ...dependencyFields]
+  const lockManifest = (pkg) =>
+    Object.fromEntries(
+      lockFields.filter((key) => Object.hasOwn(pkg, key)).map((key) => [key, pkg[key]]),
+    )
+  const packages = {
+    '': lockManifest(server),
+    [vendorPath]: lockManifest(vendor),
+    [nestedPackage('', vendor.name)]: { resolved: vendorPath, link: true },
+  }
+  const origins = new Map([
+    ['', SERVER_WORKSPACE],
+    [vendorPath, SCHEMAS_WORKSPACE],
+  ])
+  function place(key, origin) {
+    if (origins.has(key)) throw new Error(`发布依赖路径重复：${key}`)
+    const { dev, devOptional, ...item } = input[origin]
+    if (!item.version || !item.resolved || !item.integrity || item.link || dev) {
+      throw new Error(`发布依赖没有已锁定的生产 tarball：${origin}`)
+    }
+    if (devOptional && item.optional) delete item.optional
+    packages[key] = item
+    origins.set(key, origin)
+  }
+  for (const { name, to } of graph.get(SERVER_WORKSPACE)) {
+    if (to === SCHEMAS_WORKSPACE) continue
+    place(nestedPackage('', name), to)
+  }
+  for (const key of graph.keys()) {
+    if (key.startsWith('node_modules/') && !packages[key]) place(key, key)
+  }
+  for (const key of graph.keys()) {
+    if (key === SERVER_WORKSPACE || key === SCHEMAS_WORKSPACE || key.startsWith('node_modules/'))
+      continue
+    const output = key.replace(/^(?:apps\/server|apps\/schemas)\//, '')
+    if (!output.startsWith('node_modules/')) throw new Error(`发布未声明此 workspace 依赖：${key}`)
+    if (!packages[output]) place(output, key)
+  }
+
+  // 直接依赖占根层；冲突版本下沉到请求它的包，不能覆盖直接依赖。
+  for (const [from, origin] of origins) {
+    for (const { name, to, peer } of graph.get(origin)) {
+      if (origins.get(resolveLocked(packages, from, name)) === to) continue
+      if (peer || from === '' || to === SCHEMAS_WORKSPACE || to === SERVER_WORKSPACE) {
+        throw new Error(`无法保留依赖解析：${origin} → ${to}`)
+      }
+      place(nestedPackage(from, name), to)
+    }
+  }
+  for (const [from, origin] of origins) {
+    for (const { name, to } of graph.get(origin)) {
+      if (origins.get(resolveLocked(packages, from, name)) !== to) {
+        throw new Error(`发布依赖边与根锁文件不一致：${origin} → ${to}`)
+      }
+    }
+  }
+  return {
+    name: server.name,
+    version: server.version,
+    lockfileVersion: 3,
+    requires: true,
+    packages,
+  }
 }
 
 function assertPublicLock(dir) {
@@ -250,7 +449,8 @@ function copyInto(dest, src) {
     const from = path.join(src, entry.name)
     const to = path.join(dest, entry.name)
     if (entry.isDirectory()) copyInto(to, from)
-    else fs.copyFileSync(from, to)
+    else if (entry.isFile()) fs.copyFileSync(from, to)
+    else throw new Error(`载荷源不是常规文件或目录：${from}`)
   }
 }
 
@@ -298,7 +498,15 @@ function main() {
     // ② 产物由工作区构建 ⇒ 前端与契约包源码必须与 HEAD 一致，否则发出的 bundle 不是 HEAD 的
     const dirty = execFileSync(
       'git',
-      ['status', '--porcelain', '--', 'apps/web', 'apps/schemas/src', 'apps/schemas/package.json'],
+      [
+        'status',
+        '--porcelain',
+        '--',
+        'apps/web',
+        SCHEMAS_WORKSPACE,
+        'package.json',
+        'package-lock.json',
+      ],
       { cwd: REPO, encoding: 'utf8' },
     )
       .split('\n')
@@ -336,9 +544,9 @@ function main() {
     }
   }
 
-  // ② 前端产物：现场构建（不信任既有 dist，避免打包带旧 bundle）后注入 public/
+  // 前端产物现场构建后注入 public/，不复用既有 dist。
   sh('npm', ['run', 'build', '-w', 'apps/web'])
-  copyInto(path.join(staging, 'public'), path.join(REPO, PAYLOAD.publicFrom))
+  copyInto(path.join(staging, PAYLOAD.publicDir), path.join(REPO, PAYLOAD.publicFrom))
 
   // ③ 契约包：现场构建 dist，再按白名单内联
   sh('npm', ['run', 'build', '-w', 'apps/schemas'])
@@ -380,61 +588,41 @@ function main() {
   }
 
   // ④ 依赖改写：workspace 链接 -> 产物内相对引用；契约包清单收敛为运行期字段
-  const pkgPath = path.join(staging, 'package.json')
-  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
-  if (pkg.dependencies['@mc-commander/schemas'] !== '*') {
-    throw new Error(
-      `契约包依赖应为 workspace 链接 "*"，实际 "${pkg.dependencies['@mc-commander/schemas']}"`,
-    )
-  }
-  pkg.dependencies['@mc-commander/schemas'] = `file:./${PAYLOAD.schemasDirName}`
-  fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`)
-
   const vendorPkgPath = path.join(schemasOut, 'package.json')
   const vendorPkg = runtimePackageJson(JSON.parse(fs.readFileSync(vendorPkgPath, 'utf8')))
+  const pkgPath = path.join(staging, 'package.json')
+  const pkg = runtimeServerPackageJson(JSON.parse(fs.readFileSync(pkgPath, 'utf8')), vendorPkg.name)
+  fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`)
   fs.writeFileSync(vendorPkgPath, `${JSON.stringify(vendorPkg, null, 2)}\n`)
 
-  // ⑤ 现场生成 lock：产物在用户机上是独立项目（没有 workspace 根），必须自备 lock
-  //
-  // registry 必须显式钉死：lock 里的 `resolved` 会照抄生成它的那台机器的 registry，
-  // 而打包机的 registry 是可变的（可能指向内网镜像）。内网镜像域名在用户机上
-  // 解析不到，`npm ci` 会以 ENOTFOUND 直接失败——安装脚本在「安装 npm 依赖」一步中断，
-  // 用户拿到的是一个装不上的发布包。钉到公共源后，用户若配了自己的镜像，npm 仍会把
-  // 公共源地址改写成镜像地址（实测：lock 写 registry.npmjs.org，配 npmmirror 时走
-  // cdn.npmmirror.com），故国内用户不受影响。
-  for (const stale of [
+  const rootLock =
+    source === 'head'
+      ? execFileSync('git', ['show', 'HEAD:package-lock.json'], { cwd: REPO, encoding: 'utf8' })
+      : fs.readFileSync(path.join(REPO, 'package-lock.json'), 'utf8')
+  const runtimeLock = projectRuntimeLock(JSON.parse(rootLock), pkg, vendorPkg)
+  fs.writeFileSync(
     path.join(staging, 'package-lock.json'),
-    path.join(schemasOut, 'package-lock.json'),
-  ]) {
-    fs.rmSync(stale, { force: true })
-  }
-  sh(
-    'npm',
-    [
-      'install',
-      '--package-lock-only',
-      '--omit=dev',
-      '--no-audit',
-      '--no-fund',
-      '--registry=https://registry.npmjs.org',
-    ],
-    { cwd: staging },
+    `${JSON.stringify(runtimeLock, null, 2)}\n`,
   )
   assertPublicLock(staging)
 
-  // ⑥ fail-closed：产物的**每个文件**必须落在白名单内（多一个都红）。
-  // 只判文件、不判目录——目录是容器的容器，本身不进白名单清单。
-  const files = walkRel(staging).filter((p) => fs.statSync(path.join(staging, p)).isFile())
-  const violations = findViolations(files)
-  if (violations.length) {
-    throw new Error(`产物出现白名单外的文件（默认拒绝）：\n  ${violations.join('\n  ')}`)
+  const files = new Set()
+  let bytes = 0
+  for (const rel of walkRel(staging)) {
+    const entry = fs.lstatSync(path.join(staging, rel))
+    if (!(entry.isFile() || entry.isDirectory()) || !isPayloadPath(rel, entry.isDirectory())) {
+      throw new Error(`产物出现白名单外的条目：${rel}`)
+    }
+    if (entry.isFile()) {
+      files.add(rel)
+      bytes += entry.size
+    }
   }
-
-  const bytes = files.reduce((n, p) => n + fs.statSync(path.join(staging, p)).size, 0)
+  for (const required of requiredPayloadFiles) {
+    if (!files.has(required)) throw new Error(`产物缺少文件：${required}`)
+  }
   console.log(
-    `载荷组装完成（来源：${source}）：${files.length} 个文件 / ${(bytes / 1024 / 1024).toFixed(1)} MB` +
-      `（src ${files.filter((f) => f.startsWith('src/')).length} · public ${files.filter((f) => f.startsWith('public/')).length}` +
-      ` · ${PAYLOAD.schemasDirName} ${files.filter((f) => f.startsWith(`${PAYLOAD.schemasDirName}/`)).length}）`,
+    `载荷组装完成（来源：${source}）：${files.size} 个文件 / ${(bytes / 1024 / 1024).toFixed(1)} MB`,
   )
 }
 

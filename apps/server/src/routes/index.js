@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { readFileSync } from 'node:fs';
+import { getServerVersion } from '../utils/version.js';
 import { createStatusRoutes } from './status.js';
 import { createPlayerRoutes } from './players.js';
 import { createBackupRoutes } from './backups.js';
@@ -19,30 +19,49 @@ import { createPluginRoutes } from './plugins.js';
 import { createPerfRoutes } from './perf.js';
 import { createAuthRoutes } from './auth.js';
 import { createHttpsRoutes } from './https.js';
-import { createPanelRoutes } from './panel.js';
+import { createPanelRoutes, readPanelUpdateBlock, readPanelVersionBlock } from './panel.js';
 import { createPreferenceRoutes } from './preferences.js';
 import { createNotificationRoutes } from './notifications.js';
 import { success } from '../utils/response.js';
 import { validatedSuccess } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import config from '../config.js';
+import config, { OFFICIAL_UPDATE_REPO } from '../config.js';
 import { notFoundHandler } from '../middleware/error_handler.js';
 import { requireAdminRole } from '../middleware/auth.js';
-import { compareVersions, parseVersion, updateCheckResultSchema } from '@mc-commander/schemas';
+import {
+  compareVersions,
+  panelUpdateTagSchema,
+  updateCheckResultSchema,
+} from '@mc-commander/schemas';
 
-/** 版本号单一来源：package.json（/health、check-update、启动横幅共用，杜绝三处硬编码漂移） */
-const SERVER_VERSION = JSON.parse(
-  readFileSync(new URL('../../package.json', import.meta.url), 'utf-8'),
-).version;
+const SERVER_VERSION = getServerVersion();
 
 /** API v1 挂载点（唯一事实源：setupRoutes 挂载与路由表枚举测试共用，防前缀漂移） */
 export const API_V1_MOUNT = '/api/v1';
 
-/**
- * 发布页候选源，顺序即同版本时的就近顺序。
- * 版本号取两源中较高者：镜像侧的 Release 滞后于代码同步，只信它会得出「已是最新」。
- */
-const SOURCES = ['https://gitee.com', 'https://github.com'];
+const GITHUB = 'https://github.com';
+const GITEE = 'https://gitee.com';
+
+async function probeRelease(host, repoPath) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const base = `${host}/${repoPath}/releases`;
+    const response = await fetch(`${base}/latest`, { redirect: 'manual', signal: ctrl.signal });
+    const location = response.headers.get('location');
+    await response.body?.cancel();
+    if (response.status < 300 || response.status >= 400 || !location) return null;
+    const prefix = `${base}/tag/`;
+    const url = new URL(location, host).href;
+    if (!url.startsWith(prefix)) return null;
+    const tag = panelUpdateTagSchema.safeParse(url.slice(prefix.length));
+    return tag.success ? tag.data.slice(1) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * 组装 /api/v1 路由表。导出供路由表枚举测试复用**同一个**组装入口——测试自建一份
@@ -82,54 +101,40 @@ export function createApiV1Router(serverManager, taskScheduler, tlsState) {
   v1Router.use('/', createPreferenceRoutes());
   v1Router.use('/', createNotificationRoutes());
 
-  // GET /api/v1/check-update —— 面板更新检查（Node 内置 fetch，零新增依赖）
-  // 取 releases/latest 的 302 Location 读 tag：不消耗 GitHub API 配额、不需要 token。
-  // 两源并发查、取版本高者：镜像侧的 Release 会滞后于代码同步，只看第一个应答的源
-  // 会稳定得出「已是最新」，用户因此永远看不到新版本。下载地址指向该版本所在的源。
-  // 两源都失败按离线返回，不抛 500——「查不到新版本」是正常态，用户需要的是可重试的说明。
+  // GitHub 决定最新版本；只有镜像与权威版本相同，才优先提供镜像的下载页。
   v1Router.get(
     '/check-update',
-    asyncHandler(async (req, res) => {
+    asyncHandler(async (_req, res) => {
+      res.set('Cache-Control', 'no-store');
       const current = SERVER_VERSION;
-      const offline = () =>
-        res.json(
+      const { repoPath } = config;
+      let updateBlocked = readPanelVersionBlock();
+      const [official, mirror] = updateBlocked
+        ? [null, null]
+        : await Promise.all([probeRelease(GITHUB, repoPath), probeRelease(GITEE, repoPath)]);
+      // 外部查询期间也可能开始更新，返回前以事务状态为准。
+      updateBlocked ??= readPanelVersionBlock();
+      if (updateBlocked) {
+        return res.json(
           validatedSuccess(updateCheckResultSchema, {
             current,
             latest: null,
             hasUpdate: false,
-            offline: true,
+            updateBlocked,
           }),
         );
-
-      const probed = await Promise.all(
-        SOURCES.map(async (host) => {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 5000);
-          try {
-            const r = await fetch(`${host}/${config.repoPath}/releases/latest`, {
-              redirect: 'manual',
-              signal: ctrl.signal,
-            });
-            // tag 是 Location 的最后一段（`.../releases/tag/v0.9.0`），不带 v 前缀交给比较
-            const tag = r.headers.get('location')?.split('/').pop()?.replace(/^v/, '') ?? null;
-            return tag && parseVersion(tag) ? { host, tag } : null;
-          } catch {
-            return null;
-          } finally {
-            clearTimeout(timer);
-          }
-        }),
-      );
-
-      const found = probed.filter(Boolean);
-      if (!found.length) return offline();
-      const best = found.reduce((a, b) => ((compareVersions(b.tag, a.tag) ?? 0) > 0 ? b : a));
+      }
+      const version = official ?? mirror;
+      const host = version === mirror ? GITEE : GITHUB;
       res.json(
         validatedSuccess(updateCheckResultSchema, {
           current,
-          latest: best.tag,
-          hasUpdate: (compareVersions(best.tag, current) ?? 0) > 0,
-          url: `${best.host}/${config.repoPath}/releases/tag/v${best.tag}`,
+          latest: version,
+          hasUpdate: official !== null && (compareVersions(official, current) ?? 0) > 0,
+          ...(version === null && { offline: true }),
+          ...(official === null && mirror !== null && { mirrorOnly: true }),
+          ...(repoPath !== OFFICIAL_UPDATE_REPO && { manualOnly: true }),
+          ...(version !== null && { url: `${host}/${repoPath}/releases/tag/v${version}` }),
         }),
       );
     }),
@@ -178,6 +183,8 @@ export function setupRoutes(app, serverManager, taskScheduler, tlsState) {
   // version 保留），不调用 getAllInstances()。/health 挂在 app 上而非常规
   // /api 前缀下，故不经认证、也不受角色门管辖（既有公开语义保持不变）
   app.get('/health', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (readPanelUpdateBlock()) res.set('X-Panel-Reload-Blocked', '1');
     // 允许跨源读取：设置页的「这台设备信不信面板证书」检测要从 http 页面打
     // https 端点，同主机不同协议即跨源，而 helmet 默认的 CORP=同源会让已受信的
     // 响应被浏览器丢弃——检测就会把「证书装好了」误报成「还没生效」。

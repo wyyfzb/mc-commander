@@ -19,7 +19,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: codeql-${{ github.ref }}
+  # 发布依赖该 SHA 的 push 扫描；定时任务不能挤掉同一提交的 push 检查。
+  group: codeql-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
