@@ -602,12 +602,18 @@ jobs:
           fi
           resource="releases/tags/$TAG"
           [[ "$make_latest" != true ]] || resource=releases/latest
-          status=$(curl -q -fsS --retry 3 --retry-delay 5 --max-time 30 -o "$tmp/stable-after.json" \
-            -w '%{http_code}' -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/$api/$resource")
-          if [[ "$status" != 200 ]] || ! same_release < "$tmp/stable-after.json" \
-            || ! jq -e '.prerelease == false' "$tmp/stable-after.json" >/dev/null; then
-            fail '匿名读回未确认已验收的稳定版；不要重建或替换资产。'
-          fi
+          # latest 的指向在 PATCH 后还有短暂传播延迟；单次读取会把正常的旧值当成失败。
+          deadline=$((SECONDS + 180))
+          while :; do
+            status=$(curl -q -sS --max-time 30 -o "$tmp/stable-after.json" \
+              -w '%{http_code}' -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/$api/$resource") || status=000
+            if [[ "$status" == 200 ]] && same_release < "$tmp/stable-after.json" \
+              && jq -e '.prerelease == false' "$tmp/stable-after.json" >/dev/null; then
+              break
+            fi
+            (( SECONDS < deadline )) || fail '匿名读回未确认已验收的稳定版；不要重建或替换资产。'
+            sleep 5
+          done
           echo "$TAG 已经公开读回为稳定版（make_latest=$make_latest）。"
       - name: 给出稳定版确认失败的恢复路径
         if: failure()

@@ -711,6 +711,7 @@ stat() { "$fixture_stat" "$@"; }
 sha256sum() { "$fixture_sha256sum" "$@"; }
 cmp() { "$fixture_cmp" "$@"; }
 timeout() { shift; "$@"; }
+sleep() { SECONDS=$((SECONDS + 5)); }
 replay() {
   local key="$1" out="$2" format="$3" index expected status body=''
   IFS= read -r index < cursor
@@ -903,8 +904,24 @@ describe.skipIf(windowsWithoutJq)('发布流程的离线读写回放（需要 jq
       [`curl GET ${latest}`, after],
     ]
     const result = runRelease(promoteScript(), replies)
-    expect(result.calls).toEqual(replies.map(([request]) => request))
+    expect(result.calls.slice(0, replies.length)).toEqual(replies.map(([request]) => request))
     expect(result.status, result.stderr || result.stdout).toBe(resultCode)
+  })
+
+  it('latest 短暂仍返回旧版本时继续重读，不误报失败', () => {
+    const oldStable = { ...stable, id: 16, tag_name: 'v0.1.0' }
+    /** @type {ReleaseReply[]} */
+    const replies = [
+      ...candidateReads(prerelease),
+      [`curl GET ${latest}`, {}, 404],
+      [`gh GET ${github}/releases?per_page=100`, [prerelease]],
+      [`gh PATCH ${candidateEndpoint} prerelease=false make_latest=true`, stable],
+      [`curl GET ${latest}`, oldStable],
+      [`curl GET ${latest}`, stable],
+    ]
+    const result = runRelease(promoteScript(), replies)
+    expect(result.calls).toEqual(replies.map(([request]) => request))
+    expectSuccess(result)
   })
 
   it('同 tag 已是匹配的稳定 latest 时只读，不重复 PATCH', () => {
