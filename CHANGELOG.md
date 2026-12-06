@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.2](https://github.com/wyyfzb/mc-commander/compare/v0.18.1...v0.18.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ci:** 加固发布链路与面板自更新 ([#733](https://github.com/wyyfzb/mc-commander/issues/733)) ([f71155e](https://github.com/wyyfzb/mc-commander/commit/f71155e005eab8a20a99848bbf37c0a29c2db610))
+
 ## [0.18.1](https://github.com/wyyfzb/mc-commander/compare/v0.18.0...v0.18.1) (2026-12-03)
 
 
