@@ -20,6 +20,7 @@ vi.mock(import('node:fs'), async (original) => {
 
 const repo = new URL('../../', import.meta.url)
 const localCheck = new URL('tools/ci/local-check.sh', repo)
+const releaseSandbox = new URL('tools/deploy/release-sandbox.sh', repo)
 const serverRequire = createRequire(new URL('apps/server/package.json', repo))
 const { load: parseYaml } = serverRequire('js-yaml')
 const bash = process.env.BASH_BIN || 'bash'
@@ -505,6 +506,26 @@ describe('发布流程的步骤与门禁', () => {
     )
   })
 
+  it.each([
+    ['build', 'package', 'build', 'release-package'],
+    ['smoke', '核验摘要并隔离运行压缩包冒烟', 'smoke', 'release-package'],
+    ['recovery-smoke', '隔离复验公开原包，不重新组包', 'smoke', 'github-public'],
+  ])('%s 只在隔离层执行目标 SHA，runner 检出工作流自身的提交', (id, name, mode, dir) => {
+    const job = releaseJobs[id]
+    expect(job.permissions).toEqual({ contents: 'read' })
+    const checkout = job.steps.filter(({ uses }) => uses?.startsWith('actions/checkout@'))
+    expect(checkout.map(({ with: inputs }) => inputs)).toEqual([{ 'persist-credentials': false }])
+    expect(job.steps.some(({ uses }) => /^actions\/(?:setup-node|cache)@/.test(uses ?? ''))).toBe(
+      false,
+    )
+    const step = job.steps.find(({ id, name: label }) => (id ?? label) === name)
+    expect(step.env.SHA).toBe('${{ needs.preflight.outputs.sha }}')
+    expect(releaseStep(id, name)).toContain(
+      `bash tools/deploy/release-sandbox.sh ${mode} "$GITHUB_REPOSITORY" "$SHA" "$TAG"`,
+    )
+    expect(releaseStep(id, name)).toContain(`$RUNNER_TEMP/${dir}`)
+  })
+
   it('promote_only 提升前用公开验收的同一份产物复验 x64 与 arm64', () => {
     const smoke = releaseJobs['recovery-smoke']
     expect(condition(smoke.if)).toBe('inputs.promote_only == true')
@@ -531,6 +552,130 @@ const tarDigest = hash('sha256', tarBytes)
 const sumsBytes = `${tarDigest}  ${ASSET}\n`
 const sumsDigest = hash('sha256', sumsBytes)
 const badSums = `z${sumsBytes.slice(1)}`
+
+function runSandbox(mode, { sha = tagObject, sums = sumsBytes, exit = 0 } = {}) {
+  const temp = new URL('.ai/temp/', repo)
+  mkdirSync(temp, { recursive: true })
+  const root = mkdtempSync(fileURLToPath(new URL('release-sandbox-fixture-', temp)))
+  try {
+    mkdirSync(join(root, 'tools', 'deploy'), { recursive: true })
+    copyFileSync(releaseSandbox, join(root, 'tools', 'deploy', 'release-sandbox.sh'))
+    const dir = join(root, 'release-package')
+    if (mode === 'smoke') {
+      mkdirSync(dir)
+      writeFileSync(join(dir, ASSET), tarBytes)
+      writeFileSync(join(dir, SUMS), sums)
+    }
+    const stub = String.raw`
+      id() { case "$1" in -u) printf '1234\n';; -g) printf '1235\n';; *) return 91;; esac; }
+      docker() {
+        printf '%s\0' "$@" > "$PWD/docker-args"
+        local mount='' file
+        while (( $# )); do
+          if [[ "$1" == --mount ]]; then mount=$2; break; fi
+          shift
+        done
+        if [[ "$mount" =~ ^type=bind,source=(.+),target=/output[.]tar[.]gz$ ]]; then
+          file=${'$'}{BASH_REMATCH[1]}
+          printf 'release fixture\n' > "$file"
+        fi
+        return "$DOCKER_EXIT"
+      }
+      bash() ( source "$@" )
+    `
+    const step =
+      mode === 'build'
+        ? releaseStep('build', 'package')
+        : releaseStep('smoke', '核验摘要并隔离运行压缩包冒烟')
+    const result = runBash(['-euo', 'pipefail', '-c', `${stub}\n${step}`], {
+      cwd: root,
+      env: {
+        DOCKER_EXIT: String(exit),
+        GITHUB_ACTIONS: '',
+        GITHUB_REPOSITORY: githubRepo,
+        GITHUB_RUN_ID: '17',
+        GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_OUTPUT: join(root, 'outputs').replaceAll('\\', '/'),
+        RUNNER_TEMP: root.replaceAll('\\', '/'),
+        SHA: sha,
+        TAG: tag,
+        ASSET,
+        SUMS,
+        TAR_DIGEST: tarDigest,
+        SUMS_DIGEST: sumsDigest,
+      },
+    })
+    const calls = join(root, 'docker-args')
+    const output = join(dir, ASSET)
+    const checksum = join(dir, SUMS)
+    const outputs = join(root, 'outputs')
+    return {
+      ...result,
+      docker: existsSync(calls) ? readFileSync(calls, 'utf8').split('\0').slice(0, -1) : [],
+      tar: existsSync(output) ? readFileSync(output, 'utf8') : null,
+      checksum: existsSync(checksum) ? readFileSync(checksum, 'utf8') : null,
+      outputs: existsSync(outputs) ? readFileSync(outputs, 'utf8') : null,
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+describe('发布容器的输入和输出边界', () => {
+  it.each(['build', 'smoke'])('%s 只传固定摘要镜像、公开标识和专用产物挂载', (mode) => {
+    const result = runSandbox(mode)
+    expectSuccess(result)
+    expect(result.tar).toBe(tarBytes)
+    expect(result.checksum).toBe(sumsBytes)
+    if (mode === 'build') {
+      expect(result.outputs).toBe(
+        `artifact_name=release-17-1\ntar_digest=${tarDigest}\nsums_digest=${sumsDigest}\n`,
+      )
+    }
+    const args = result.docker
+    const opts = args.slice(0, args.indexOf('--entrypoint'))
+    expect(opts.slice(0, 3)).toEqual(['--config', expect.stringMatching(/\/docker-config$/), 'run'])
+    expect(opts[opts.indexOf('--user') + 1]).toMatch(/^[1-9]\d*:\d+$/)
+    expect(opts).toEqual(
+      expect.arrayContaining(['--read-only', '--cap-drop', 'ALL', 'no-new-privileges']),
+    )
+    expect(opts.filter((arg) => arg === '--mount')).toHaveLength(1)
+    expect(opts[opts.indexOf('--mount') + 1]).toMatch(
+      mode === 'build'
+        ? /\/mc-commander-server\.tar\.gz,target=\/output\.tar\.gz$/
+        : /\/input,target=\/input,readonly$/,
+    )
+    expect(opts.flatMap((arg, i) => (arg === '--env' ? [opts[i + 1]] : []))).toEqual([
+      'HOME=/work/home',
+      'TMPDIR=/work/tmp',
+      'NPM_CONFIG_CACHE=/work/npm-cache',
+      'GIT_TERMINAL_PROMPT=0',
+      'CI=true',
+    ])
+    expect(args[args.indexOf('--entrypoint') + 2]).toMatch(
+      /^docker\.io\/library\/node:[\w.-]+@sha256:[0-9a-f]{64}$/,
+    )
+    expect(args.at(-6)).toContain('[[ "$(git rev-parse --verify HEAD)" == "$sha" ]]')
+    expect(args.slice(-5)).toEqual(['release', mode, githubRepo, tagObject, tag])
+  })
+
+  it('不会把分支名或摘要不符的原包送入容器', () => {
+    for (const result of [
+      runSandbox('build', { sha: 'main' }),
+      runSandbox('smoke', { sums: badSums }),
+    ]) {
+      expect(result.status).toBe(1)
+      expect(result.docker).toEqual([])
+    }
+  })
+
+  it('容器失败即使写出文件也不交付', () => {
+    const result = runSandbox('build', { exit: 8 })
+    expect(result.status).toBe(8)
+    expect(result.tar).toBeNull()
+  })
+})
+
 const assets = [
   { name: ASSET, bytes: tarBytes, digest: tarDigest },
   { name: SUMS, bytes: sumsBytes, digest: sumsDigest },

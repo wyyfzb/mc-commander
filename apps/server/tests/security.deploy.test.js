@@ -1690,132 +1690,29 @@ prepare_install_candidate`.replaceAll('@{', '${'),
     });
   });
 
-  describe('共享维护锁', () => {
-    const nodeHelper = readFileSync(
-      path.resolve(__dirname, '../src/services/panel-node-upgrade.sh'),
-      'utf8',
+  const nodeHelperPath = path.resolve(__dirname, '../src/services/panel-node-upgrade.sh');
+  const nodeHelper = readFileSync(nodeHelperPath, 'utf8');
+
+  it('一键 Node 升级助手以非零退出并提示原安装渠道', () => {
+    const result = runBash([nodeHelperPath], { env: { ...process.env, MC_COMMANDER_DIR: '' } });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(
+      /一键 Node\.js 升级已停用.*尚未在 systemd 下验证.*请通过原安装渠道升级 Node\.js/,
     );
-    const updateHelper = readFileSync(
-      path.resolve(__dirname, '../src/services/panel-update.sh'),
-      'utf8',
-    );
-
-    function runNodeGate(scenario) {
-      const panelOpen = updateHelper.match(/^exec 9[^\n]*\/update\.lock[^\n]*$/m)?.[0];
-      const panelLock = updateHelper.match(/^flock -n 9 \|\| fail [^\n]+$/m)?.[0];
-      const panelUnit = updateHelper.match(/^PANEL=(\S+)$/m)?.[1];
-      const preflightEnd = nodeHelper.indexOf('\nTARGET=');
-      const restart = nodeHelper.match(/^systemctl restart [^\n]+$/m)?.[0];
-      if (!panelOpen || !panelLock || !panelUnit || preflightEnd < 0 || !restart) {
-        throw new Error('未能定位共享锁或 Node 重启片段');
-      }
-      const preflight = nodeHelper
-        .slice(0, preflightEnd)
-        .replace('/usr/local/lib/mc-commander', '$PWD/trusted')
-        .replace('/usr/local/bin', '$PWD/bin');
-      const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-node-lock-'));
-      try {
-        const run = runBash(
-          [
-            '-c',
-            [
-              'set -uo pipefail',
-              'TRUSTED_LIB_DIR="$PWD/trusted" MC_COMMANDER_DIR="$PWD/panel"',
-              'mkdir trusted panel bin',
-              'printf "%s\\n" "readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1" > trusted/panel-update.sh',
-              'case "$1" in',
-              '  install-pending) : > trusted/install-pending ;;',
-              '  update-transaction) mkdir trusted/update-transaction ;;',
-              '  no-helper) rm trusted/panel-update.sh ;;',
-              'esac',
-              'fail() { exit 80; }',
-              'stat() { [ "${@: -1}" = "$PWD/trusted" ] && printf "%s\\n" 0:755; }',
-              'event() { printf "%s\\n" "$*" >> events; }',
-              'flock() {',
-              '  [[ "$*" = "-n 9" && "$TRUSTED_LIB_DIR/update.lock" -ef /dev/fd/9 ]] || { event wrong-lock; return 81; }',
-              '  if [ -e held ]; then event busy; return 1; fi',
-              '  : > held; event locked',
-              '}',
-              'node() { event node; printf "%s\\n" v24.16.0; }',
-              'curl() { event "curl ${@: -1}"; }',
-              'mkdir() { event mkdir; }',
-              'systemctl() {',
-              '  case "$*" in',
-              `    "show -p WorkingDirectory --value ${panelUnit}") printf '%s\\n' "$MC_COMMANDER_DIR" ;;`,
-              `    "show -p ExecStartPre --value ${panelUnit}")`,
-              '      [ "$SCENARIO" = no-guard ] || printf "+/bin/bash %s/panel-update.sh --check-start\\n" "$TRUSTED_LIB_DIR" ;;',
-              '    "show -p ExecStopPost --value mc-commander-update.service")',
-              '      [ "$SCENARIO" = no-recover ] || printf "/bin/bash %s/panel-update.sh --recover-request\\n" "$TRUSTED_LIB_DIR" ;;',
-              '    *)',
-              '      if [ -e held ] && [ "$TRUSTED_LIB_DIR/update.lock" -ef /dev/fd/9 ]; then event "$*";',
-              '      else event "未持锁：$*"; return 82; fi ;;',
-              '  esac',
-              '}',
-              'SCENARIO="$1"',
-              'if [ "$SCENARIO" = locked ]; then',
-              panelOpen,
-              panelLock,
-              'fi',
-              '(',
-              preflight,
-              restart,
-              'start_panel',
-              ') 9>&-',
-            ].join('\n'),
-            'mcs-node-lock',
-            scenario,
-          ],
-          { cwd: dir, timeout: 15_000 },
-        );
-        const events = path.join(dir, 'events');
-        return {
-          ...run,
-          events: existsSync(events) ? readFileSync(events, 'utf8').trim().split('\n') : [],
-        };
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-
-    it('代码更新持有同一锁时，Node 不检查版本、不下载、不触碰目录或单元', () => {
-      const run = runNodeGate('locked');
-      expect(run.status, run.stderr).toBe(1);
-      expect(run.events).toEqual(['locked', 'busy']);
-    });
-
-    it.each(['install-pending', 'update-transaction', 'no-helper', 'no-guard', 'no-recover'])(
-      'Node 取得锁但 %s 时拒绝检查运行环境',
-      (scenario) => {
-        const run = runNodeGate(scenario);
-        expect(run.status, run.stderr).toBe(1);
-        expect(run.events).toEqual(['locked']);
-      },
-    );
-
-    it('Node 持锁时才能重启代码更新使用的同一面板单元', () => {
-      const run = runNodeGate('ready');
-      expect(run.status, run.stderr).toBe(0);
-      expect(run.events).toEqual([
-        'locked',
-        'node',
-        'curl https://nodejs.org/dist/index.json',
-        'restart mc-commander.service',
-        'reset-failed mc-commander.service',
-        'start mc-commander.service',
-        'curl http://localhost:25566/health',
-      ]);
-    });
   });
 
   describe('公开安装器引导', () => {
     function runBootstrap(scenario) {
-      const fixture = mkdtempSync(path.join(os.tmpdir(), 'mcs-bootstrap-'));
+      const root = path.resolve(__dirname, '../../../.ai/temp');
+      mkdirSync(root, { recursive: true });
+      const fixture = mkdtempSync(path.join(root, 'mcs-bootstrap-'));
       try {
         const payload = path.join(fixture, 'bundle', 'src', 'services');
         mkdirSync(payload, { recursive: true });
         const capability = 'readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1';
         const officialUpdate = `#!/bin/bash\n${scenario === 'old' ? ':' : capability}\n# 官方面板 helper\n`;
-        const officialNode = '#!/bin/bash\n# 官方 Node helper\n';
+        const officialNode =
+          scenario === 'node-not-disabled' ? '#!/bin/bash\nexit 0\n' : nodeHelper;
         writeFileSync(path.join(payload, 'panel-update.sh'), officialUpdate);
         if (scenario !== 'missing-node') {
           writeFileSync(path.join(payload, 'panel-node-upgrade.sh'), officialNode);
@@ -1835,6 +1732,7 @@ prepare_install_candidate`.replaceAll('@{', '${'),
           'download_release',
           'stage_trusted_helpers',
           'guard_capable',
+          'node_upgrade_disabled',
           'write_panel_guard',
           'write_update_unit',
           'write_panel_sudoers',
@@ -1939,15 +1837,19 @@ bootstrap_update || exit $?`.replaceAll('@{', '${');
       expect(result.helpers).toEqual(result.official);
     });
 
-    it.each(['old', 'bad-sha', 'missing-node', 'active-node', 'node-publish-fail'])(
-      'bootstrap 遇到 %s 时不发布 helper 或配置',
-      (scenario) => {
-        const result = runBootstrap(scenario);
-        expect(result.status).toBe(1);
-        expect(result.events).toEqual(archiveStaging);
-        expect(result.helpers).toEqual(['现有面板 helper\n', '现有 Node helper\n']);
-      },
-    );
+    it.each([
+      'old',
+      'bad-sha',
+      'missing-node',
+      'node-not-disabled',
+      'active-node',
+      'node-publish-fail',
+    ])('bootstrap 遇到 %s 时不发布 helper 或配置', (scenario) => {
+      const result = runBootstrap(scenario);
+      expect(result.status).toBe(1);
+      expect(result.events).toEqual(archiveStaging);
+      expect(result.helpers).toEqual(['现有面板 helper\n', '现有 Node helper\n']);
+    });
 
     it('操作者首装归档的字节必须匹配 SHA-256', () => {
       const snapshot = script.match(/^snapshot_install_archive\(\) \{[\s\S]*?^\}/m)?.[0];
@@ -1985,6 +1887,20 @@ bootstrap_update || exit $?`.replaceAll('@{', '${');
       expect(bootstrap).toContain('write_panel_guard');
       expect(bootstrap).not.toContain('$MC_COMMANDER_DIR/src');
       expect(script).toContain('"$UPDATE_SCRIPT" --apply-archive "$TMP_TGZ" "$EXPECTED_SHA256"');
+    });
+
+    it('首装发布实际执行的 root 助手，已有安装检查同一副本', () => {
+      expect(script).toContain('NODE_UPGRADE_SCRIPT="$REMOVAL_LIB_DIR/panel-node-upgrade.sh"');
+      expect(script).toContain('ExecStart=/bin/bash $NODE_UPGRADE_SCRIPT');
+      expect(script).toContain(
+        'install -o root -g root -m 0755 "$STAGING_ROOT/panel-node-upgrade.sh" "$NODE_UPGRADE_SCRIPT"',
+      );
+      const existing = script.match(
+        /if \[ -n "\$EXISTING_DIR" \]; then\n {2}if \[ ! -x "\$UPDATE_SCRIPT" \][\s\S]*?^fi$/m,
+      )?.[0];
+      expect(existing).toMatch(
+        /! node_upgrade_disabled "\$NODE_UPGRADE_SCRIPT"[\s\S]+bootstrap_update/,
+      );
     });
 
     it('生成的面板单元使用规范别名，首装与 bootstrap 都绑定受信启动检查和请求恢复', () => {

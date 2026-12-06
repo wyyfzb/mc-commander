@@ -113,6 +113,7 @@ export const ErrorCode = {
   // 升级
   PANEL_UPDATE_IN_PROGRESS: 40925,
   PANEL_UPDATE_NOT_NEWER: 40926,
+  PANEL_RUNTIME_UPGRADE_DISABLED: 40927,
   UPGRADE_IN_PROGRESS: 40907,
   /** 取消升级但无可取消对象（升级已终态/已被取消/服务端重启后注册表为空） */
   UPGRADE_NOT_IN_PROGRESS: 40908,

@@ -881,10 +881,15 @@ stage_trusted_helpers() {
     err '该官方发布不带事务启动保护；请选择支持事务更新的已发布版本'
     return 1
   fi
+  node_upgrade_disabled "$out/panel-node-upgrade.sh" || { err '官方归档未阻断一键 Node.js 升级'; return 1; }
 }
 
 guard_capable() {
   grep -qxF 'readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1' "$1"
+}
+
+node_upgrade_disabled() {
+  grep -qxF 'readonly MCS_NODE_CAPABILITIES=upgrade-disabled-v1' "$1"
 }
 
 write_panel_guard() {
@@ -1466,6 +1471,7 @@ CANDIDATE_VERSION=$(node -e 'const v=JSON.parse(require("node:fs").readFileSync(
 
 if [ -n "$EXISTING_DIR" ]; then
   if [ ! -x "$UPDATE_SCRIPT" ] || ! guard_capable "$UPDATE_SCRIPT" ||
+     [ ! -x "$NODE_UPGRADE_SCRIPT" ] || ! node_upgrade_disabled "$NODE_UPGRADE_SCRIPT" ||
      ! grep -qF ' --recover-request' "/etc/systemd/system/$UPDATE_UNIT" 2>/dev/null ||
      [[ "$(systemctl show -p ExecStartPre --value "$PANEL_UNIT")" != *"$UPDATE_SCRIPT --check-start"* ]]; then
     bootstrap_update "$OFFICIAL_ARCHIVE" "$VERSION" || { err '更新组件 bootstrap 未完成'; exit 1; }

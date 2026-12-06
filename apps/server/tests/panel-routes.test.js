@@ -411,7 +411,7 @@ describe('面板去留端点', () => {
     expect(fs.existsSync(path.join(root, '.update-request'))).toBe(false);
   });
 
-  it('一项维护在途时不向另一项发出启动指令', async () => {
+  it('运行环境单元在途时不启动面板更新', async () => {
     const app = buildApp();
     systemctl.mockReturnValueOnce({ status: 0, stdout: 'activating\n' });
     const update = await request(app).post('/api/panel/update').send({ tag: 'v9.9.1' });
@@ -425,53 +425,17 @@ describe('面板去留端点', () => {
       'mc-commander-node.service',
     ]);
 
-    helperStatus({ state: 'running', stage: 'start', finishedAt: '', healthVersion: '' });
-    const runtime = await request(app).post('/api/panel/runtime-upgrade').send({});
-    expect(runtime.status).toBe(409);
-    expect(runtime.body.message).toContain('等待面板更新');
     expect(sudo).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(root, '.update-request'))).toBe(false);
   });
 
-  it('未消费请求和等待中的更新单元均拦住 Node.js 升级', async () => {
-    const app = buildApp();
-    const updateRequest = path.join(root, '.update-request');
-    fs.writeFileSync(updateRequest, '待处理的合成请求');
-    expect((await request(app).post('/api/panel/runtime-upgrade').send({})).status).toBe(409);
-    fs.unlinkSync(updateRequest);
-    systemctl.mockReturnValueOnce({ status: 0, stdout: 'activating\n' });
-    expect((await request(app).post('/api/panel/runtime-upgrade').send({})).status).toBe(409);
+  it('一键升级停用时拒绝直接请求，不调用系统单元并告知更新渠道', async () => {
+    const res = await request(buildApp()).post('/api/panel/runtime-upgrade').send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe(40927);
+    expect(res.body.message).toContain('请通过原安装渠道升级 Node.js');
     expect(sudo).not.toHaveBeenCalled();
-  });
-
-  it('POST /panel/runtime-upgrade 触发固定的运行环境单元', async () => {
-    const fake = withFakeSudo({ status: 0 });
-    try {
-      const res = await request(buildApp()).post('/api/panel/runtime-upgrade').send({});
-      expect(res.status).toBe(200);
-      expect(res.body.message).toContain('已提交运行环境升级请求');
-      // 单元名固定：sudoers 的 command 参数禁止通配符
-      expect(fake.argv()).toEqual([
-        '-n',
-        '/usr/bin/systemctl',
-        'start',
-        '--no-block',
-        'mc-commander-node.service',
-      ]);
-    } finally {
-      fake.restore();
-    }
-  });
-
-  it('没有升级运行环境的权限 → 500 且不谎报已开始', async () => {
-    const fake = withFakeSudo({ status: 1, stderr: 'sudo: a password is required' });
-    try {
-      const res = await request(buildApp()).post('/api/panel/runtime-upgrade').send({});
-      expect([404, 500]).toContain(res.status);
-      if (res.status === 500) expect(res.body.message).not.toContain('已开始升级');
-    } finally {
-      fake.restore();
-    }
+    expect(systemctl).not.toHaveBeenCalled();
   });
 
   it('GET /panel/runtime 返回当前版本与可升级判据', async () => {
@@ -492,9 +456,8 @@ describe('面板去留端点', () => {
       // 只取同一大版本线的条目：跨线版本（v1.0.0）不能被当成「这条线的最新」
       expect(res.body.data.latest).toBe(newer);
       expect(res.body.data.hasUpdate).toBe(true);
-      // managed 决定能不能给升级按钮：非面板安装时必须带原因，否则用户看到禁用按钮却不知为何
-      expect(typeof res.body.data.managed).toBe('boolean');
-      if (!res.body.data.managed) expect(res.body.data.reason).toBeTruthy();
+      expect(res.body.data.managed).toBe(false);
+      expect(res.body.data.reason).toContain('安全切换与回退尚未通过验证');
     } finally {
       globalThis.fetch = realFetch;
     }

@@ -9,7 +9,6 @@ import {
 
 const REPO = join(import.meta.dirname, '..', '..', '..');
 const INSTALLER = readFileSync(join(REPO, 'apps/server/scripts/deploy-mc-commander.sh'), 'utf8');
-const RELEASE_YML = readFileSync(join(REPO, '.github/workflows/release.yml'), 'utf8');
 
 describe('发布载荷白名单', () => {
   it('合规载荷通过', () => {
@@ -80,13 +79,7 @@ describe('发布载荷白名单', () => {
   });
 });
 
-describe('发布与安装接线', () => {
-  it('发布流程调用载荷组装与最终归档冒烟', () => {
-    expect(RELEASE_YML).toContain('node tools/deploy/stage-payload.mjs');
-    expect(RELEASE_YML).toContain('node tools/deploy/release-smoke.mjs');
-    expect(RELEASE_YML).not.toMatch(/tar -cf - -C apps\/server/);
-  });
-
+describe('安装接线', () => {
   it('安装脚本声明契约包的运行入口为必需文件', () => {
     expect(INSTALLER).toMatch(/^\s*for \w+ in [^\n]*mc-schemas\/dist\/index\.js\b[^\n]*; do$/m);
   });

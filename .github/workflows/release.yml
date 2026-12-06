@@ -191,47 +191,21 @@ jobs:
       tar_digest: ${{ steps.package.outputs.tar_digest }}
       sums_digest: ${{ steps.package.outputs.sums_digest }}
     steps:
+      # runner 只检出可信工作流对应的提交；目标 tag 在无 Actions 凭据的容器中取源码。
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: 校验 tag 与三包 version 一致
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          node <<'EOF'
-          const fs = require('node:fs');
-          for (const name of ['server', 'web', 'schemas']) {
-            const file = `apps/${name}/package.json`;
-            const { version } = JSON.parse(fs.readFileSync(file, 'utf8'));
-            if (`v${version}` !== process.env.TAG) {
-              throw new Error(`${file} 的 version ${version} 与 tag ${process.env.TAG} 不一致`);
-            }
-          }
-          EOF
-      - name: 安装 workspace 依赖
-        run: npm ci --ignore-scripts
-      - name: 组装并压缩发布载荷
+      - name: 隔离构建并核验发布包摘要
         id: package
+        env:
+          SHA: ${{ needs.preflight.outputs.sha }}
+          TAG: ${{ inputs.tag }}
         shell: bash
         run: |
-          stage=$(mktemp -d)
           out="$RUNNER_TEMP/release-package"
-          mkdir "$out"
-          node tools/deploy/stage-payload.mjs --out "$stage"
-          tar -czf "$out/$ASSET" --exclude=node_modules --exclude=var --exclude=.env -C "$stage" .
-          paths=$(tar -tzf "$out/$ASSET")
-          if grep -E '(^|/)(node_modules|var|\.env|tests|coverage)(/|$)|tsbuildinfo' <<< "$paths"; then
-            echo '::error::发布包包含未授权路径。'
-            exit 1
-          fi
-          cd "$out"
-          sha256sum "$ASSET" > "$SUMS"
+          bash tools/deploy/release-sandbox.sh build "$GITHUB_REPOSITORY" "$SHA" "$TAG" "$out"
+          cd "$out" || exit 1
+          sha256sum --text "$ASSET" > "$SUMS"
           read -r tar_digest _ < "$SUMS"
           read -r sums_digest _ < <(sha256sum "$SUMS")
           printf 'artifact_name=release-%s-%s\ntar_digest=%s\nsums_digest=%s\n' \
@@ -240,7 +214,9 @@ jobs:
         id: artifact
         with:
           name: ${{ steps.package.outputs.artifact_name }}
-          path: ${{ runner.temp }}/release-package/
+          path: |
+            ${{ runner.temp }}/release-package/mc-commander-server.tar.gz
+            ${{ runner.temp }}/release-package/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -263,27 +239,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
       - uses: actions/download-artifact@v7
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: ${{ runner.temp }}/release-package
           merge-multiple: true
-      - name: 核验摘要并运行压缩包冒烟
+      - name: 核验摘要并隔离运行压缩包冒烟
         env:
+          SHA: ${{ needs.preflight.outputs.sha }}
           TAG: ${{ inputs.tag }}
           TAR_DIGEST: ${{ needs.build.outputs.tar_digest }}
           SUMS_DIGEST: ${{ needs.build.outputs.sums_digest }}
         shell: bash
         run: |
-          dir="$RUNNER_TEMP/release-package"
-          [[ "$TAR_DIGEST" =~ ^[0-9a-f]{64}$ && "$SUMS_DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          printf '%s  %s\n' "$TAR_DIGEST" "$dir/$ASSET" "$SUMS_DIGEST" "$dir/$SUMS" | sha256sum --strict -c -
-          node tools/deploy/release-smoke.mjs "$dir/$ASSET" "$dir/$SUMS" "$TAG"
+          bash tools/deploy/release-sandbox.sh smoke "$GITHUB_REPOSITORY" "$SHA" "$TAG" \
+            "$RUNNER_TEMP/release-package" "$TAR_DIGEST" "$SUMS_DIGEST"
 
   publish:
     name: 校验并公开 GitHub Release
@@ -404,8 +375,9 @@ jobs:
         if: failure()
         env:
           TAG: ${{ inputs.tag }}
+        shell: bash
         run: |
-          printf '先检查 GitHub Release 状态：仍为 draft 才补跑构建；已公开且不可变则用 `gh workflow run release.yml --ref main -f tag=%s -f promote_only=true`。\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf "先检查 GitHub Release 状态：仍为 draft 才补跑构建；已公开且不可变则用 \`gh workflow run release.yml --ref main -f tag=%s -f promote_only=true\`。\n" "$TAG" >> "$GITHUB_STEP_SUMMARY"
 
   verify-public:
     name: 核验 GitHub 公开不可变资产
@@ -450,17 +422,17 @@ jobs:
             || fail '该 GitHub Release 尚未公开或未锁定；同步镜像还要求它已成为稳定版。'
           for name in "$ASSET" "$SUMS"; do
             url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
-            asset=$(jq -ec --arg name "$name" --arg url "$url" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0]
+            asset_info=$(jq -ec --arg name "$name" --arg url "$url" '[.assets[] | select(.name == $name)] | select(length == 1) | .[0]
               | select(.state == "uploaded" and .browser_download_url == $url and (.size | type) == "number"
                 and .size > 0 and (.digest | test("^sha256:[0-9a-f]{64}$")))' "$dir/release.json") \
               || fail "无法确认 GitHub 公共资产 $name 的元数据。"
-            size=$(jq -r '.size' <<< "$asset")
-            digest=$(jq -r '.digest | ltrimstr("sha256:")' <<< "$asset")
+            size=$(jq -r '.size' <<< "$asset_info")
+            digest=$(jq -r '.digest | ltrimstr("sha256:")' <<< "$asset_info")
             if [[ "$name" == "$ASSET" ]]; then
-              tar_digest="$digest"
+              public_tar_digest="$digest"
               expected="$TAR_DIGEST"
             else
-              sums_digest="$digest"
+              public_sums_digest="$digest"
               expected="$SUMS_DIGEST"
             fi
             if [[ "$SYNC_ONLY" != true && "$PROMOTE_ONLY" != true ]]; then
@@ -475,7 +447,7 @@ jobs:
           read -r digest _ < <(sha256sum "$dir/$ASSET")
           printf '%s  %s\n' "$digest" "$ASSET" | cmp -s - "$dir/$SUMS" \
             || fail 'GitHub 公共下载的摘要文件与压缩包不匹配。'
-          printf 'release_id=%s\ntar_digest=%s\nsums_digest=%s\n' "$id" "$tar_digest" "$sums_digest" >> "$GITHUB_OUTPUT"
+          printf 'release_id=%s\ntar_digest=%s\nsums_digest=%s\n' "$id" "$public_tar_digest" "$public_sums_digest" >> "$GITHUB_OUTPUT"
           echo "GitHub 的 $TAG 两项公共资产已核验。"
       - uses: actions/upload-artifact@v7
         if: github.repository == 'wyyfzb/mc-commander' || inputs.promote_only == true
@@ -492,11 +464,12 @@ jobs:
         if: failure()
         env:
           SYNC_ONLY: ${{ inputs.sync_only }}
+        shell: bash
         run: |
           echo '::error::未确认不可变公共资产；不要重建、覆盖或移动已公开版本。若资产有误或未锁定，须在启用不可变发布后发新版本。'
           mode=promote_only
           [[ "$SYNC_ONLY" != true ]] || mode=sync_only
-          printf '公共下载恢复后补跑：`gh workflow run release.yml --ref main -f tag=%s -f %s=true`。\n' "$TAG" "$mode" >> "$GITHUB_STEP_SUMMARY"
+          printf "公共下载恢复后补跑：\`gh workflow run release.yml --ref main -f tag=%s -f %s=true\`。\n" "$TAG" "$mode" >> "$GITHUB_STEP_SUMMARY"
 
   recovery-smoke:
     name: 复验已公开原包（${{ matrix.arch }}）
@@ -517,27 +490,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
       - uses: actions/download-artifact@v7
         with:
           artifact-ids: ${{ needs.verify-public.outputs.artifact_id }}
           path: ${{ runner.temp }}/github-public
           merge-multiple: true
-      - name: 复验公开的原包与摘要，不重新组包
+      - name: 隔离复验公开原包，不重新组包
         env:
+          SHA: ${{ needs.preflight.outputs.sha }}
           TAG: ${{ inputs.tag }}
           TAR_DIGEST: ${{ needs.verify-public.outputs.tar_digest }}
           SUMS_DIGEST: ${{ needs.verify-public.outputs.sums_digest }}
         shell: bash
         run: |
-          dir="$RUNNER_TEMP/github-public"
-          [[ "$TAR_DIGEST" =~ ^[0-9a-f]{64}$ && "$SUMS_DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          printf '%s  %s\n' "$TAR_DIGEST" "$dir/$ASSET" "$SUMS_DIGEST" "$dir/$SUMS" | sha256sum --strict -c -
-          node tools/deploy/release-smoke.mjs "$dir/$ASSET" "$dir/$SUMS" "$TAG"
+          bash tools/deploy/release-sandbox.sh smoke "$GITHUB_REPOSITORY" "$SHA" "$TAG" \
+            "$RUNNER_TEMP/github-public" "$TAR_DIGEST" "$SUMS_DIGEST"
 
   promote:
     name: 确认为稳定版并按发布顺序设置 latest
@@ -636,14 +604,16 @@ jobs:
           [[ "$make_latest" != true ]] || resource=releases/latest
           status=$(curl -q -fsS --retry 3 --retry-delay 5 --max-time 30 -o "$tmp/stable-after.json" \
             -w '%{http_code}' -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/$api/$resource")
-          [[ "$status" == 200 ]] && same_release < "$tmp/stable-after.json" \
-            && jq -e '.prerelease == false' "$tmp/stable-after.json" >/dev/null \
-            || fail '匿名读回未确认已验收的稳定版；不要重建或替换资产。'
+          if [[ "$status" != 200 ]] || ! same_release < "$tmp/stable-after.json" \
+            || ! jq -e '.prerelease == false' "$tmp/stable-after.json" >/dev/null; then
+            fail '匿名读回未确认已验收的稳定版；不要重建或替换资产。'
+          fi
           echo "$TAG 已经公开读回为稳定版（make_latest=$make_latest）。"
       - name: 给出稳定版确认失败的恢复路径
         if: failure()
+        shell: bash
         run: |
-          printf '核对 GitHub 当前状态后，复验原包并补设稳定版：`gh workflow run release.yml --ref main -f tag=%s -f promote_only=true`。\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf "核对 GitHub 当前状态后，复验原包并补设稳定版：\`gh workflow run release.yml --ref main -f tag=%s -f promote_only=true\`。\n" "$TAG" >> "$GITHUB_STEP_SUMMARY"
 
   sync-gitee:
     name: 将已核验的 GitHub 稳定版同步至 Gitee
@@ -672,7 +642,7 @@ jobs:
           SUMS_DIGEST: ${{ needs.verify-public.outputs.sums_digest }}
         shell: bash
         run: |
-          cd "$RUNNER_TEMP/github-public"
+          cd "$RUNNER_TEMP/github-public" || exit 1
           [[ "$TAR_DIGEST" =~ ^[0-9a-f]{64}$ && "$SUMS_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$TAR_DIGEST" "$ASSET" "$SUMS_DIGEST" "$SUMS" | sha256sum --strict -c -
       - name: 等待 Gitee 镜像 tag 指向同一提交
@@ -804,12 +774,14 @@ jobs:
           done
           for name in "$ASSET" "$SUMS"; do
             response=$(get_public "$name" "$dir/final-$name" -f) || fail "无法完整回读 Gitee 公共附件 $name。"
-            [[ "${response%%$'\t'*}" == 200 ]] && cmp -s "$source/$name" "$dir/final-$name" \
-              || fail "Gitee 公共下载的 $name 与 GitHub 字节不一致。"
+            if [[ "${response%%$'\t'*}" != 200 ]] || ! cmp -s "$source/$name" "$dir/final-$name"; then
+              fail "Gitee 公共下载的 $name 与 GitHub 字节不一致。"
+            fi
           done
           echo "GitHub 与 Gitee 的 $TAG 公共资产逐字节一致。"
 
       - name: 给出镜像失败恢复路径
         if: failure()
+        shell: bash
         run: |
-          printf '仅补同步：`gh workflow run release.yml --ref main -f tag=%s -f sync_only=true`。\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf "仅补同步：\`gh workflow run release.yml --ref main -f tag=%s -f sync_only=true\`。\n" "$TAG" >> "$GITHUB_STEP_SUMMARY"
