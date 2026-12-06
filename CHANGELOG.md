@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.3](https://github.com/wyyfzb/mc-commander/compare/v0.18.2...v0.18.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ci:** 发布稳定版读回容忍 latest 传播延迟 ([#735](https://github.com/wyyfzb/mc-commander/issues/735)) ([725f2b5](https://github.com/wyyfzb/mc-commander/commit/725f2b54b6bbcbbdaec65aa05e51db75ccd521a3))
+
 ## [0.18.2](https://github.com/wyyfzb/mc-commander/compare/v0.18.1...v0.18.2) (2026-12-06)
 
 
