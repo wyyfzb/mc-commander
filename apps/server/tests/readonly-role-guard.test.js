@@ -215,7 +215,7 @@ function seedSession() {
 describe('路由表枚举本身（结构性前提）', () => {
   it('枚举到全部已注册端点且数量不低于现状（枚举空转会让下面的断言假绿）', () => {
     // 只计 v1Router 内的端点；/health 和 /ca.crt 由 app 单独公开。
-    expect(endpoints).toHaveLength(133);
+    expect(endpoints).toHaveLength(131);
     expect(new Set(endpoints.map((e) => `${e.method} ${e.pattern}`)).size).toBe(endpoints.length);
     // 三个公开端点在册（下方豁免逻辑依赖它们存在）
     expect(PUBLIC_V1).toEqual(new Set(['/auth/status', '/auth/login', '/auth/setup']));

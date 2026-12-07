@@ -21,7 +21,7 @@
 #   SOURCE_PREFERENCE=github            tar 直接走 GitHub；摘要始终从 GitHub 取
 #   ALLOW_SOURCE_FALLBACK=0             禁用主源失败后的自动换源
 #   SHA256SUMS_URL=xxx                  自定义 PACKAGE_URL 时需同时显式设置摘要地址
-#   NODE_VERSION=v22.23.4               指定要装的 Node.js 版本（默认动态取 22 线最新）
+#   NODE_VERSION=vX.Y.Z                 覆盖发布包 .nvmrc 指定的 Node.js 版本
 #
 # 官方发布包以 GitHub 固定 tag 的 SHA256SUMS 为权威；Gitee 只提供 tar 字节。
 # root helper 只取自按官方摘要验证的发布归档，不从在线安装目录复制。
@@ -83,7 +83,6 @@ REMOVAL_LIB_DIR="/usr/local/lib/mc-commander"
 REMOVAL_SCRIPT="$REMOVAL_LIB_DIR/panel-removal.sh"
 UPDATE_SCRIPT="$REMOVAL_LIB_DIR/panel-update.sh"
 MIGRATE_SCRIPT="$REMOVAL_LIB_DIR/panel-migrate-data.sh"
-NODE_UPGRADE_SCRIPT="$REMOVAL_LIB_DIR/panel-node-upgrade.sh"
 # 安装清单：记录「本项目在系统上加了什么」。卸载要靠它精确回滚——
 # 没有它就只能猜，而猜错的后果是删掉用户原有的 Java 或留下几百 MB 残留。
 MANIFEST="$MC_COMMANDER_DIR/.install-manifest"
@@ -91,7 +90,6 @@ MANIFEST_STAGING="$(mktemp -t mc-commander-manifest.XXXXXX)"
 MANIFEST_READY=0
 PANEL_UNIT=mc-commander.service
 UPDATE_UNIT=mc-commander-update.service
-NODE_UPGRADE_UNIT=mc-commander-node.service
 SYSTEMD_UNIT="/etc/systemd/system/$PANEL_UNIT"
 INSTALL_PENDING="$REMOVAL_LIB_DIR/install-pending"
 JAVA25_MISSING=0
@@ -881,15 +879,10 @@ stage_trusted_helpers() {
     err '该官方发布不带事务启动保护；请选择支持事务更新的已发布版本'
     return 1
   fi
-  node_upgrade_disabled "$out/panel-node-upgrade.sh" || { err '官方归档未阻断一键 Node.js 升级'; return 1; }
 }
 
 guard_capable() {
   grep -qxF 'readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1' "$1"
-}
-
-node_upgrade_disabled() {
-  grep -qxF 'readonly MCS_NODE_CAPABILITIES=upgrade-disabled-v1' "$1"
 }
 
 write_panel_guard() {
@@ -912,12 +905,12 @@ install_text_file() {
 
 write_panel_sudoers() {
   cat > "$1" <<EOF
-mc-commander ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block mc-commander-removal.service, /usr/bin/systemctl start --no-block mc-commander-removal-keep.service, /usr/bin/systemctl stop mc-commander.service, /usr/bin/systemctl start --no-block mc-commander-update.service, /usr/bin/systemctl start --no-block mc-commander-migrate.service, /usr/bin/systemctl start --no-block mc-commander-node.service
+mc-commander ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block mc-commander-removal.service, /usr/bin/systemctl start --no-block mc-commander-removal-keep.service, /usr/bin/systemctl stop mc-commander.service, /usr/bin/systemctl start --no-block mc-commander-update.service, /usr/bin/systemctl start --no-block mc-commander-migrate.service
 EOF
 }
 
 bootstrap_update() (
-  local tmp state unit
+  local tmp state
   exec 9>>"$REMOVAL_LIB_DIR/update.lock" || return 1
   flock -n 9 || { err '面板维护锁不可用'; return 1; }
   if [ -e "$INSTALL_PENDING" ] || [ -e "$REMOVAL_LIB_DIR/update-transaction" ]; then
@@ -926,19 +919,16 @@ bootstrap_update() (
   fi
   tmp=$(mktemp -d "$REMOVAL_LIB_DIR/bootstrap.XXXXXX") || return 1
   trap 'rm -rf -- "$tmp"' EXIT
-  stage_trusted_helpers "$tmp" "${1:-}" "${2:-$VERSION}" panel-update.sh panel-node-upgrade.sh || return 1
+  stage_trusted_helpers "$tmp" "${1:-}" "${2:-$VERSION}" panel-update.sh || return 1
   write_panel_guard "$tmp/panel.service" || return 1
   write_update_unit "$tmp/$UPDATE_UNIT" || return 1
   write_panel_sudoers "$tmp/sudoers" || return 1
-  chmod 0755 "$tmp/panel-update.sh" "$tmp/panel-node-upgrade.sh" || return 1
-  for unit in "$UPDATE_UNIT" "$NODE_UPGRADE_UNIT"; do
-    state=$(systemctl show -p LoadState -p ActiveState "$unit" 2>/dev/null) || true
-    if ! grep -qx 'LoadState=not-found' <<< "$state" && ! grep -qxE 'ActiveState=(inactive|failed)' <<< "$state"; then
-      err "无法确认 $unit 已停止"
-      return 1
-    fi
-  done
-  mv -fT -- "$tmp/panel-node-upgrade.sh" "$NODE_UPGRADE_SCRIPT" || return 1
+  chmod 0755 "$tmp/panel-update.sh" || return 1
+  state=$(systemctl show -p LoadState -p ActiveState "$UPDATE_UNIT" 2>/dev/null) || true
+  if ! grep -qx 'LoadState=not-found' <<< "$state" && ! grep -qxE 'ActiveState=(inactive|failed)' <<< "$state"; then
+    err "无法确认 $UPDATE_UNIT 已停止"
+    return 1
+  fi
   mv -fT -- "$tmp/panel-update.sh" "$UPDATE_SCRIPT" || return 1
   install_text_file "$tmp/$UPDATE_UNIT" "/etc/systemd/system/$UPDATE_UNIT" 0644 || return 1
   install_text_file "$tmp/panel.service" "$SYSTEMD_UNIT" 0644 || return 1
@@ -1271,14 +1261,11 @@ if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then
   install_java
 fi
 
-# 4. 安装 Node.js 24+
+# 4. 安装 Node.js
 # 安全策略：不使用第三方 nodesource 的 curl|bash 引导脚本（root 直接执行未校验代码风险高）。
-# 优先使用发行版官方源安装；若发行版源版本不足 22，改用 Node.js 官方二进制 tarball，
-# 下载前先取官方 SHASUMS256.txt，对包做 sha256 强校验后再解压。
-NODE_REQUIRED_MAJOR=24
-# 已知安全兜底：解析不到该线最新版时用它，避免回落到一个已知带漏洞的版本
-NODE_FALLBACK_VERSION="v24.22.2"
-
+# 目标版本取自发布包 package.json 的 engines.node（构建时由仓库 .nvmrc 写入），保证运行时与发布构建一致；
+# 下载官方二进制包前先取 SHASUMS256.txt，对包做 sha256 强校验后再解压。
+#
 # 版本号大小比较（1 表示 $1 < $2）。用 sort -V 而不是逐段算术：
 # 主版本跨线后段数可能不一致，算术比较会在空段上炸。
 version_lt() {
@@ -1286,14 +1273,15 @@ version_lt() {
   [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]
 }
 
-# 取当前 Node 大版本线的最新版：官方 index.json 按版本降序，首条即最新。
-# 动态取而不是写死补丁号——写死的版本在下一次安全发布后就成了「新装用户拿到带漏洞的运行时」。
-resolve_latest_node() {
-  local major idx
-  major="$NODE_REQUIRED_MAJOR"
-  idx=$(curl -fsSL --max-time "$PROBE_TIMEOUT" "https://nodejs.org/dist/index.json" 2>/dev/null) || return 1
-  printf '%s' "$idx" | grep -o "\"version\":\"v${major}\.[0-9]*\.[0-9]*\"" | head -1 |
-    sed 's/.*"\(v[^"]*\)".*/\1/'
+# 发布包 package.json 的 engines.node 由构建时的 .nvmrc 生成。
+# 只接受带下界的完整三段版本：只写 “24” 会让补丁线随安装时间漂移。
+resolve_node_version() {
+  local manifest="$1" value
+  value=$(grep -oE '"node"[[:space:]]*:[[:space:]]*"[^"]+"' "$manifest" | head -n1 |
+    sed -E 's/.*"([^"]+)"$/\1/') || return 1
+  value="${value#>=}"; value="${value#^}"; value="${value#~}"
+  [[ "$value" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf 'v%s\n' "${value#v}"
 }
 
 # 从 nodejs.org 下载官方二进制包并做 sha256 校验（发行版源的补丁线常年落后于安全发布，故一律走官方）
@@ -1304,7 +1292,7 @@ install_node_official() {
     aarch64|arm64) arch="arm64" ;;
     *)
       err "不支持的 CPU 架构: $(uname -m)，无法通过官方二进制包安装 Node.js"
-      err "请手动安装 Node.js 24+ 后重试"
+      err "请手动安装 Node.js ${NODE_VERSION} 后重试"
       exit 1
       ;;
   esac
@@ -1373,16 +1361,6 @@ install_node_official() {
   log "Node.js ${NODE_VERSION} 安装完成: $(node -v)"
 }
 
-# 目标版本：默认取 22 线最新，解析不到才用兜底常量。
-# 判据是「不低于目标版本」而不是「主版本够大」——后者会放过 22.0.0 这类带已披露漏洞的版本。
-if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then
-NODE_VERSION="${NODE_VERSION:-$(resolve_latest_node)}"
-if [ -z "$NODE_VERSION" ]; then
-  NODE_VERSION="$NODE_FALLBACK_VERSION"
-  warn "无法解析 Node.js ${NODE_REQUIRED_MAJOR} 线最新版，改用兜底版本 $NODE_FALLBACK_VERSION"
-fi
-fi
-
 # 确保 Node.js 达到目标版本：系统版本落后就装官方二进制包（含 sha256 校验）。
 # 不走发行版源：发行版的 nodejs 包常年落后于安全发布，装不上「含修复的补丁版」。
 ensure_node() {
@@ -1413,7 +1391,6 @@ ensure_node() {
   fi
   log "Node.js 版本检查通过: $(node -v)"
 }
-if [ -z "$EXISTING_DIR" ] && [ "$RESUMING_INSTALL" -eq 0 ]; then ensure_node; fi
 
 STAGING_ROOT=$(mktemp -d "$REMOVAL_LIB_DIR/install.XXXXXX")
 CANDIDATE_DIR="$STAGING_ROOT/candidate"
@@ -1442,6 +1419,26 @@ snapshot_install_archive() {
 
 OFFICIAL_ARCHIVE=""
 if [ -n "$LOCAL_ARCHIVE" ]; then
+  if [ -z "$EXISTING_DIR" ]; then
+    # snapshot_install_archive 用 node 校验文件属主；先按归档 package.json 的 engines.node 准备运行时。
+    if [ -n "${NODE_VERSION:-}" ]; then
+      [[ "$NODE_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+        err "NODE_VERSION 必须是完整版本号（如 vX.Y.Z），当前: $NODE_VERSION"
+        exit 1
+      }
+      NODE_VERSION="v${NODE_VERSION#v}"
+    else
+      tar -xOzf "$LOCAL_ARCHIVE" ./package.json > "$STAGING_ROOT/local.package.json" 2>/dev/null || {
+        err '本地归档缺少 package.json，无法确定要安装的 Node.js 版本'
+        exit 1
+      }
+      NODE_VERSION=$(resolve_node_version "$STAGING_ROOT/local.package.json") || {
+        err '本地归档 package.json 的 engines.node 不是完整版本号'
+        exit 1
+      }
+    fi
+    ensure_node
+  fi
   snapshot_install_archive "$LOCAL_ARCHIVE" "$LOCAL_SHA" "$TMP_TGZ" || exit 1
   EXPECTED_SHA256="$LOCAL_SHA"
   RESOLVED_TAG="$LOCAL_TAG"
@@ -1463,7 +1460,25 @@ for must in package.json package-lock.json src/index.js mc-schemas/dist/index.js
     exit 1
   }
 done
-CANDIDATE_VERSION=$(node -e 'const v=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).version;if(typeof v!=="string"||!/^\d+\.\d+\.\d+$/.test(v))process.exit(1);process.stdout.write(v)' "$CANDIDATE_DIR/package.json")
+if [ -z "$EXISTING_DIR" ]; then
+  if [ -n "${NODE_VERSION:-}" ]; then
+    [[ "$NODE_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+      err "NODE_VERSION 必须是完整版本号（如 vX.Y.Z），当前: $NODE_VERSION"
+      exit 1
+    }
+    NODE_VERSION="v${NODE_VERSION#v}"
+  else
+    NODE_VERSION=$(resolve_node_version "$CANDIDATE_DIR/package.json") || {
+      err "代码包 package.json 的 engines.node 不是完整版本号，无法确定要安装的 Node.js 版本"
+      exit 1
+    }
+  fi
+fi
+CANDIDATE_VERSION=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' "$CANDIDATE_DIR/package.json" | head -n1 | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)"/\1/')
+[ -n "$CANDIDATE_VERSION" ] || {
+  err "无法从候选代码的 package.json 读取版本号"
+  exit 1
+}
 [ "$RESOLVED_TAG" = latest ] || [ "$RESOLVED_TAG" = "v$CANDIDATE_VERSION" ] || {
   err "代码包版本 $CANDIDATE_VERSION 与目标 $RESOLVED_TAG 不一致"
   exit 1
@@ -1471,7 +1486,6 @@ CANDIDATE_VERSION=$(node -e 'const v=JSON.parse(require("node:fs").readFileSync(
 
 if [ -n "$EXISTING_DIR" ]; then
   if [ ! -x "$UPDATE_SCRIPT" ] || ! guard_capable "$UPDATE_SCRIPT" ||
-     [ ! -x "$NODE_UPGRADE_SCRIPT" ] || ! node_upgrade_disabled "$NODE_UPGRADE_SCRIPT" ||
      ! grep -qF ' --recover-request' "/etc/systemd/system/$UPDATE_UNIT" 2>/dev/null ||
      [[ "$(systemctl show -p ExecStartPre --value "$PANEL_UNIT")" != *"$UPDATE_SCRIPT --check-start"* ]]; then
     bootstrap_update "$OFFICIAL_ARCHIVE" "$VERSION" || { err '更新组件 bootstrap 未完成'; exit 1; }
@@ -1481,7 +1495,7 @@ if [ -n "$EXISTING_DIR" ]; then
 fi
 
 stage_trusted_helpers "$STAGING_ROOT" "$OFFICIAL_ARCHIVE" "$VERSION" \
-  panel-update.sh panel-removal.sh panel-migrate-data.sh panel-node-upgrade.sh || {
+  panel-update.sh panel-removal.sh panel-migrate-data.sh || {
   err '无法验证可用的官方 root helper；未写入安装目录'
   exit 1
 }
@@ -1489,6 +1503,9 @@ bash "$STAGING_ROOT/panel-update.sh" --public-entries "$CANDIDATE_DIR/public" >/
   err '候选首页或声明的 JavaScript 入口不完整；未写入安装目录'
   exit 1
 }
+
+# 候选归档先验版、验结构，确认可用后才安装 Node.js；npm 依赖安装必须在它之后。
+ensure_node
 
 # 初装的候选也不以 root 安装依赖或加载归档中提供的模块。
 prepare_install_candidate() {
@@ -1748,8 +1765,6 @@ EOF
   record_change "update-lib" "$UPDATE_SCRIPT"
   install -o root -g root -m 0755 "$STAGING_ROOT/panel-migrate-data.sh" "$MIGRATE_SCRIPT"
   record_change "migrate-lib" "$MIGRATE_SCRIPT"
-  install -o root -g root -m 0755 "$STAGING_ROOT/panel-node-upgrade.sh" "$NODE_UPGRADE_SCRIPT"
-  record_change "node-upgrade-lib" "$NODE_UPGRADE_SCRIPT"
   cat > /etc/systemd/system/mc-commander-removal.service <<EOF
 [Unit]
 Description=MC Commander panel removal
@@ -1805,23 +1820,6 @@ ExecStart=/bin/bash $MIGRATE_SCRIPT
 TimeoutStartSec=600
 EOF
   record_change "systemd-unit" "/etc/systemd/system/mc-commander-migrate.service"
-
-  # 运行环境升级单元：固定名，参数同样只经环境变量传。
-  # 它只在面板自检发现 Node 补丁线落后时由用户点击触发，成功后面板在新版本上重启。
-  cat > /etc/systemd/system/mc-commander-node.service <<EOF
-[Unit]
-Description=MC Commander runtime (Node.js) upgrade
-After=network.target
-
-[Service]
-Type=oneshot
-User=root
-Environment=MC_COMMANDER_DIR=$MC_COMMANDER_DIR
-ExecStart=/bin/bash $NODE_UPGRADE_SCRIPT
-# 下载 30MB 级二进制 + 重启验证：给足 10 分钟
-TimeoutStartSec=900
-EOF
-  record_change "systemd-unit" "/etc/systemd/system/mc-commander-node.service"
 
   # sudoers 白名单：只放行启动两个删除单元 + 停止面板自身，面板拿不到任何其它 root 能力。
   # 必须带 --no-block：sudoers 按完整参数序列匹配，面板用别的形态调用一律不匹配。

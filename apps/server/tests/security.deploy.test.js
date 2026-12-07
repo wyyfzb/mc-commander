@@ -346,18 +346,39 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
       expect(script).toContain('SHASUMS256.txt');
       expect(script).toContain('sha256sum "$tmp_dir/$file"');
       expect(script).toContain('Node.js 二进制包 sha256 校验失败');
-      // 版本默认可被 NODE_VERSION 覆盖，未指定时动态取该线最新
-      expect(script).toContain('NODE_VERSION="${NODE_VERSION:-$(resolve_latest_node)}"');
-      // 兜底版本必须与目标大版本同线：跨线兜底会装回一个不该用的版本
-      const requiredMajor = /NODE_REQUIRED_MAJOR=(\d+)/.exec(script)[1];
-      expect(script).toContain(`NODE_FALLBACK_VERSION="v${requiredMajor}.`);
+      // 版本只认发布包 package.json 的 engines.node，不在安装器里再维护一份会漂移的常量
+      expect(script).not.toContain('NODE_REQUIRED_MAJOR');
+      expect(script).not.toContain('NODE_FALLBACK_VERSION');
+      expect(script).not.toContain('resolve_latest_node');
+      expect(script).toContain('resolve_node_version "$CANDIDATE_DIR/package.json"');
     });
 
     it('版本判据看补丁线，不只看主版本', () => {
       // 只比主版本会放过整线早期的版本（那些含有已披露漏洞）
       expect(script).toMatch(/version_lt\(\)/);
-      expect(script).toContain('NODE_VERSION="${NODE_VERSION:-$(resolve_latest_node)}"');
+      expect(script).toMatch(/version_lt "\$cur" "\$NODE_VERSION"/);
       expect(script).toMatch(/version_lt "\$final" "\$NODE_VERSION"/);
+    });
+
+    it('从 package.json 的 engines.node 解析完整三段版本，拒绝主版本号与预发布版本', () => {
+      const resolve = script.match(/^resolve_node_version\(\) \{[\s\S]*?^\}/m)?.[0];
+      expect(resolve).toBeTruthy();
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-node-engines-'));
+      try {
+        const run = (nodeEngines) => {
+          const file = path.join(dir, 'package.json');
+          writeFileSync(file, JSON.stringify({ engines: { node: nodeEngines } }));
+          return spawnSync(BASH_BIN, ['-c', `${resolve}\nresolve_node_version "$1"`, '--', file], {
+            encoding: 'utf8',
+          });
+        };
+        expect(run('>=24.23.0')).toMatchObject({ status: 0, stdout: 'v24.23.0\n' });
+        expect(run('24.23.0')).toMatchObject({ status: 0, stdout: 'v24.23.0\n' });
+        expect(run('>=24').status).not.toBe(0);
+        expect(run('>=24.23.0-rc.1').status).not.toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     it('升级只改自己建的软链，别人装的 node 不覆盖', () => {
@@ -379,6 +400,11 @@ describe('deploy-mc-commander.sh 安全修复回归', () => {
     expect(call).toBeGreaterThan(script.indexOf(extract));
     expect(pending).toBeGreaterThan(call);
     expect(copy).toBeGreaterThan(pending);
+    // Node 在候选包校验通过后才安装；npm 依赖安装必须在 Node 之后
+    const nodeCall = [...script.matchAll(/^ensure_node$/gm)].map((match) => match.index);
+    expect(nodeCall).toHaveLength(1);
+    expect(nodeCall[0]).toBeGreaterThan(script.indexOf('CANDIDATE_VERSION='));
+    expect(nodeCall[0]).toBeLessThan(call);
 
     const dir = mkdtempSync(path.join(os.tmpdir(), 'mcs-install-candidate-'));
     try {
@@ -1690,17 +1716,6 @@ prepare_install_candidate`.replaceAll('@{', '${'),
     });
   });
 
-  const nodeHelperPath = path.resolve(__dirname, '../src/services/panel-node-upgrade.sh');
-  const nodeHelper = readFileSync(nodeHelperPath, 'utf8');
-
-  it('一键 Node 升级助手以非零退出并提示原安装渠道', () => {
-    const result = runBash([nodeHelperPath], { env: { ...process.env, MC_COMMANDER_DIR: '' } });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toMatch(
-      /一键 Node\.js 升级已停用.*尚未在 systemd 下验证.*请通过原安装渠道升级 Node\.js/,
-    );
-  });
-
   describe('公开安装器引导', () => {
     function runBootstrap(scenario) {
       const root = path.resolve(__dirname, '../../../.ai/temp');
@@ -1711,12 +1726,7 @@ prepare_install_candidate`.replaceAll('@{', '${'),
         mkdirSync(payload, { recursive: true });
         const capability = 'readonly MCS_UPDATE_CAPABILITIES=boot-gate-and-public-v1';
         const officialUpdate = `#!/bin/bash\n${scenario === 'old' ? ':' : capability}\n# 官方面板 helper\n`;
-        const officialNode =
-          scenario === 'node-not-disabled' ? '#!/bin/bash\nexit 0\n' : nodeHelper;
         writeFileSync(path.join(payload, 'panel-update.sh'), officialUpdate);
-        if (scenario !== 'missing-node') {
-          writeFileSync(path.join(payload, 'panel-node-upgrade.sh'), officialNode);
-        }
         const pkg = runBash(['-c', 'tar -czf authoritative.tar.gz -C bundle .'], { cwd: fixture });
         expect(pkg.status, pkg.stderr).toBe(0);
         const digest = createHash('sha256')
@@ -1732,7 +1742,6 @@ prepare_install_candidate`.replaceAll('@{', '${'),
           'download_release',
           'stage_trusted_helpers',
           'guard_capable',
-          'node_upgrade_disabled',
           'write_panel_guard',
           'write_update_unit',
           'write_panel_sudoers',
@@ -1748,14 +1757,12 @@ SCENARIO="$1" VERSION=v0.19.1 AUTHORITY_REPO=wyyfzb/mc-commander ASSET_NAME=mc-c
 PACKAGE_URL=https://example.test/operator.tar.gz SHA256SUMS_URL=https://example.test/SHA256SUMS.txt
 TRUSTED="$PWD/trusted" MC_COMMANDER_DIR="$PWD/online"
 REMOVAL_LIB_DIR="$TRUSTED" INSTALL_PENDING="$TRUSTED/install-pending"
-UPDATE_SCRIPT="$TRUSTED/panel-update.sh" NODE_UPGRADE_SCRIPT="$TRUSTED/panel-node-upgrade.sh"
-PANEL_UNIT=mc-commander.service UPDATE_UNIT=mc-commander-update.service NODE_UPGRADE_UNIT=mc-commander-node.service
+UPDATE_SCRIPT="$TRUSTED/panel-update.sh"
+PANEL_UNIT=mc-commander.service UPDATE_UNIT=mc-commander-update.service
 SYSTEMD_UNIT="$PWD/systemd/$PANEL_UNIT"
 mkdir -p trusted systemd sudoers "$MC_COMMANDER_DIR/src/services"
 printf '现有面板 helper\n' > "$UPDATE_SCRIPT"
-printf '现有 Node helper\n' > "$NODE_UPGRADE_SCRIPT"
 printf '在线面板 helper\n' > "$MC_COMMANDER_DIR/src/services/panel-update.sh"
-printf '在线 Node helper\n' > "$MC_COMMANDER_DIR/src/services/panel-node-upgrade.sh"
 printf '[Service]\nUser=mc-commander\n' > "$SYSTEMD_UNIT"
 : > events
 log() { :; }; warn() { :; }; err() { printf '%s\n' "$*" >&2; }
@@ -1767,9 +1774,6 @@ systemctl() {
   locked || return 80
   case "$*" in
     "show -p LoadState -p ActiveState $UPDATE_UNIT") printf 'LoadState=loaded\nActiveState=inactive\n' ;;
-    "show -p LoadState -p ActiveState $NODE_UPGRADE_UNIT")
-      if [ "$SCENARIO" = active-node ]; then printf 'LoadState=loaded\nActiveState=activating\n';
-      else printf 'LoadState=loaded\nActiveState=inactive\n'; fi ;;
     daemon-reload) event 重载 ;;
     "show -p ExecStartPre --value $PANEL_UNIT") grep '^ExecStartPre=' "$SYSTEMD_UNIT" ;;
     "show -p ExecStopPost --value $UPDATE_UNIT") grep '^ExecStopPost=' "$PWD/systemd/$UPDATE_UNIT" ;;
@@ -1778,8 +1782,7 @@ systemctl() {
 }
 mv() {
   locked || return 80
-  [[ "$3" = "$TRUSTED/bootstrap."* && ( "$4" = "$UPDATE_SCRIPT" || "$4" = "$NODE_UPGRADE_SCRIPT" ) ]] || return 81
-  if [ "$SCENARIO" = node-publish-fail ] && [ "$4" = "$NODE_UPGRADE_SCRIPT" ]; then return 82; fi
+  [[ "$3" = "$TRUSTED/bootstrap."* && "$4" = "$UPDATE_SCRIPT" ]] || return 81
   command mv "$@" && event "helper:@{4##*/}"
 }
 install_text_file() {
@@ -1806,10 +1809,8 @@ bootstrap_update || exit $?`.replaceAll('@{', '${');
           status: run.status,
           stderr: run.stderr,
           events: readFileSync(path.join(fixture, 'events'), 'utf8').trim().split('\n'),
-          helpers: ['panel-update.sh', 'panel-node-upgrade.sh'].map((name) =>
-            readFileSync(path.join(fixture, 'trusted', name), 'utf8'),
-          ),
-          official: [officialUpdate, officialNode],
+          helpers: readFileSync(path.join(fixture, 'trusted', 'panel-update.sh'), 'utf8'),
+          official: officialUpdate,
         };
       } finally {
         rmSync(fixture, { recursive: true, force: true });
@@ -1822,33 +1823,25 @@ bootstrap_update || exit $?`.replaceAll('@{', '${');
       'https://github.com/wyyfzb/mc-commander/releases/download/v0.19.1/mc-commander-server.tar.gz',
     ];
 
-    it('bootstrap 持锁从同一次校验的官方归档安装两个 helper', () => {
+    it('bootstrap 持锁从同一次校验的官方归档安装面板 helper', () => {
       const result = runBootstrap('ok');
       expect(result.status, result.stderr).toBe(0);
       expect(result.events).toEqual([
         ...archiveStaging,
-        'helper:panel-node-upgrade.sh',
         'helper:panel-update.sh',
         '配置:mc-commander-update.service',
         '配置:mc-commander.service',
         '配置:mc-commander',
         '重载',
       ]);
-      expect(result.helpers).toEqual(result.official);
+      expect(result.helpers).toBe(result.official);
     });
 
-    it.each([
-      'old',
-      'bad-sha',
-      'missing-node',
-      'node-not-disabled',
-      'active-node',
-      'node-publish-fail',
-    ])('bootstrap 遇到 %s 时不发布 helper 或配置', (scenario) => {
+    it.each(['old', 'bad-sha'])('bootstrap 遇到 %s 时不发布 helper 或配置', (scenario) => {
       const result = runBootstrap(scenario);
       expect(result.status).toBe(1);
       expect(result.events).toEqual(archiveStaging);
-      expect(result.helpers).toEqual(['现有面板 helper\n', '现有 Node helper\n']);
+      expect(result.helpers).toBe('现有面板 helper\n');
     });
 
     it('操作者首装归档的字节必须匹配 SHA-256', () => {
@@ -1889,18 +1882,10 @@ bootstrap_update || exit $?`.replaceAll('@{', '${');
       expect(script).toContain('"$UPDATE_SCRIPT" --apply-archive "$TMP_TGZ" "$EXPECTED_SHA256"');
     });
 
-    it('首装发布实际执行的 root 助手，已有安装检查同一副本', () => {
-      expect(script).toContain('NODE_UPGRADE_SCRIPT="$REMOVAL_LIB_DIR/panel-node-upgrade.sh"');
-      expect(script).toContain('ExecStart=/bin/bash $NODE_UPGRADE_SCRIPT');
-      expect(script).toContain(
-        'install -o root -g root -m 0755 "$STAGING_ROOT/panel-node-upgrade.sh" "$NODE_UPGRADE_SCRIPT"',
-      );
-      const existing = script.match(
-        /if \[ -n "\$EXISTING_DIR" \]; then\n {2}if \[ ! -x "\$UPDATE_SCRIPT" \][\s\S]*?^fi$/m,
-      )?.[0];
-      expect(existing).toMatch(
-        /! node_upgrade_disabled "\$NODE_UPGRADE_SCRIPT"[\s\S]+bootstrap_update/,
-      );
+    it('首装不再发布 Node 升级 helper 或 Node 单元', () => {
+      expect(script).not.toContain('panel-node-upgrade.sh');
+      expect(script).not.toContain('NODE_UPGRADE_SCRIPT');
+      expect(script).not.toContain('MC Commander runtime (Node.js) upgrade');
     });
 
     it('生成的面板单元使用规范别名，首装与 bootstrap 都绑定受信启动检查和请求恢复', () => {

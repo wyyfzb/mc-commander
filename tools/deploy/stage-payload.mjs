@@ -68,7 +68,6 @@ export const requiredInstallHelpers = [
   'src/services/panel-update.sh',
   'src/services/panel-removal.sh',
   'src/services/panel-migrate-data.sh',
-  'src/services/panel-node-upgrade.sh',
 ]
 
 export const requiredPayloadFiles = [
@@ -181,14 +180,18 @@ export function findViolations(relPaths) {
   return relPaths.filter((rel) => !isPayloadPath(rel))
 }
 
-export function runtimeServerPackageJson(pkg, vendorName) {
+export function runtimeServerPackageJson(pkg, vendorName, nodeVersion) {
   const { scripts, devDependencies: _devDependencies, ...runtime } = pkg
   if (runtime.dependencies?.[vendorName] !== '*') {
     throw new Error('服务端与契约包必须通过 workspace 链接')
   }
   if (!scripts?.start) throw new Error('服务端缺少 npm start 入口')
+  const engines = nodeVersion
+    ? { ...(runtime.engines ?? {}), node: `>=${nodeVersion}` }
+    : runtime.engines
   return {
     ...runtime,
+    ...(engines ? { engines } : {}),
     // README 的手动启动入口与 systemd 的直接入口指向同一个文件。
     scripts: { start: scripts.start },
     dependencies: { ...runtime.dependencies, [vendorName]: `file:./${PAYLOAD.schemasDirName}` },
@@ -464,6 +467,19 @@ function walkRel(root, prefix = '') {
   return out
 }
 
+/** 发布载荷的 Node 版本来自仓库根 .nvmrc；写入 package.json 的 engines.node，旧版更新脚本也允许该文件。 */
+function readNodeRuntimeVersion(source) {
+  const raw =
+    source === 'head'
+      ? execFileSync('git', ['show', 'HEAD:.nvmrc'], { cwd: REPO, encoding: 'utf8' })
+      : fs.readFileSync(path.join(REPO, '.nvmrc'), 'utf8')
+  const value = raw.trim().replace(/^v/, '')
+  if (!/^\d+\.\d+\.\d+$/.test(value)) {
+    throw new Error(`.nvmrc 必须是完整三段版本（如 X.Y.Z），当前为「${value || '(空)'}」`)
+  }
+  return value
+}
+
 function parseArgs(argv) {
   const out = { out: null, source: 'worktree' }
   for (let i = 0; i < argv.length; i += 1) {
@@ -479,6 +495,7 @@ function main() {
   const parsed = parseArgs(process.argv.slice(2))
   const out = /** @type {string} */ (/** @type {unknown} */ (parsed.out))
   const { source } = parsed
+  const nodeRuntimeVersion = readNodeRuntimeVersion(source)
   const staging = path.resolve(REPO, out)
   fs.rmSync(staging, { recursive: true, force: true })
   fs.mkdirSync(staging, { recursive: true })
@@ -504,6 +521,7 @@ function main() {
         '--',
         'apps/web',
         SCHEMAS_WORKSPACE,
+        '.nvmrc',
         'package.json',
         'package-lock.json',
       ],
@@ -591,7 +609,11 @@ function main() {
   const vendorPkgPath = path.join(schemasOut, 'package.json')
   const vendorPkg = runtimePackageJson(JSON.parse(fs.readFileSync(vendorPkgPath, 'utf8')))
   const pkgPath = path.join(staging, 'package.json')
-  const pkg = runtimeServerPackageJson(JSON.parse(fs.readFileSync(pkgPath, 'utf8')), vendorPkg.name)
+  const pkg = runtimeServerPackageJson(
+    JSON.parse(fs.readFileSync(pkgPath, 'utf8')),
+    vendorPkg.name,
+    nodeRuntimeVersion,
+  )
   fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`)
   fs.writeFileSync(vendorPkgPath, `${JSON.stringify(vendorPkg, null, 2)}\n`)
 

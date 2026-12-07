@@ -84,6 +84,10 @@ describe('安装接线', () => {
     expect(INSTALLER).toMatch(/^\s*for \w+ in [^\n]*mc-schemas\/dist\/index\.js\b[^\n]*; do$/m);
   });
 
+  it('安装脚本从候选 package.json 的 engines.node 读取 Node 版本', () => {
+    expect(INSTALLER).toContain('resolve_node_version "$CANDIDATE_DIR/package.json"');
+  });
+
   it('安装脚本按锁重建生产依赖且不执行依赖生命周期脚本', () => {
     expect(INSTALLER).toMatch(/^[ \t]*npm ci\b(?=[^\n]*--omit=dev\b)(?=[^\n]*--ignore-scripts\b)/m);
     expect(INSTALLER).not.toMatch(/^[ \t]*npm install\b[^\n]*--omit=dev\b/m);

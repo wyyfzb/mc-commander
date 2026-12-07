@@ -46,11 +46,6 @@ export const ErrorCodes = {
     message: '目标版本不高于当前版本，面板未重启',
     status: 409,
   },
-  PANEL_RUNTIME_UPGRADE_DISABLED: {
-    code: 40927,
-    message: '一键 Node.js 升级已停用：安全切换与回退尚未通过验证。请通过原安装渠道升级 Node.js。',
-    status: 409,
-  },
   // 取消部署时无可取消对象（部署已终态、被取消过、或进程重启后注册表为空）：
   // 明确拒绝而非静默成功——静默成功会让客户端一直等一个不会到来的终态事件
   DEPLOY_NOT_IN_FLIGHT: {

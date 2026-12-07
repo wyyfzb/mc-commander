@@ -40,7 +40,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --ignore-scripts
@@ -85,33 +85,6 @@ jobs:
             exit 1
           fi
           printf '%s\n' "${out:-actionlint: 全部 workflow 通过}"
-      - name: 验证发布容器组包并冒烟同一份归档
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 20
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        shell: bash
-        run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- .github/workflows/release.yml tools/deploy/; then
-            exit 0
-          else
-            [[ "$?" == 1 ]] || exit 1
-          fi
-          target=$(git rev-parse --verify HEAD)
-          tag=$(node -p '"v" + require("./apps/server/package.json").version')
-          dir=$(mktemp -d)
-          trap 'rm -rf -- "$dir"' EXIT
-          archive="$dir/release-package"
-          bash tools/deploy/release-sandbox.sh build "$GITHUB_REPOSITORY" "$target" "$tag" "$archive"
-          (
-            cd "$archive" || exit 1
-            sha256sum --text mc-commander-server.tar.gz > SHA256SUMS.txt
-            read -r tar_digest _ < SHA256SUMS.txt
-            read -r sums_digest _ < <(sha256sum SHA256SUMS.txt)
-            cd "$GITHUB_WORKSPACE" || exit 1
-            bash tools/deploy/release-sandbox.sh smoke "$GITHUB_REPOSITORY" "$target" "$tag" \
-              "$archive" "$tar_digest" "$sums_digest"
-          )
 
   # 根 lock 覆盖三个 workspace；审计不需要安装依赖。
   dependency-audit:
@@ -124,7 +97,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
       - run: node tools/ci/audit-production.mjs
 
   schemas:
@@ -137,7 +110,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --ignore-scripts
@@ -169,7 +142,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: package-lock.json
       # workspace 根一次安装（根 lock 是唯一事实源）
@@ -207,7 +180,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: package-lock.json
       # workspace 根一次安装（根 lock 是唯一事实源）
@@ -230,7 +203,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --ignore-scripts

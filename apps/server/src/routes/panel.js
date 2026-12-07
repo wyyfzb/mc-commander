@@ -18,7 +18,6 @@ import {
   nullDataSchema,
   panelDataResponseSchema,
   panelRemovalPreviewSchema,
-  panelRuntimeStatusSchema,
   panelUpdateAcceptedSchema,
   panelUpdateOperationIdSchema,
   panelUpdateReadinessSchema,
@@ -35,7 +34,6 @@ import config, { OFFICIAL_UPDATE_REPO } from '../config.js';
 import { surveyData, collectExportSources } from '../services/panel-lifecycle.js';
 
 const UPDATE_UNIT = 'mc-commander-update.service';
-const NODE_UPGRADE_UNIT = 'mc-commander-node.service';
 const UPDATE_WINDOW_MS = 15 * 60_000;
 // 请求必须先超过 helper 的拒收窗口，才能由下一次提交替换。
 const REQUEST_EXPIRY_MS = 16 * 60_000;
@@ -89,18 +87,6 @@ function unlinkUpdateRequest(requestPath) {
   } catch (err) {
     if (err.code !== 'ENOENT') logger.warn('清理面板更新请求失败:', err.message);
   }
-}
-
-function isUnitInFlight(unit) {
-  const state = spawnSync('/usr/bin/systemctl', ['show', '-p', 'ActiveState', '--value', unit], {
-    encoding: 'utf8',
-    timeout: 2_000,
-  });
-  // 状态只用于提前反馈；固定 root helper 的共享锁才是最终互斥判据。
-  return (
-    state.status === 0 &&
-    /^(active|activating|deactivating|reloading|refreshing)$/.test(state.stdout?.trim())
-  );
 }
 
 function hasPendingUpdateRequest() {
@@ -318,12 +304,6 @@ export function createPanelRoutes() {
       if ((compareVersions(tag, getServerVersion()) ?? 0) <= 0) {
         return res.status(409).json(error(ErrorCodes.PANEL_UPDATE_NOT_NEWER));
       }
-      if (isUnitInFlight(NODE_UPGRADE_UNIT)) {
-        return res
-          .status(409)
-          .json(error(ErrorCodes.PANEL_UPDATE_IN_PROGRESS, '运行环境正在升级，请完成后再更新面板'));
-      }
-
       const args = ['/usr/bin/systemctl', 'start', '--no-block', UPDATE_UNIT];
       const probe = spawnSync('sudo', ['-n', '-l', ...args], { encoding: 'utf8', timeout: 10_000 });
       if (probe.status !== 0) {
@@ -568,46 +548,6 @@ export function createPanelRoutes() {
       res.json(validatedSuccess(nullDataSchema, null, '已开始清理，完成后本页面会断开'));
     }),
   );
-
-  // GET /api/v1/panel/runtime - 运行环境（Node.js）状态
-  //
-  // 版本号只从官方清单取：面板自己的 Release 列表滞后不影响这里要回答的问题，
-  // 而「当前这台面板所在主机」的 Node 补丁线是否落后，只能由 nodejs.org 的清单判定。
-  // 查不到就返回 latest:null，不能当成「已是最新」——那会让用户以为无需处理。
-  router.get(
-    '/panel/runtime',
-    asyncHandler(async (_req, res) => {
-      const current = process.version;
-      const major = current.replace(/^v/, '').split('.')[0];
-
-      let latest = null;
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      try {
-        const r = await fetch('https://nodejs.org/dist/index.json', { signal: ctrl.signal });
-        const list = await r.json();
-        latest = list.find((v) => v.version.startsWith(`v${major}.`))?.version ?? null;
-      } catch {
-        /* 网络不可达：latest 留 null，由前端显示「查不到」而不是「已最新」 */
-      } finally {
-        clearTimeout(timer);
-      }
-
-      res.json(
-        validatedSuccess(panelRuntimeStatusSchema, {
-          current,
-          latest,
-          hasUpdate: Boolean(latest && latest !== current),
-          managed: false,
-          reason: ErrorCodes.PANEL_RUNTIME_UPGRADE_DISABLED.message,
-        }),
-      );
-    }),
-  );
-
-  router.post('/panel/runtime-upgrade', (_req, res) => {
-    res.status(409).json(error(ErrorCodes.PANEL_RUNTIME_UPGRADE_DISABLED));
-  });
 
   return router;
 }

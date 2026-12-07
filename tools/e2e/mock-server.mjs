@@ -943,17 +943,6 @@ const server = createServer((req, res) => {
     // 更新检查：mock 的版本与 package.json 同档，故恒为「已是最新」
     if (path === '/api/v1/check-update')
       return res.end(ok({ current: APP_VERSION, latest: APP_VERSION, hasUpdate: false }))
-    // 运行环境（关于页）：返回与当前 mock 版本同档的健康态
-    if (path === '/api/v1/panel/runtime')
-      return res.end(
-        ok({
-          current: 'v24.22.2',
-          latest: 'v24.22.2',
-          hasUpdate: false,
-          managed: true,
-          reason: null,
-        }),
-      )
     if (path === '/api/v1/overview') return res.end(ok(overview))
     if (path === '/api/v1/system-stats') return res.end(ok(systemStats))
     // ── 面板级偏好（设置页显式保存用）：整份读、按键整份替换 ──
