@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.18.5](https://github.com/wyyfzb/mc-commander/compare/v0.18.4...v0.18.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** bump cross-spawn from 7.0.6 to 7.1.2 ([#730](https://github.com/wyyfzb/mc-commander/issues/730)) ([1fa1115](https://github.com/wyyfzb/mc-commander/commit/1fa11153185382f2762430ec505ebad085ab9973))
+* **deps:** bump jsdom from 30.1.3 to 31.0.1 ([#715](https://github.com/wyyfzb/mc-commander/issues/715)) ([3b77f6f](https://github.com/wyyfzb/mc-commander/commit/3b77f6f289cc91bb45b1f067d7bd9d30034530d9))
+* **deps:** bump terser from 5.51.2 to 5.51.4 ([#729](https://github.com/wyyfzb/mc-commander/issues/729)) ([1134f4a](https://github.com/wyyfzb/mc-commander/commit/1134f4aba40e217657472cb60900385c69823208))
+
 ## [0.18.4](https://github.com/wyyfzb/mc-commander/compare/v0.18.3...v0.18.4) (2026-12-07)
 
 
