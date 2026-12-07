@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.4](https://github.com/wyyfzb/mc-commander/compare/v0.18.3...v0.18.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ci:** 修复 Release 发布缺少仓库上下文 ([#739](https://github.com/wyyfzb/mc-commander/issues/739)) ([3fed7b2](https://github.com/wyyfzb/mc-commander/commit/3fed7b2367eccbeeca308a0af29b75720868edce))
+
 ## [0.18.3](https://github.com/wyyfzb/mc-commander/compare/v0.18.2...v0.18.3) (2026-12-07)
 
 
