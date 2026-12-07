@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { focusManager, skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   panelUpdateAcceptedSchema,
@@ -112,8 +112,6 @@ function saveReceipt(key: string, run: UpdateRun | null) {
   }
 }
 
-type RenderRuntime = (blockedReason: string | null) => ReactNode
-
 function availableUpdateTag(data?: UpdateCheckResult) {
   return data?.hasUpdate &&
     data.latest &&
@@ -125,19 +123,13 @@ function availableUpdateTag(data?: UpdateCheckResult) {
     : null
 }
 
-export function UpdateCheckSection({ renderRuntime }: { renderRuntime?: RenderRuntime }) {
+export function UpdateCheckSection() {
   const baseUrl = useConnectionStore((state) => state.baseUrl)
   const address = panelAddress(baseUrl)
-  return <UpdateCheck key={address} address={address} renderRuntime={renderRuntime} />
+  return <UpdateCheck key={address} address={address} />
 }
 
-function UpdateCheck({
-  address,
-  renderRuntime,
-}: {
-  address: string
-  renderRuntime?: RenderRuntime
-}) {
+function UpdateCheck({ address }: { address: string }) {
   const storageKey = `mcs-panel-update:${address}`
   const config = useConnectionStore()
   const queryClient = useQueryClient()
@@ -252,17 +244,6 @@ function UpdateCheck({
     saveReceipt(storageKey, null)
     setRun(null)
   }
-  const blockedReason =
-    updateBlock === 'rollback_unverified'
-      ? '回退结果尚未确认，恢复后才能升级运行环境。'
-      : submitting || pending || updateBlock === 'in_progress'
-        ? '请等面板更新确认结果后再升级运行环境。'
-        : checkingReadiness
-          ? '正在确认面板状态，确认后才能升级运行环境。'
-          : !readinessKnown
-            ? '尚未确认面板状态，请先重试状态检查。'
-            : null
-
   function renderStatus() {
     // 回执只证明本次结果，不能替代本机当前的维护状态。
     if (status && finishedAt != null && readinessKnown && !checkingReadiness && !updateBlock) {
@@ -514,10 +495,5 @@ function UpdateCheck({
     )
   }
 
-  return (
-    <>
-      {renderStatus()}
-      {renderRuntime?.(blockedReason)}
-    </>
-  )
+  return <>{renderStatus()}</>
 }

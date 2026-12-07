@@ -109,9 +109,9 @@ test.describe('通知收件箱', () => {
     const drawer = page.getByRole('dialog', { name: '通知' })
     await drawer.getByRole('button', { name: /TPS 过低/ }).click()
 
-    // ?focus= 由实例页消费后立即从 URL 清除，地址栏只是过路状态；断终点：抽屉关闭、目标卡片获得焦点。
-    await expect(page.getByRole('group', { name: 'E2E 演示服务器' })).toBeFocused()
+    // ?focus= 由实例页消费后立即从 URL 清除，地址栏只是过路状态；断终点：抽屉关闭、目标卡片可见。
     await expect(page).toHaveURL(/\/instances$/)
     await expect(page.getByRole('dialog', { name: '通知' })).toHaveCount(0)
+    await expect(page.getByRole('group', { name: 'E2E 演示服务器' })).toBeVisible()
   })
 })

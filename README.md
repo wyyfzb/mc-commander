@@ -121,7 +121,7 @@ sudo VERSION="$tag" bash "$installer"
 
 **升级前**：面板自身数据每天自动快照到 `var/backups/panel/`；需要新的服务器还原点时，在侧栏「备份」点「立即备份」。
 
-**升级后**：「设置 → 关于」可查看本次结果；验收通过后，同源页面会自动加载新界面。只查到镜像时，面板不会把镜像版本当作最新版。面板更新和 Node.js 升级不能同时执行。
+**升级后**：「设置 → 关于」可查看本次结果；验收通过后，同源页面会自动加载新界面。只查到镜像时，面板不会把镜像版本当作最新版。
 
 **升级失败**：候选校验失败不会切换在线程序；切换后验收失败会尝试恢复原代码、依赖锁和依赖，并验证旧版健康及首页入口。若恢复未完成，先用 `journalctl -u mc-commander-update.service -n 80` 查看日志，再执行 `sudo /usr/local/lib/mc-commander/panel-update.sh --recover`。不要手工覆盖安装目录；代码回退不回退数据库或存档。
 
@@ -268,14 +268,11 @@ npm test -w apps/server        # 服务端用例
 npm run dev -w apps/web        # 前端开发服务器（5173，代理到 25566）
 npm run test -w apps/web       # 前端单测
 npm run test:e2e                         # 用 mock 后端和 Vite dev 跑 Playwright E2E
-bash tools/ci/local-check.sh --fast      # 默认：静态检查、依赖审计、契约构建与单测
-npx playwright install chromium          # --parity 需要 Playwright 自带的 Chromium
-bash tools/ci/local-check.sh --parity    # 加跑覆盖率、前端生产构建、体积与预览 E2E
+bash tools/ci/local-check.sh             # 一键本地检查（格式 + lint + 类型 + 全量测试）
 ```
 
-- `--fast` 复用已安装的依赖；`--parity` 总是按根锁重装。两种模式都执行仓库与工具链检查、`better-sqlite3` 读写验证和生产依赖审计。`--skip-schemas` 只省略契约包 lint 与测试，仍为服务端构建契约包；`--skip-web`（也可用 `--skip-frontend`）不影响工具链检查。GitHub 的 workflow 校验、密钥扫描和 PR 标题检查不在本机脚本内。
-- CI 与本机从仓库根执行 `node tools/ci/audit-production.mjs`（可追加 `<cwd>` 指定审计目录）。退出码 `0` 表示通过，`1` 表示发现 high 或 critical，`2` 表示无法判定；后两者都阻断检查。
-- CI 与 `--parity` 使用 Playwright 自带的 Chromium，以 2 个 worker 测试构建产物，不复用已在运行的服务。CI 将 HTML、JSON、trace、首败截图和视频上传到 `playwright-report`；重试用于诊断，重试通过仍会阻断门禁。本地报告分别位于 `tools/e2e/playwright-report/` 和 `tools/e2e/test-results/results.json`。
+- 本地检查脚本支持 `--skip-frontend` 与 `--skip-schemas`，只改一个包时能省掉无关步骤；它覆盖格式、lint、类型、单测与依赖审计，e2e、构建、体积与覆盖率仍在 CI 跑。
+- CI 与本机检查脚本从仓库根执行 `node tools/ci/audit-production.mjs`（可追加 `<cwd>` 指定审计目录）。退出码 `0` 表示通过，`1` 表示发现 high 或 critical，`2` 表示无法判定；后两者都阻断检查。
 
 测试与文档中一律使用虚构数据（`1.2.3.4`、TEST-NET 网段、Steve/Alex），禁止出现真实服务器 IP、API Key 与玩家数据。
 

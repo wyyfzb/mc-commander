@@ -37,7 +37,7 @@ jobs:
           RELEASE_SHA: ${{ steps.release.outputs.sha }}
         run: |
           if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo '::error::release-please 未输出稳定版 tag 和提交 SHA；保留 draft，未公开。'
+            echo '::error::release-please 未输出版本 tag 和提交 SHA；保留 draft，未公开。'
             exit 1
           fi
 
@@ -48,10 +48,8 @@ jobs:
     permissions:
       actions: read
       contents: write
-      pull-requests: read
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.release-please.outputs.tag_name }}
-      release_sha: ${{ needs.release-please.outputs.sha }}
-    secrets:
-      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+    # 可复用工作流未逐项声明 secret；inherit 才能把 GITEE_TOKEN 传进去。
+    secrets: inherit

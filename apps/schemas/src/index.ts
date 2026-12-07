@@ -485,7 +485,6 @@ export {
   panelDataItemSchema,
   panelDataResponseSchema,
   panelRemovalPreviewSchema,
-  panelRuntimeStatusSchema,
   panelErrorEntrySchema,
   panelErrorsSchema,
   panelErrorsQuerySchema,

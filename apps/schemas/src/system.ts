@@ -138,16 +138,6 @@ export const panelRemovalPreviewSchema = z.object({
   installDir: z.string(),
 })
 
-/** 面板自管的 node 运行环境状态（升级按钮的依据） */
-export const panelRuntimeStatusSchema = z.object({
-  current: z.string(),
-  latest: z.string().nullable(),
-  hasUpdate: z.boolean(),
-  managed: z.boolean(),
-  /** managed 为 false 时必须给出「为什么不能自动升级」，否则用户只看到禁用按钮 */
-  reason: z.string().nullable(),
-})
-
 /**
  * 面板自身错误日志（`error.log` 及轮转档）中的一条。
  *

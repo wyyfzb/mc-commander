@@ -3,7 +3,7 @@
  * - 版本徽章随 package.json（vite define 注入）
  * - 开源声明 + 四行外链 href/target/rel + 标题副标题
  * - 版权与作者署名
- * - 静态块不再负责更新/运行环境：它们由 AboutSettingsPage 组合在页面里
+ * - 静态块不负责版本更新：它由 AboutSettingsPage 组合在页面里
  */
 import { describe, it, expect } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
