@@ -168,15 +168,23 @@ jobs:
       # 发布分三步，顺序不可换：draft 阶段上传（不受 immutable 约束）→ 全部资产就位 → 才发布。
       # 一旦发布，immutable 生效，资产不可增删改；若在资产未齐时发布，这个版本就永久残缺。
       # 正常路径下 release-please 已建好 draft release；补跑路径可能连 release 都没有，先补建。
+      #
+      # publish 不检出仓库（写权 job 不执行目标代码），gh 无法从工作目录推断仓库，
+      # 故这里的每条 gh release 都必须显式带 --repo。
       - name: 确保 Release 存在
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$TAG_REF" >/dev/null 2>&1; then
+          if view_err=$(gh release view "$TAG_REF" --repo "$GITHUB_REPOSITORY" 2>&1); then
             echo "Release $TAG_REF 已存在"
+          elif [[ "$view_err" != "release not found" ]]; then
+            echo "::error::无法确认 Release $TAG_REF 的状态：$view_err"
+            exit 1
           else
             echo "Release $TAG_REF 不存在，补建 draft"
             gh release create "$TAG_REF" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
               --draft \
               --title "$TAG_REF" \
               --notes "由 release.yml 兜底创建，见 CHANGELOG.md"
@@ -186,12 +194,12 @@ jobs:
       - name: 上传产物到 draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG_REF" "$ASSETS_DIR/mc-commander-server.tar.gz" "$ASSETS_DIR/SHA256SUMS.txt" --clobber
+        run: gh release upload "$TAG_REF" "$ASSETS_DIR/mc-commander-server.tar.gz" "$ASSETS_DIR/SHA256SUMS.txt" --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: 发布（draft → published）
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "$TAG_REF" --draft=false --latest
+        run: gh release edit "$TAG_REF" --draft=false --latest --repo "$GITHUB_REPOSITORY"
 
   # Gitee 镜像产物同步（国内用户下载出路）
   # 为什么是兄弟 job 而不是 on: release 触发的独立工作流：本 job 的上游 publish 用
