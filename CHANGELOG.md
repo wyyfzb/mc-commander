@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.19.0](https://github.com/wyyfzb/mc-commander/compare/v0.18.4...v0.19.0) (2026-12-19)
+
+
+### Features
+
+* **web:** 重构服主工作台与手机仪表盘，完善玩家管理和服务器监控 ([#744](https://github.com/wyyfzb/mc-commander/issues/744)) ([9766117](https://github.com/wyyfzb/mc-commander/commit/9766117cea6b13c534c30b57dda61cc704908e6b))
+
+
+### Bug Fixes
+
+* **deps:** bump cross-spawn from 7.0.6 to 7.1.2 ([#730](https://github.com/wyyfzb/mc-commander/issues/730)) ([1fa1115](https://github.com/wyyfzb/mc-commander/commit/1fa11153185382f2762430ec505ebad085ab9973))
+* **deps:** bump jsdom from 30.1.3 to 31.0.1 ([#715](https://github.com/wyyfzb/mc-commander/issues/715)) ([3b77f6f](https://github.com/wyyfzb/mc-commander/commit/3b77f6f289cc91bb45b1f067d7bd9d30034530d9))
+* **deps:** bump terser from 5.51.2 to 5.51.4 ([#729](https://github.com/wyyfzb/mc-commander/issues/729)) ([1134f4a](https://github.com/wyyfzb/mc-commander/commit/1134f4aba40e217657472cb60900385c69823208))
+* **deps:** bump vite from 8.3.6 to 8.4.4 ([#743](https://github.com/wyyfzb/mc-commander/issues/743)) ([4dfa780](https://github.com/wyyfzb/mc-commander/commit/4dfa7807ffaf348bd60cac2b907dd1f2b3169c63))
+* **deps:** 修复前端构建工具链的 glob、minimatch 和 semver 安全告警 ([#746](https://github.com/wyyfzb/mc-commander/issues/746)) ([a5e2b58](https://github.com/wyyfzb/mc-commander/commit/a5e2b58448c0aee836e6c63c394d67b9395f6f4f))
+
 ## [0.18.4](https://github.com/wyyfzb/mc-commander/compare/v0.18.3...v0.18.4) (2026-12-07)
 
 
