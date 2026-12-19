@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/wyyfzb/mc-commander/compare/v0.19.0...v0.19.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** 更新运行时与构建工具，修复命令和部署状态隔离 ([#755](https://github.com/wyyfzb/mc-commander/issues/755)) ([c56eef8](https://github.com/wyyfzb/mc-commander/commit/c56eef87457f2643c21ba782cf6047095624e3ac))
+
 ## [0.19.0](https://github.com/wyyfzb/mc-commander/compare/v0.18.4...v0.19.0) (2026-12-19)
 
 
