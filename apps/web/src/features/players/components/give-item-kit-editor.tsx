@@ -31,38 +31,10 @@ import { useRadioGroup } from '@/hooks/use-radio-group'
 import { TONE_SELECTED_CLASSES, TONE_SELECTED_SURFACE_CLASSES } from '@/components/mcs/tone'
 import { cn } from '@/lib/utils'
 import { ITEM_CATEGORIES, MINECRAFT_ITEMS, fullItemId, type MinecraftItem } from '@/lib/mc-items'
-import { type KitItem, type KitPreset } from '@/lib/mc-kits'
+import { KIT_ICONS, type KitItem, type KitPreset } from '@/lib/mc-kits'
 
 /** 数量上限（1-6400 clamp） */
 const MAX_COUNT = 6400
-/** 礼包图标 emoji 预设（24 种） */
-const KIT_ICON_PRESETS = [
-  '\u{1F4E6}',
-  '\u{1F381}',
-  '\u{1F331}',
-  '\u{1F48E}',
-  '\u{1F525}',
-  '\u{1F9F1}',
-  '\u{1F356}',
-  '\u{2697}\uFE0F',
-  '\u{2694}\uFE0F',
-  '\u{1F6E1}\uFE0F',
-  '\u{26CF}\uFE0F',
-  '\u{1FA93}',
-  '\u{1F3F9}',
-  '\u{1F3A3}',
-  '\u{1F680}',
-  '\u{2B50}',
-  '\u{1F31F}',
-  '\u{2728}',
-  '\u{1F389}',
-  '\u{1F3C6}',
-  '\u{1F4B0}',
-  '\u{1F3AF}',
-  '\u{1F9EA}',
-  '\u{1F35E}',
-]
-
 /** 礼包列表（无弹窗壳）：新建入口 + 每包一张卡（应用/编辑/删除） */
 export function KitList({
   kits,
@@ -105,7 +77,7 @@ export function KitList({
           className="flex items-center gap-2.5 rounded-mcs-md border border-mcs-border-muted bg-mcs-bg-default px-3 py-2.5"
         >
           <span className="flex size-9 shrink-0 items-center justify-center rounded-mcs-sm bg-mcs-accent-bg-subtle text-mcs-lg">
-            {kit.icon}
+            <ItemIcon id={kit.icon} size={24} />
           </span>
           <div className="min-w-0 flex-1">
             <div className="truncate text-mcs-sm font-medium text-mcs-text-default">{kit.name}</div>
@@ -181,7 +153,7 @@ export function KitManagerDialog({
   )
 }
 
-/** 礼包编辑器：名称 + emoji 24 预设 + 描述 + 物品 chip 列表 + 物品选择器 */
+/** 礼包编辑器：名称 + 物品图标 + 描述 + 物品 chip 列表 + 物品选择器 */
 export function KitEditorDialog({
   initial,
   isNew,
@@ -201,11 +173,10 @@ export function KitEditorDialog({
   const [category, setCategory] = useState<string>('全部')
   const [confirmClose, setConfirmClose] = useState(false)
 
-  // 图标预设是单选组（新建礼包时可为空 → 无选中是合法态）
   const iconGroup = useRadioGroup<string>({
     label: '礼包图标',
-    value: icon === '' ? null : icon,
-    values: KIT_ICON_PRESETS,
+    value: icon,
+    values: KIT_ICONS.map((item) => item.id),
     onChange: setIcon,
   })
 
@@ -270,7 +241,7 @@ export function KitEditorDialog({
     }
     onSave({
       name: trimmedName,
-      icon: icon.trim().length > 0 ? icon.trim() : '📦',
+      icon,
       desc: desc.trim(),
       items,
     })
@@ -290,16 +261,9 @@ export function KitEditorDialog({
           <div className="flex flex-col gap-3">
             {/* 名称 + 图标 */}
             <div className="flex items-start gap-3">
-              <div className="flex w-16 shrink-0 flex-col gap-1">
-                <span className="text-mcs-xs text-mcs-text-muted">图标</span>
-                {/* 归 ui/input 基座；图标字号 18px 需带 md: 同档——基座声明 md:text-sm，会盖掉未加变体的字号覆盖 */}
-                <Input
-                  value={icon}
-                  onChange={(e) => setIcon(e.target.value)}
-                  aria-label="礼包图标"
-                  maxLength={4}
-                  className="text-center text-mcs-lg md:text-mcs-lg focus-visible:border-mcs-accent-border focus-visible:ring-mcs-accent-border"
-                />
+              <div className="flex flex-col items-center gap-1 text-mcs-xs text-mcs-text-muted">
+                图标
+                <ItemIcon key={icon} id={icon} size={36} />
               </div>
               <div className="min-w-0 flex-1">
                 <span className="text-mcs-xs text-mcs-text-muted">名称</span>
@@ -314,23 +278,23 @@ export function KitEditorDialog({
               </div>
             </div>
 
-            {/* emoji 预设（单选组：每个图标自带可访问名） */}
             <div className="flex flex-wrap gap-1" {...iconGroup.groupProps}>
-              {KIT_ICON_PRESETS.map((emoji, index) => (
+              {KIT_ICONS.map(({ id, name }, index) => (
                 <button
-                  key={emoji}
+                  key={id}
+                  title={name}
                   type="button"
                   {...iconGroup.itemProps(index)}
-                  onClick={() => setIcon(emoji)}
-                  aria-label={`选择图标 ${emoji}`}
+                  onClick={() => setIcon(id)}
+                  aria-label={`选择图标 ${name}`}
                   className={cn(
-                    'flex size-6 items-center justify-center rounded-mcs-xs text-mcs-sm transition-colors',
-                    icon === emoji
+                    'flex size-8 items-center justify-center rounded-mcs-xs text-mcs-sm transition-colors',
+                    icon === id
                       ? `border ${TONE_SELECTED_SURFACE_CLASSES}`
                       : 'border border-transparent bg-mcs-bg-muted hover:bg-mcs-state-hover',
                   )}
                 >
-                  {emoji}
+                  <ItemIcon id={id} size={22} />
                 </button>
               ))}
             </div>
@@ -452,7 +416,10 @@ export function KitEditorDialog({
                     没有找到匹配的物品
                   </p>
                 ) : (
-                  <div className="grid grid-cols-6 gap-1" data-testid="kit-picker-grid">
+                  <div
+                    className="grid grid-cols-[repeat(auto-fit,minmax(78px,1fr))] gap-1"
+                    data-testid="kit-picker-grid"
+                  >
                     {filteredItems.map((item) => (
                       <button
                         key={item.id}
@@ -461,7 +428,7 @@ export function KitEditorDialog({
                         className="flex flex-col items-center gap-0.5 rounded-mcs-sm border border-mcs-border-subtle bg-mcs-bg-muted px-0.5 py-1 transition-colors hover:border-mcs-accent-border hover:bg-mcs-state-hover"
                       >
                         <ItemIcon id={item.id} alt={item.name} size={28} />
-                        <span className="w-full truncate text-center text-mcs-2xs text-mcs-text-default">
+                        <span className="w-full truncate text-center text-mcs-xs text-mcs-text-default">
                           {item.name}
                         </span>
                       </button>

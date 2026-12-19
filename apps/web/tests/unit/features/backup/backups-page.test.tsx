@@ -8,7 +8,8 @@
  * MSW 数据为结构占位虚构内容，严禁真实服务器信息。
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll, beforeAll } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
@@ -126,12 +127,41 @@ describe('BackupsPage 异常入口定位', () => {
     await waitFor(() => expect(useServerStore.getState().instanceId).toBe('demo'))
   })
 
-  it('URL 指向的服务器已不在列表：不把全局选择切过去，只消费参数', async () => {
+  it('切服撤销上一台的回退确认，即使两台的文件时间和大小相同', async () => {
+    const user = userEvent.setup()
+    const file = { exists: true, sizeBytes: 1024, modifiedAt: '2026-10-11T12:00:00Z' }
+    server.use(
+      http.get('*/api/v1/instances', () =>
+        ok([
+          { id: 'demo', name: '演示服务器' },
+          { id: 'other', name: '另一台' },
+        ]),
+      ),
+      http.get('*/api/v1/instances/:id/tasks', () => ok([])),
+      http.get('*/api/v1/instances/:id/world-rollback', () =>
+        ok({ levelDat: file, levelDatOld: file, restorable: true, reason: null }),
+      ),
+    )
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: '用上一代存档恢复' }))
+    const dialog = screen.getByRole('dialog')
+    act(() => useServerStore.getState().setInstanceId('other'))
+    expect(dialog).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: '用上一代存档恢复' }))
+    const next = within(screen.getByRole('dialog'))
+    expect(next.getByText(/另一台.*other/)).toBeVisible()
+    expect(next.getByText(/2026/)).toBeVisible()
+  })
+
+  it('URL 指向的服务器已不在列表：不把全局选择切过去，也不进入其他服回退', async () => {
     server.use(http.get('*/api/v1/instances/:id/tasks', () => ok([])))
     const { router } = renderPage('demo', '/backups?rollback=1&instance=gone')
 
+    expect(await screen.findByText(/找不到目标服务器.*gone/)).toBeVisible()
+    expect(screen.queryByText('备份列表')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '查看当前服务器' }))
     await screen.findByText('备份列表')
-    await waitFor(() => expect(router.state.location.search).toBe('?rollback=1'))
+    await waitFor(() => expect(router.state.location.search).toBe(''))
     expect(useServerStore.getState().instanceId).toBe('demo')
   })
 })

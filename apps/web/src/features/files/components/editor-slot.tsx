@@ -7,6 +7,7 @@
  * - encoding/loadError 由 contentQuery 派生
  */
 import { getFriendlyErrorText } from '@/api/errors'
+import { NoticeBanner } from '@/components/mcs/notice-banner'
 import { Card } from '@/components/mcs/card'
 import type { ResolvedTheme } from '@/stores/ui'
 import { MonacoEditorPane } from './monaco-editor-pane'
@@ -23,6 +24,7 @@ interface EditorSlotProps {
   /** 编辑器主题（跟随全局 UI 主题） */
   theme: ResolvedTheme
   isSaving: boolean
+  saveError: Error | null
   dirty: boolean
   onChange: (v: string) => void
   onSave: () => void
@@ -38,6 +40,7 @@ export function EditorSlot({
   draft,
   theme,
   isSaving,
+  saveError,
   dirty,
   onChange,
   onSave,
@@ -45,29 +48,45 @@ export function EditorSlot({
   onClose,
   onRetry,
 }: EditorSlotProps) {
-  const loadError = contentQuery.isError
-    ? `文件加载失败：${getFriendlyErrorText(contentQuery.error)}`
-    : null
+  const loadError =
+    contentQuery.isError && !contentQuery.data
+      ? `文件加载失败：${getFriendlyErrorText(contentQuery.error)}`
+      : null
   const editor = (
-    <MonacoEditorPane
-      path={selectedPath ?? ''}
-      content={draft}
-      encoding={contentQuery.data?.encoding ?? 'utf-8'}
-      theme={theme}
-      isLoading={
-        variant === 'desktop'
-          ? contentQuery.isLoading && selectedPath !== null
-          : contentQuery.isLoading
-      }
-      loadError={loadError}
-      isSaving={isSaving}
-      dirty={dirty}
-      onChange={onChange}
-      onSave={onSave}
-      onRestore={onRestore}
-      onClose={onClose}
-      onRetry={onRetry}
-    />
+    <>
+      {saveError && selectedPath && (
+        <NoticeBanner variant="error" role="alert">
+          保存失败：{getFriendlyErrorText(saveError)}。草稿已保留，请重试保存。
+        </NoticeBanner>
+      )}
+      {contentQuery.isError && contentQuery.data && (
+        <NoticeBanner variant="warning">
+          文件更新失败，显示上次读取的内容。
+          <button type="button" className="underline" onClick={onRetry}>
+            重试读取
+          </button>
+        </NoticeBanner>
+      )}
+      <MonacoEditorPane
+        path={selectedPath ?? ''}
+        content={draft}
+        encoding={contentQuery.data?.encoding ?? 'utf-8'}
+        theme={theme}
+        isLoading={
+          variant === 'desktop'
+            ? contentQuery.isLoading && selectedPath !== null
+            : contentQuery.isLoading
+        }
+        loadError={loadError}
+        isSaving={isSaving}
+        dirty={dirty}
+        onChange={onChange}
+        onSave={onSave}
+        onRestore={onRestore}
+        onClose={onClose}
+        onRetry={onRetry}
+      />
+    </>
   )
   if (variant === 'desktop') {
     return (

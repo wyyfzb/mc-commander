@@ -100,7 +100,7 @@ function TeleportTabContent({
     isBatchMode,
     onAction,
   })
-  const { quickSchema, addCustom, removeCustom, hideOrigin } = useQuickTeleports()
+  const { quickSchema, addCustom, remove, removalError } = useQuickTeleports()
   const [worldSpawnDraft, setWorldSpawnDraft] = useState<WorldSpawnDraft | null>(null)
   const [worldSpawnConfirm, setWorldSpawnConfirm] = useState<TeleportPoint | null>(null)
   const [customDraft, setCustomDraft] = useState<CustomPointDraft | null>(null)
@@ -177,8 +177,11 @@ function TeleportTabContent({
         onTeleport={execute}
         onRespawn={handleRespawn}
         onEditWorldSpawn={setWorldSpawnDraft}
-        onHideOrigin={hideOrigin}
-        onRemoveCustom={removeCustom}
+        onHideOrigin={() => void remove(null)}
+        onRemoveCustom={(name) => {
+          const index = quickSchema.items.findIndex((point) => point.name === name)
+          if (index >= 0) void remove(index)
+        }}
         onAddClick={() => setCustomDraft({ name: '', x: '0', y: '64', z: '0' })}
       />
 
@@ -188,6 +191,12 @@ function TeleportTabContent({
         onTeleport={handleCoordTeleport}
         running={running}
       />
+
+      {removalError && (
+        <p role="alert" className="text-mcs-xs text-mcs-error-fg">
+          {removalError}
+        </p>
+      )}
 
       <TeleportToPlayersSection
         playersQuery={playersQuery}
@@ -213,12 +222,9 @@ function TeleportTabContent({
         running={running}
       />
 
-      <CustomPointDialog
-        draft={customDraft}
-        onDraftChange={setCustomDraft}
-        onAdd={addCustom}
-        running={running}
-      />
+      {customDraft !== null && (
+        <CustomPointDialog onAdd={addCustom} onClose={() => setCustomDraft(null)} />
+      )}
     </div>
   )
 }

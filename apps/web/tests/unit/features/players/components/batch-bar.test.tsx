@@ -1,16 +1,8 @@
-/**
- * BatchBar 行为级补测（口径回归）
- * - 9 动作入口三通道：导航类（传送/给予直接回调）、直执类（名单±/OP±/踢出/游戏模式）、
- *   确认类（仅清空背包不可逆走 ConfirmDialog）
- * - 可逆动作（名单±/OP±/游戏模式）直执 + 5s 撤销，且只回滚真正下发成功的目标
- * - 离线策略经真实 runBatchForTargets：名单类离线仍执行、在线类跳过离线、全离线不执行任何命令
- * - toast 汇总经真实 Toaster 渲染断言，sonner spy 观察调用类型
- * mock 数据为虚构玩家（Steve/Alex），严禁真实玩家/服务器信息
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Toaster, toast as sonnerToast } from 'sonner'
+import { NetworkError } from '@/api/client'
 import { BatchBar } from '@/features/players/components/batch-bar'
 import { usePlayersUiStore } from '@/features/players/store'
 import type { Player } from '@/api/types'
@@ -69,7 +61,12 @@ function makePlayer(overrides: Partial<Player> = {}): Player {
   }
 }
 
-const OFFLINE_ALEX = { name: 'Alex', uuid: '00000000-0000-4000-8000-000000000003', isOnline: false }
+const steve = makePlayer()
+const alex = makePlayer({
+  name: 'Alex',
+  uuid: '00000000-0000-4000-8000-000000000003',
+})
+const offlineAlex = { ...alex, isOnline: false }
 
 describe('BatchBar', () => {
   const onOpenBatchDetail = vi.fn<(tab: 'teleport' | 'give') => void>()
@@ -78,9 +75,11 @@ describe('BatchBar', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    sonnerToast.dismiss() // sonner toast 为模块级单例，清掉上一用例残留弹窗（仓库既有范式）
+    sonnerToast.dismiss()
     onAction.mockResolvedValue(undefined)
-    usePlayersUiStore.setState({ selectedUuids: ['00000000-0000-4000-8000-000000000002'] })
+    usePlayersUiStore.setState({
+      filter: { q: '', mode: 'all', gameMode: '', dimension: '' },
+    })
     user = userEvent.setup()
   })
 
@@ -88,12 +87,22 @@ describe('BatchBar', () => {
     vi.restoreAllMocks()
   })
 
-  function setup(players: Player[]) {
-    render(
+  function setup(
+    players: Player[],
+    gates: {
+      listWriteDisabledReason?: string
+      commandWriteDisabledReason?: string
+      outsideFilterCount?: number
+    } = {},
+  ) {
+    return render(
       <>
         <Toaster />
         <BatchBar
           selectedPlayers={players}
+          outsideFilterCount={gates.outsideFilterCount}
+          listWriteDisabledReason={gates.listWriteDisabledReason}
+          commandWriteDisabledReason={gates.commandWriteDisabledReason}
           onOpenBatchDetail={onOpenBatchDetail}
           onAction={onAction}
         />
@@ -101,22 +110,30 @@ describe('BatchBar', () => {
     )
   }
 
-  async function confirmInDialog() {
-    await user.click(await screen.findByRole('button', { name: '确认操作' }))
-  }
+  it('按 playerSelectionKey 区分空 UUID 玩家并合并重复身份', async () => {
+    const blankSteve = makePlayer({ uuid: '' })
+    const blankAlex = makePlayer({ name: 'Alex', uuid: '' })
+    setup([blankSteve, blankAlex, { ...blankSteve }])
+    expect(screen.getByText('已选择 2 名玩家')).toBeInTheDocument()
 
-  /** 撤销入口在 toast 上：jsdom 无 setPointerCapture，直派 click 避开 sonner 的 onPointerDown */
-  function clickUndo() {
-    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
-  }
+    await user.click(screen.getByRole('button', { name: '清空背包' }))
+    const dialog = screen.getByRole('dialog', { name: '批量清空背包' })
+    expect(dialog).toHaveTextContent('Steve')
+    expect(dialog).toHaveTextContent('Alex')
+    await user.click(within(dialog).getByRole('button', { name: '清空背包' }))
+    await screen.findByText('批量清空背包完成：成功 2，失败 0')
+    expect(onAction).toHaveBeenCalledTimes(2)
+    expect(onAction).toHaveBeenNthCalledWith(1, { kind: 'command', command: 'clear Steve' })
+    expect(onAction).toHaveBeenNthCalledWith(2, { kind: 'command', command: 'clear Alex' })
+  })
 
-  it('渲染已选择计数与全部动作入口（导航/名单/游戏模式/危险/清除）', () => {
-    setup([makePlayer(), makePlayer(OFFLINE_ALEX)])
+  it('导航入口、名单动作与在线动作入口均可见', () => {
+    setup([steve, offlineAlex])
     expect(screen.getByText('已选择 2 名玩家')).toBeInTheDocument()
     for (const label of [
       '传送',
       '给予物品',
-      '白名单',
+      '加入白名单',
       '移除白名单',
       '设为 OP',
       '取消 OP',
@@ -126,193 +143,221 @@ describe('BatchBar', () => {
     ]) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
     }
-    expect(screen.getByRole('button', { name: '清除选择' })).toBeInTheDocument()
   })
 
-  it('导航类直接回调：传送/给予物品不经确认弹窗', async () => {
-    setup([makePlayer()])
+  it('传送和给予入口只打开批量详情，不直接发命令', async () => {
+    setup([steve])
     await user.click(screen.getByRole('button', { name: '传送' }))
     await user.click(screen.getByRole('button', { name: '给予物品' }))
     expect(onOpenBatchDetail).toHaveBeenNthCalledWith(1, 'teleport')
     expect(onOpenBatchDetail).toHaveBeenNthCalledWith(2, 'give')
     expect(onAction).not.toHaveBeenCalled()
-    expect(screen.queryByRole('button', { name: '确认操作' })).not.toBeInTheDocument()
   })
 
   it.each([
-    ['白名单', 'whitelistAdd', '添加白名单', 'whitelistRemove'],
-    ['移除白名单', 'whitelistRemove', '移除白名单', 'whitelistAdd'],
-    ['设为 OP', 'op', '设置 OP', 'deop'],
-    ['取消 OP', 'deop', '取消 OP', 'op'],
-  ])(
-    '名单类 %s：直执（无确认弹窗）+ 回执挂撤销，撤销对偶动作；离线玩家仍执行',
-    async (label, kind, actionLabel, undoKind) => {
-      setup([makePlayer({ ...OFFLINE_ALEX })])
-      await user.click(screen.getByRole('button', { name: label }))
+    ['加入白名单', 'whitelistAdd', false],
+    ['移除白名单', 'whitelistRemove', true],
+    ['设为 OP', 'op', false],
+    ['取消 OP', 'deop', true],
+  ])('%s 对离线玩家仍可执行，且不提供未经实现的撤销', async (label, kind) => {
+    const offline = makePlayer({
+      name: 'Alex',
+      uuid: '00000000-0000-4000-8000-000000000003',
+      isOnline: false,
+      isWhitelisted: kind === 'whitelistRemove',
+      isOp: kind === 'deop',
+    })
+    setup([offline])
+    await user.click(screen.getByRole('button', { name: label }))
+    if (kind === 'op' || kind === 'deop') {
+      const dialog = await screen.findByRole('dialog')
+      const confirmLabel = kind === 'op' ? '授予管理员权限' : '移除管理员权限'
+      await user.click(within(dialog).getByRole('button', { name: confirmLabel }))
+    }
+    const actionLabel =
+      kind === 'whitelistAdd'
+        ? '加入白名单'
+        : kind === 'whitelistRemove'
+          ? '移除白名单'
+          : kind === 'op'
+            ? '设置 OP'
+            : '取消 OP'
+    const sep = /[A-Za-z0-9]$/.test(actionLabel) ? ' ' : ''
+    await screen.findByText(`批量${actionLabel}${sep}完成：成功 1，失败 0`)
+    expect(onAction).toHaveBeenCalledExactlyOnceWith({ kind, playerName: 'Alex' })
+    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
+  })
 
-      // 直执：无任何确认弹窗
-      expect(screen.queryByRole('button', { name: '确认操作' })).not.toBeInTheDocument()
-      // 动作名以拉丁字母结尾时与「完成」之间有空格的既有约定（见 formatBatchSummary）
-      const sep = /[A-Za-z0-9]$/.test(actionLabel) ? ' ' : ''
-      await screen.findByText(`批量${actionLabel}${sep}完成：成功 1，失败 0`)
-      expect(onAction).toHaveBeenCalledTimes(1)
-      expect(onAction).toHaveBeenCalledWith({ kind, playerName: 'Alex' })
-
-      clickUndo()
-      expect(onAction).toHaveBeenLastCalledWith({ kind: undoKind, playerName: 'Alex' })
-    },
-  )
-
-  it('踢出：直执（无逆操作 → 回执不挂撤销），离线玩家跳过', async () => {
-    setup([makePlayer(), makePlayer(OFFLINE_ALEX)])
+  it('按已选身份显示完整确认名单，离线玩家不执行踢出', async () => {
+    setup([steve, offlineAlex])
     await user.click(screen.getByRole('button', { name: '踢出' }))
+    const dialog = screen.getByRole('dialog', { name: '批量踢出玩家' })
+    expect(within(dialog).getByRole('group', { name: '将处理' })).toHaveTextContent('Steve')
+    expect(within(dialog).getByRole('group', { name: '跳过离线' })).toHaveTextContent('Alex')
+    await user.click(within(dialog).getByRole('button', { name: '踢出玩家' }))
     await screen.findByText('批量踢出完成：成功 1，失败 0，跳过离线 1')
-    expect(onAction).toHaveBeenCalledTimes(1)
-    expect(onAction).toHaveBeenCalledWith({ kind: 'kick', playerName: 'Steve' })
-    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
+    expect(onAction).toHaveBeenCalledExactlyOnceWith({ kind: 'kick', playerName: 'Steve' })
   })
 
-  it('全离线：不执行任何命令并提示所选玩家均已离线，无撤销入口', async () => {
-    setup([makePlayer(OFFLINE_ALEX)])
+  it('空选择与停服门控禁用动作并给出原因，恢复后可执行', async () => {
+    const view = setup([], {
+      listWriteDisabledReason: '请先启动服务器',
+      commandWriteDisabledReason: '请先启动服务器',
+    })
+    expect(screen.getByRole('button', { name: '传送' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '传送' })).toHaveAttribute(
+      'aria-description',
+      '请先启动服务器',
+    )
+    expect(screen.getByRole('button', { name: '加入白名单' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '清空背包' })).toBeDisabled()
+    expect(onAction).not.toHaveBeenCalled()
+
+    view.rerender(
+      <>
+        <Toaster />
+        <BatchBar
+          selectedPlayers={[steve]}
+          listWriteDisabledReason={undefined}
+          commandWriteDisabledReason={undefined}
+          onOpenBatchDetail={onOpenBatchDetail}
+          onAction={onAction}
+        />
+      </>,
+    )
+    expect(screen.getByRole('button', { name: '传送' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '加入白名单' })).toBeEnabled()
+  })
+
+  it('名单通道不可用时仅禁用结构化写入，RCON 命令通道单独受门控', async () => {
+    setup([steve], { listWriteDisabledReason: '需要 RCON 或 MSMP 请求通道' })
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(screen.getByRole('button', { name: '加入白名单' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '设为 OP' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '踢出' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '清空背包' })).toBeEnabled()
+  })
+
+  it('RCON 命令通道不可用时禁用传送、给予、模式、清空和踢出', async () => {
+    setup([steve], { commandWriteDisabledReason: '需要 RCON 连接' })
+    expect(screen.getByRole('button', { name: '传送' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '给予物品' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(screen.getByRole('button', { name: '游戏模式' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '清空背包' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '踢出' })).toBeEnabled()
+  })
+
+  it('筛选不缩小选择；确认名单展示 ready、离线和无变化分组中的真实姓名', async () => {
+    const userFilter = usePlayersUiStore.getState().setFilter
+    userFilter({ q: 'Steve' })
+    setup(
+      [
+        steve,
+        offlineAlex,
+        makePlayer({
+          name: 'Bob',
+          uuid: '00000000-0000-4000-8000-000000000004',
+          isOnline: true,
+          isOp: true,
+        }),
+      ],
+      { outsideFilterCount: 2 },
+    )
+    expect(screen.getByText('含 2 名筛选外玩家')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '踢出' }))
-    await screen.findByText('所选玩家均已离线，无法执行')
-    expect(onAction).not.toHaveBeenCalled()
-    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: '批量踢出玩家' })
+    expect(dialog).toHaveTextContent('Steve')
+    expect(dialog).toHaveTextContent('Alex')
+    expect(dialog).toHaveTextContent('Bob')
+    expect(within(dialog).getByRole('group', { name: '跳过离线' })).toHaveTextContent('Alex')
   })
 
-  it('清空背包：不可逆 → 确认 + 危险警告文案 + clear 命令；个体失败走 warning 且带失败详情，无撤销', async () => {
-    setup([makePlayer()])
+  it('确认期间目标状态变化时禁用提交并要求重新核对', async () => {
+    const view = setup([steve])
     await user.click(screen.getByRole('button', { name: '清空背包' }))
-    expect(await screen.findByText('批量清空背包')).toBeInTheDocument()
-    expect(
-      screen.getByText('此操作不可撤销，所有物品将被永久删除；离线玩家将跳过'),
-    ).toBeInTheDocument()
-    onAction.mockRejectedValueOnce(new Error('boom'))
-    await confirmInDialog()
-    await screen.findByText('批量清空背包完成：成功 0，失败 1')
-    expect(screen.getByText('• Steve：boom')).toBeInTheDocument()
-    expect(onAction).toHaveBeenCalledWith({ kind: 'command', command: 'clear Steve' })
-    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
-  })
-
-  it('清空背包确认弹窗取消：不执行动作且弹窗关闭', async () => {
-    setup([makePlayer()])
-    await user.click(screen.getByRole('button', { name: '清空背包' }))
-    expect(await screen.findByText('批量清空背包')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '取消' }))
-    await waitFor(() => expect(screen.queryByText('批量清空背包')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: /^清空背包$/ })).toBeEnabled()
+    view.rerender(
+      <>
+        <Toaster />
+        <BatchBar
+          selectedPlayers={[{ ...steve, isOnline: false }]}
+          listWriteDisabledReason={undefined}
+          commandWriteDisabledReason={undefined}
+          onOpenBatchDetail={onOpenBatchDetail}
+          onAction={onAction}
+        />
+      </>,
+    )
+    expect(screen.getByText('操作对象有变化，请取消后重新核对。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^清空背包$/ })).toBeDisabled()
     expect(onAction).not.toHaveBeenCalled()
   })
 
-  it('游戏模式：下拉选择创造 → 直执 gamemode，撤销切回各目标原模式', async () => {
-    setup([makePlayer({ gameMode: 'survival' })])
-    await user.click(screen.getByRole('button', { name: '游戏模式' }))
-    await user.click(await screen.findByRole('menuitem', { name: '创造' }))
-    await screen.findByText('批量切换游戏模式完成：成功 1，失败 0')
-    expect(onAction).toHaveBeenCalledWith({ kind: 'command', command: 'gamemode creative Steve' })
-
-    clickUndo()
-    expect(onAction).toHaveBeenLastCalledWith({
-      kind: 'command',
-      command: 'gamemode survival Steve',
-    })
+  it('全部无变化时不下发，回执标明未执行', async () => {
+    const alreadyOp = makePlayer({ isOp: true })
+    setup([alreadyOp])
+    await user.click(screen.getByRole('button', { name: '设为 OP' }))
+    await screen.findByText('批量设置 OP 未执行：跳过无变化 1')
+    expect(onAction).not.toHaveBeenCalled()
   })
 
-  it('游戏模式多目标含离线：在线执行、离线跳过并汇总', async () => {
-    setup([makePlayer(), makePlayer(OFFLINE_ALEX)])
-    await user.click(screen.getByRole('button', { name: '游戏模式' }))
-    await user.click(await screen.findByRole('menuitem', { name: '生存' }))
-    await screen.findByText('批量切换游戏模式完成：成功 1，失败 0，跳过离线 1')
-    expect(onAction).toHaveBeenCalledTimes(1)
-    expect(onAction).toHaveBeenCalledWith({ kind: 'command', command: 'gamemode survival Steve' })
+  it('失败和未确认分别归类并提供逐名详情，不误报绿色成功', async () => {
+    const errorToast = vi.spyOn(sonnerToast, 'error')
+    const warningToast = vi.spyOn(sonnerToast, 'warning')
+    onAction.mockRejectedValueOnce(new Error('命令被拒绝'))
+    onAction.mockRejectedValueOnce(new NetworkError('连接中断'))
+    setup([steve, alex])
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(screen.getByRole('button', { name: '加入白名单' }))
+    await screen.findByText('批量加入白名单：失败 1，未确认 1')
+    expect(errorToast).not.toHaveBeenCalled()
+    expect(warningToast).toHaveBeenCalledWith(
+      '批量加入白名单：失败 1，未确认 1',
+      expect.objectContaining({
+        description: expect.stringContaining('Steve：命令被拒绝'),
+      }),
+    )
+    expect(screen.getByText(/未确认：Alex。请先核对游戏中的实际结果/)).toBeInTheDocument()
   })
 
-  it('游戏模式：原模式全部未知 → 不给撤销入口，但回执说明原因（不静默排除）', async () => {
-    setup([makePlayer({ gameMode: null })])
-    await user.click(screen.getByRole('button', { name: '游戏模式' }))
-    await user.click(await screen.findByRole('menuitem', { name: '创造' }))
-
-    await screen.findByText('批量切换游戏模式完成：成功 1，失败 0')
-    // 没有可回滚目标 ⇒ 不挂撤销入口，但必须讲明为什么（不猜默认档）
-    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
-    expect(screen.getByText(/1 名玩家的原游戏模式未知，本次不提供撤销/)).toBeInTheDocument()
+  it('全失败使用错误 toast 并保留每个玩家的失败详情', async () => {
+    const errorToast = vi.spyOn(sonnerToast, 'error')
+    onAction.mockRejectedValue(new Error('玩家不存在'))
+    setup([steve, alex])
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(screen.getByRole('button', { name: '加入白名单' }))
+    await screen.findByText('批量加入白名单：失败 2')
+    expect(errorToast).toHaveBeenCalledWith(
+      '批量加入白名单：失败 2',
+      expect.objectContaining({ description: '• Steve：玩家不存在\n• Alex：玩家不存在' }),
+    )
   })
 
-  it('游戏模式：仅部分原模式已知 → 撤销入口在，但回执说明覆盖面', async () => {
-    setup([
-      makePlayer({ gameMode: 'survival' }),
-      makePlayer({ name: 'Bob', uuid: '00000000-0000-4000-8000-000000000004', gameMode: null }),
-    ])
-    await user.click(screen.getByRole('button', { name: '游戏模式' }))
-    await user.click(await screen.findByRole('menuitem', { name: '创造' }))
-
-    await screen.findByText('批量切换游戏模式完成：成功 2，失败 0')
-    // 撤销只覆盖原模式已知的那一名，回执要说清，否则用户以为能整体回滚
-    expect(screen.getByText(/撤销只覆盖原模式已知的 1 名，另有 1 名原模式未知/)).toBeInTheDocument()
-    clickUndo()
-    expect(onAction).toHaveBeenLastCalledWith({
-      kind: 'command',
-      command: 'gamemode survival Steve',
-    })
-  })
-
-  it('撤销只回滚下发成功的目标（首名失败 → 不在回滚集内）', async () => {
-    setup([makePlayer(), makePlayer({ name: 'Bob', uuid: '00000000-0000-4000-8000-000000000004' })])
-    onAction.mockRejectedValueOnce(new Error('boom'))
-    await user.click(screen.getByRole('button', { name: '白名单' }))
-    await screen.findByText('批量添加白名单完成：成功 1，失败 1')
-    expect(onAction).toHaveBeenNthCalledWith(1, { kind: 'whitelistAdd', playerName: 'Steve' })
-    expect(onAction).toHaveBeenNthCalledWith(2, { kind: 'whitelistAdd', playerName: 'Bob' })
-
-    clickUndo()
-    await waitFor(() => expect(onAction).toHaveBeenCalledTimes(3))
-    // 仅 Bob 下发成功 → 只回滚 Bob；Steve 失败不回滚（回滚一条不存在的变更会掩盖失败）
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'whitelistRemove', playerName: 'Bob' })
-  })
-
-  it('执行期间全部动作按钮禁用（running 门控），完成后恢复；aria-busy 随执行翻转', async () => {
+  it('执行期间不假设取消请求，弹窗取消禁用且其他动作受限', async () => {
     let release!: () => void
-    const gate = new Promise<void>((resolve) => {
+    const pending = new Promise<void>((resolve) => {
       release = resolve
     })
-    onAction.mockImplementation(() => gate)
-    setup([makePlayer()])
+    onAction.mockImplementation(() => pending)
+    setup([steve])
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
     await user.click(screen.getByRole('button', { name: '踢出' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '传送' })).toBeDisabled())
-    expect(screen.getByRole('button', { name: '清空背包' })).toBeDisabled()
-    // 读屏的「操作进行中」信号：执行中 busy，完成后复位
-    expect(screen.getByText(/已选择 1 名玩家/).parentElement).toHaveAttribute('aria-busy', 'true')
+    const dialog = screen.getByRole('dialog', { name: '批量踢出玩家' })
+    await user.click(within(dialog).getByRole('button', { name: '踢出玩家' }))
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled()
+    expect(screen.getByLabelText('批量操作')).toHaveAttribute('aria-busy', 'true')
     release()
     await screen.findByText('批量踢出完成：成功 1，失败 0')
-    await waitFor(() => expect(screen.getByRole('button', { name: '传送' })).toBeEnabled())
-    expect(screen.getByText(/已选择 1 名玩家/).parentElement).toHaveAttribute('aria-busy', 'false')
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: '批量操作' })).toHaveAttribute('aria-busy', 'false'),
+    )
   })
 
   it('清除选择：点击后清空 store 选中集', async () => {
-    setup([makePlayer()])
+    usePlayersUiStore.setState({ selectedUuids: ['one', 'two'] })
+    setup([steve])
     await user.click(screen.getByRole('button', { name: '清除选择' }))
     expect(usePlayersUiStore.getState().selectedUuids).toEqual([])
-  })
-
-  it('执行期间「清除选择」禁用，点击不清空选中（与同条其余控件同口径）', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    onAction.mockImplementation(() => gate)
-    setup([makePlayer()])
-    await user.click(screen.getByRole('button', { name: '踢出' }))
-
-    const clear = screen.getByRole('button', { name: '清除选择' })
-    // fireEvent 直派 click（绕过 userEvent 的 pointer-events 守卫）：禁用态下 handler 不得执行
-    fireEvent.click(clear)
-    expect(usePlayersUiStore.getState().selectedUuids).toEqual([
-      '00000000-0000-4000-8000-000000000002',
-    ])
-    await waitFor(() => expect(clear).toBeDisabled())
-
-    release()
-    await screen.findByText('批量踢出完成：成功 1，失败 0')
-    await waitFor(() => expect(screen.getByRole('button', { name: '清除选择' })).toBeEnabled())
   })
 })

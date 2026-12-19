@@ -16,7 +16,13 @@ import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
 import { TONE_SELECTED_CLASSES } from '@/components/mcs/tone'
 import { MINECRAFT_POTIONS, type PotionEffect } from '@/lib/mc-potions'
-import { formatBatchSummary, formatFailureDetails, runBatchForTargets } from '@/lib/mc-batch'
+import {
+  batchToastVariant,
+  formatBatchSummary,
+  formatFailureDetails,
+  runBatchForTargets,
+} from '@/lib/mc-batch'
+import { notifyPlayerActionError } from '../../mutations'
 import type { ActionFormProps } from './types'
 import { OfflineBanner } from './offline-banner'
 
@@ -153,13 +159,15 @@ export function EffectForm({
             await onAction({ kind: 'command', command: buildCommand(p.name) })
           },
         })
-        toast.success(formatBatchSummary('赋予效果', results), {
+        toast[batchToastVariant(results)](formatBatchSummary('赋予效果', results), {
           description: formatFailureDetails(results),
         })
       } else if (player) {
         await onAction({ kind: 'command', command: buildCommand(player.name) })
         toast.success(`已执行：${buildCommand(player.name)}`)
       }
+    } catch (error) {
+      notifyPlayerActionError(effectMode === 'clear' ? '清除效果' : '赋予效果', error)
     } finally {
       setLoading(false)
     }

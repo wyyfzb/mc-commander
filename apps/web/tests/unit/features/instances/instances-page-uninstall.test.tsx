@@ -69,6 +69,21 @@ beforeEach(() => {
 })
 
 describe('InstancesPage · 卸载确认', () => {
+  it('卸载前核对实例编号；零备份时仍可取消并直接进入该服备份', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openUninstallDialog(user)
+    await user.click(screen.getByRole('button', { name: '卸载「演示服务器」' }))
+    await screen.findByRole('button', { name: '永久卸载「演示服务器」' })
+    expect(screen.getByText('实例 ID：demo')).toBeVisible()
+    expect(screen.getByRole('link', { name: '先去备份' })).toHaveAttribute(
+      'href',
+      '/backups?instance=demo',
+    )
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(uninstallMock.calls).toBe(1)
+  })
+
   it('有备份：单阶段确认即可（不带 acknowledgeIrreversible），提示保留份数', async () => {
     uninstallMock.retainedBackupCount = 3
     const user = userEvent.setup()

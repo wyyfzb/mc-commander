@@ -2,10 +2,7 @@
  * PropertiesPanel —— server.properties 属性表单
  * - 只读态/编辑态：快照 → 编辑（NoticeBanner + 取消/保存）→ PUT → 需重启项 Dialog 清单 + 可选一键重启
  * - 三分类 FilterChip + 搜索；未知属性自动追加展示（只读，服务端白名单外不可写）
- * - 敏感 9 键锁定（锁图标 + 占位符，tooltip 说明）
- * - 生效方式：常态（可写但非热改 ⇒ 改后需重启）由面板头部信息入口承担，只给热改例外逐项挂
- *   「即时生效」标；入口只读态与编辑态都在，故不必等保存后的 Dialog 才知道要不要重启。
- *   例外标在 xs 以下收起——窄屏逐项挂标会把键名压到 2 字可见，宽度还给键名更重要
+ * - 支持热改仅表示可尝试；具体生效方式以保存返回的需重启清单为准。
  * - 编辑值在组件 state，与 30s 轮询 query data 隔离，无需暂停轮询
  */
 import { useMemo, useRef, useState } from 'react'
@@ -34,7 +31,7 @@ import {
 import { NoticeBanner } from '@/components/mcs/notice-banner'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
 import { InfoHint } from '@/components/mcs/info-hint'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { StatusPill } from '@/components/mcs/status-pill'
 import { toast } from 'sonner'
 import { getFriendlyErrorText } from '@/api/errors'
 import { INSTANCE_RESTART_SPAWNED } from '@/api/instances'
@@ -158,7 +155,7 @@ export function PropertiesPanel({
   isLoading,
   onSave,
   onEditingChange,
-  isRunning = false,
+  isRunning,
   onRestart,
   mcVersion,
 }: PropertiesPanelProps) {
@@ -170,6 +167,7 @@ export function PropertiesPanel({
     onEditingChange?.(editing)
   }
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   /** 编辑态值（键→值；初始=快照） */
   const [edited, setEdited] = useState<Record<string, string>>({})
   /* 与 edited 同值的 ref：保存的 await 返回后要读「此刻」的编辑值，闭包里的 edited 停在发起保存那一帧 */
@@ -227,6 +225,7 @@ export function PropertiesPanel({
   }
 
   const cancelEditing = () => {
+    setSaveError('')
     applyEdited({})
     setSnapshot({})
     setEditing(false)
@@ -263,17 +262,18 @@ export function PropertiesPanel({
     }
   }
 
+  const payload = buildPropertiesPayload(edited, snapshot)
+  // 版本可能晚于编辑到达。已弃用的键既不能计入草稿，也不能下发空请求冒充保存成功。
+  const retiredKeys = Object.keys(payload).filter((key) => retiredPropertyOf(key, mcVersion))
+  for (const key of retiredKeys) delete payload[key]
+  const changedCount = Object.keys(payload).length
+
   const save = async () => {
+    if (!changedCount || saving) return
     setSaving(true)
-    /* 提交瞬间的编辑值：await 返回后 editedRef 已是「此刻」，两者相比才判得出往返期间的新编辑 */
+    setSaveError('')
     const submitted = editedRef.current
     try {
-      const payload = buildPropertiesPayload(submitted, snapshot)
-      // 已迁出的键服务端不再读取：服务器状态还没返回、行尚未被锁的窗口期里用户可能改过它们，
-      // 下发只会拿到 200 却什么也没发生——按「不生效的键不下发」滤掉
-      for (const key of Object.keys(payload)) {
-        if (retiredPropertyOf(key, mcVersion)) delete payload[key]
-      }
       const restartRequired = await onSave(payload)
       // 往返期间又改了值：此时退出编辑会把界面连同这些改动一起丢掉，故留在编辑态提示再次保存。
       // 比对「提交瞬间 vs 此刻」而不是与快照比——改了又改回提交值的那一刻等于没改
@@ -281,14 +281,17 @@ export function PropertiesPanel({
         (key) => editedRef.current[key] !== submitted[key],
       )
       if (changedDuringSave) {
+        setSnapshot({ ...snapshot, ...payload })
         toast.warning('保存成功，但期间有新的修改，请再次保存')
-        return
-      }
-      setEditing(false)
-      if (restartRequired.length === 0) {
-        toast.success('规则已保存到服务器')
       } else {
-        // 构建需重启项清单（快照旧值 → 编辑新值）
+        setEditing(false)
+        if (!restartRequired.length) {
+          toast.success(
+            isRunning === false ? '服务器属性已保存，下次启动时生效' : '服务器属性已保存',
+          )
+        }
+      }
+      if (restartRequired.length > 0) {
         const items: RestartItem[] = restartRequired.map((k) => ({
           key: k,
           label: SERVER_PROPERTY_DEF_MAP.get(k)?.label ?? k,
@@ -300,7 +303,7 @@ export function PropertiesPanel({
         toast.success(`已保存，${restartRequired.length} 项需重启，查看详情`)
       }
     } catch (e) {
-      toast.error(`保存失败：${getFriendlyErrorText(e)}`)
+      setSaveError(getFriendlyErrorText(e))
     } finally {
       setSaving(false)
     }
@@ -315,13 +318,16 @@ export function PropertiesPanel({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      {/* ── 头部：标题 + 编辑/取消/保存 ── */}
-      <div className="flex items-center gap-2">
-        <span className="text-mcs-sm font-semibold text-mcs-text-default">服务器属性</span>
-        <span className="text-mcs-2xs text-mcs-text-muted">server.properties</span>
+    <div className="@container flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <span className="text-mcs-sm font-semibold text-mcs-text-default">
+          {isEditing ? (changedCount ? `${changedCount} 项未保存` : '编辑中') : '服务器属性'}
+        </span>
+        <span className="hidden font-mono text-mcs-xs text-mcs-text-muted @md:inline">
+          server.properties
+        </span>
         <InfoHint label="生效方式说明">
-          除标记「即时生效」的属性外，其余可写属性改动后需重启服务器生效
+          标记「支持热改」的属性会尝试在运行中应用，是否需要重启以保存结果为准。其他属性在下次启动时生效。
         </InfoHint>
         {!isEditing ? (
           <Button
@@ -340,7 +346,7 @@ export function PropertiesPanel({
               <X aria-hidden />
               取消
             </Button>
-            <Button size="sm" onClick={() => void save()} disabled={saving}>
+            <Button size="sm" onClick={() => void save()} disabled={saving || !changedCount}>
               <Save aria-hidden />
               {saving ? '保存中…' : '保存'}
             </Button>
@@ -348,10 +354,14 @@ export function PropertiesPanel({
         )}
       </div>
 
-      {/* ── 编辑态提示条 ── */}
-      {isEditing && (
-        <NoticeBanner variant="info">
-          编辑模式已开启 — 你可以修改服务器属性，完成后点击「保存」或「取消」
+      {isEditing && retiredKeys.length > 0 && (
+        <NoticeBanner variant="warning">
+          此版本不读取 {retiredKeys.join('、')}，这些修改不会保存。请查看对应项的说明。
+        </NoticeBanner>
+      )}
+      {isEditing && saveError && (
+        <NoticeBanner variant="error" role="alert">
+          保存失败：{saveError}。草稿已保留，请检查后重新保存。
         </NoticeBanner>
       )}
 
@@ -491,32 +501,31 @@ function PropertyRow({
   return (
     <div
       data-prop={def.name}
-      // xs 以下键名与值上下堆叠：行内固定值列 + 长键名（enable-command-network-threshold
-      // 这类）会把键名裁到 2-3 字可见——按 scrollWidth-clientWidth 口径实测 320px 26/28 行、
-      // 375px 8/28 行被裁。
-      // xs 及以上保持行内：该档（480-639px）实测 0 行被裁，而按原计划收窄值列到 112px 反而有害——
-      // 160px 的输入/下拉会被压进 112px 列（level-type 下拉 min-content 140px 直接左溢出压进键名区），
-      // 收益为 0，故只做堆叠不动列宽
-      className="flex flex-col items-stretch gap-1 border-b border-mcs-border-subtle px-2 py-1.5 last:border-b-0 xs:flex-row xs:items-center xs:gap-3"
+      // 176px 值列与行内间距占 204px，448px 起给键名保留至少 244px。
+      className="flex flex-col items-stretch gap-1 border-b border-mcs-border-subtle px-2 py-2 last:border-b-0 @md:flex-row @md:items-center @md:gap-3"
     >
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 text-mcs-xs">
           <span
             data-prop-name
-            className="truncate font-mono text-mcs-xs text-mcs-text-default"
+            className="wrap-anywhere font-mono text-mcs-xs text-mcs-text-default"
             title={def.name}
           >
             {def.name}
           </span>
           {isSensitive && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Lock className="size-3 shrink-0 text-mcs-text-muted" aria-label="敏感属性" />
-              </TooltipTrigger>
-              <TooltipContent>
-                安全敏感项不可通过面板修改，请在服务器上直接编辑 server.properties
-              </TooltipContent>
-            </Tooltip>
+            <InfoHint
+              label="敏感属性"
+              variant="inline"
+              term={<Lock className="size-3.5" aria-hidden />}
+            >
+              为保护服务器连接，面板不显示或修改此值。请在服务器上直接编辑 server.properties。
+            </InfoHint>
+          )}
+          {locked && !isSensitive && !retired && (
+            <InfoHint label={`${def.name} 只读原因`} variant="inline" term="只读">
+              面板不支持修改此属性。请核对服务端版本和 server.properties 中的设置。
+            </InfoHint>
           )}
           {retired && (
             // 解释语句进浮层（成句不得用 2xs，可见行只留这枚入口）——与页头「生效方式说明」同载体
@@ -528,20 +537,14 @@ function PropertyRow({
                   : `${retired.since} 起服务端不再读取 server.properties 里的这一项，改由「游戏规则」标签页里接替它的那条规则控制`}
             </InfoHint>
           )}
-          {isHotReload && (
-            // 例外才配标识（常态由下方那行说明承担）：320px 下逐项挂标会把键名压到 2 字可见，
-            // 故 xs 以下收起标识、把宽度还给键名——窄屏仍需知道规则时看那一行说明
-            <span className="hidden shrink-0 rounded-mcs-xs bg-mcs-success-bg-subtle px-1 text-mcs-2xs text-mcs-success-fg xs:inline">
-              即时生效
-            </span>
-          )}
+          {isHotReload && !locked && <StatusPill tone="muted">支持热改</StatusPill>}
         </div>
-        <div className="truncate text-mcs-2xs text-mcs-text-muted" title={def.desc}>
+        <div className="wrap-anywhere text-mcs-xs text-mcs-text-muted">
           {def.label} · {def.desc}
         </div>
       </div>
 
-      <div className="flex w-full shrink-0 justify-start xs:w-44 xs:justify-end">
+      <div className="flex w-full shrink-0 justify-start @md:w-44 @md:justify-end">
         {isSensitive ? (
           // 敏感键：只读占位符（编辑态也锁定）
           <span className="inline-flex items-center gap-1 rounded-mcs-xs bg-mcs-bg-muted px-2 py-1 font-mono text-mcs-xs text-mcs-text-muted">

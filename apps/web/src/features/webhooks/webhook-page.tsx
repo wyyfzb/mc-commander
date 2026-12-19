@@ -8,6 +8,13 @@
  */
 import { useState } from 'react'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Plus,
   Send,
   Trash2,
@@ -30,7 +37,9 @@ import {
   apiTestWebhook,
   apiGetWebhookDeliveries,
 } from '@/api/webhooks'
-import { queryKeys } from '@/api/queries'
+import { queryKeys, useInstances } from '@/api/queries'
+import { instanceLabel } from '@/lib/instance-label'
+import { TONE_SELECTED_CLASSES } from '@/components/mcs/tone'
 import { getFriendlyErrorText } from '@/api/errors'
 import { queryPhase } from '@/lib/query-phase'
 import type { Webhook, WebhookCreatePayload, WebhookDelivery } from '@/api/types'
@@ -57,8 +66,27 @@ import {
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
-import { TONE_SELECTED_CLASSES } from '@/components/mcs/tone'
 import { NoticeBanner } from '@/components/mcs/notice-banner'
+
+const ALL_SERVERS = '__all__'
+type WebhookForm = {
+  name: string
+  url: string
+  secret: string
+  platform: string
+  events: string[]
+  instanceId: string | null
+  isEnabled: boolean
+}
+const EMPTY_FORM: WebhookForm = {
+  name: '',
+  url: '',
+  secret: '',
+  platform: 'generic',
+  events: [],
+  instanceId: null,
+  isEnabled: true,
+}
 
 const EVENT_LABELS: Record<string, string> = {
   'player.join': '玩家加入',
@@ -166,22 +194,9 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
   // 投递日志展开（设置弹窗内，按日志条目 id）
   const [expandedDeliveryId, setExpandedDeliveryId] = useState<number | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Webhook | null>(null)
-  const [form, setForm] = useState({
-    name: '',
-    url: '',
-    secret: '',
-    platform: 'generic' as string,
-    events: [] as string[],
-    isEnabled: true,
-  })
-  const [initialForm, setInitialForm] = useState({
-    name: '',
-    url: '',
-    secret: '',
-    platform: 'generic' as string,
-    events: [] as string[],
-    isEnabled: true,
-  })
+  const servers = useInstances()
+  const [form, setForm] = useState(EMPTY_FORM)
+  const [initialForm, setInitialForm] = useState(EMPTY_FORM)
   const [dialogDirtyConfirm, setDialogDirtyConfirm] = useState(false)
   /** 订阅方式：全部可用事件 / 指定事件。空数组不再表示「全部」 */
   const [eventsMode, setEventsMode] = useState<'all' | 'specific'>('specific')
@@ -223,6 +238,7 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
     form.url !== initialForm.url ||
     form.secret !== initialForm.secret ||
     form.platform !== initialForm.platform ||
+    form.instanceId !== initialForm.instanceId ||
     form.isEnabled !== initialForm.isEnabled ||
     !sameEventSet(effectiveEvents, initialForm.events)
   // 投递日志随设置弹窗加载（编辑态才有目标 webhook）
@@ -290,16 +306,8 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
 
   const openCreate = () => {
     setEditTarget(null)
-    const f = {
-      name: '',
-      url: '',
-      secret: '',
-      platform: 'generic',
-      events: [] as string[],
-      isEnabled: true,
-    }
-    setForm(f)
-    setInitialForm(f)
+    setForm(EMPTY_FORM)
+    setInitialForm(EMPTY_FORM)
     setEventsMode('specific')
     setShowDialog(true)
   }
@@ -311,6 +319,7 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
       secret: '',
       platform: w.platform ?? 'generic',
       events: [...w.events],
+      instanceId: w.instanceId,
       isEnabled: w.isEnabled,
     }
     const coversAll =
@@ -324,15 +333,9 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
   const closeDialog = () => {
     setShowDialog(false)
     setEditTarget(null)
-    setForm({ name: '', url: '', secret: '', platform: 'generic', events: [], isEnabled: true })
-    setInitialForm({
-      name: '',
-      url: '',
-      secret: '',
-      platform: 'generic',
-      events: [],
-      isEnabled: true,
-    })
+    setForm(EMPTY_FORM)
+    setInitialForm(EMPTY_FORM)
+    testMut.reset()
   }
   const tryCloseDialog = () => {
     if (formDirty) {
@@ -371,6 +374,7 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
     const payload: WebhookCreatePayload = {
       name: form.name,
       url: form.url,
+      instanceId: form.instanceId,
       platform: form.platform as WebhookCreatePayload['platform'],
       events,
       isEnabled: form.isEnabled,
@@ -539,7 +543,7 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
           if (!open) tryCloseDialog()
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{editTarget ? '编辑 Webhook' : '新建 Webhook'}</DialogTitle>
             <DialogDescription>
@@ -635,7 +639,28 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
               )}
             </div>
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Label className="text-mcs-xs text-mcs-text-muted">推送服务器</Label>
+                  <Select
+                    value={form.instanceId ?? ALL_SERVERS}
+                    onValueChange={(value) =>
+                      setForm((f) => ({ ...f, instanceId: value === ALL_SERVERS ? null : value }))
+                    }
+                  >
+                    <SelectTrigger aria-label="推送服务器" size="xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ALL_SERVERS}>所有服务器</SelectItem>
+                      {(servers.data ?? []).map((item) => (
+                        <SelectItem key={item.id} value={item.id}>
+                          {instanceLabel(item)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div className="flex items-center gap-2">
                   <Label className="text-mcs-xs text-mcs-text-muted">订阅事件</Label>
                   {effectiveEvents.length > 0 && (
@@ -714,7 +739,7 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={testMut.isPending}
+                      disabled={testMut.isPending || formDirty}
                       onClick={() => testMut.mutate(editTarget.id)}
                     >
                       {testingId === editTarget.id ? (
@@ -734,7 +759,22 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
                     </Button>
                   </div>
                 </div>
-                <p className="text-mcs-2xs text-mcs-text-muted">投递日志</p>
+                {formDirty && (
+                  <p className="text-mcs-xs text-mcs-text-muted">先保存更改，再测试投递。</p>
+                )}
+                {testMut.isError && testMut.variables === editTarget.id && (
+                  <NoticeBanner role="alert" variant="error">
+                    测试投递失败：{getFriendlyErrorText(testMut.error)}{' '}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => document.getElementById('webhook-url')?.focus()}
+                    >
+                      核对地址
+                    </Button>
+                  </NoticeBanner>
+                )}
+                <p className="text-mcs-xs text-mcs-text-muted">投递日志</p>
                 {deliveriesLoading ? (
                   <div className="space-y-1" aria-label="加载投递日志中">
                     {Array.from({ length: 3 }, (_, i) => (

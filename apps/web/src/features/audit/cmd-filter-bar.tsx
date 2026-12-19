@@ -1,7 +1,3 @@
-/**
- * 命令历史 tab 筛选栏 —— 快捷时间范围/起止日期/导出入口
- * 纯受控组件：筛选状态与其 URL 持久化由 AuditPage 统一持有，本组件只回调
- */
 import { Download, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DateTextInput } from '@/components/mcs/date-text-input'
@@ -9,104 +5,117 @@ import { useRadioGroup } from '@/hooks/use-radio-group'
 import { QUICK_RANGES, type QuickRange } from './time-range'
 import { AUDIT_EXPORT_MAX_ROWS } from './audit-export'
 
-interface CmdFilterBarProps {
-  activeQuickCmd: QuickRange | undefined
-  applyQuickCmd: (q: QuickRange) => void
-  cmdStart: string
-  cmdEnd: string
-  changeCmdDate: (which: 'start' | 'end', v: string) => void
-  cmdHasTimeRange: boolean
-  clearCmdTimeRange: () => void
-  cmdExporting: boolean
-  handleCmdExport: () => Promise<void>
+interface TimeFilterProps {
+  activeQuick: QuickRange | undefined
+  applyQuick: (q: QuickRange) => void
+  start: string
+  end: string
+  changeDate: (which: 'start' | 'end', v: string) => void
+  clearTimeRange: () => void
 }
 
-export function CmdFilterBar({
-  activeQuickCmd,
-  applyQuickCmd,
-  cmdStart,
-  cmdEnd,
-  changeCmdDate,
-  cmdHasTimeRange,
-  clearCmdTimeRange,
-  cmdExporting,
-  handleCmdExport,
-}: CmdFilterBarProps) {
-  // 快捷时间范围是单选组（可清空 → 无选中是合法态），语义与方向键由 hook 统一提供
+export function TimeFilter({
+  activeQuick,
+  applyQuick,
+  start,
+  end,
+  changeDate,
+  clearTimeRange,
+}: TimeFilterProps) {
   const quickGroup = useRadioGroup<string>({
     label: '快捷时间范围',
-    value: activeQuickCmd?.key ?? null,
+    value: activeQuick?.key ?? null,
     values: QUICK_RANGES.map((q) => q.key),
     onChange: (key) => {
       const q = QUICK_RANGES.find((r) => r.key === key)
-      if (q) applyQuickCmd(q)
+      if (q) applyQuick(q)
     },
   })
-
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {/* 时间筛选栏：样式与交互对齐审计日志 tab，倒置防护复用同一逻辑 */}
-      <div className="flex items-center gap-1" {...quickGroup.groupProps}>
-        {QUICK_RANGES.map((q, index) => {
-          const active = activeQuickCmd?.key === q.key
-          return (
-            <Button
-              key={q.key}
-              variant={active ? 'selected' : 'outline'}
-              {...quickGroup.itemProps(index)}
-              onClick={() => applyQuickCmd(q)}
-            >
-              {q.label}
-            </Button>
-          )
-        })}
+    <>
+      <div
+        className="flex items-center gap-1 @max-3xl:w-full @max-3xl:[&>button]:flex-1"
+        {...quickGroup.groupProps}
+      >
+        {QUICK_RANGES.map((q, index) => (
+          <Button
+            key={q.key}
+            variant={activeQuick?.key === q.key ? 'selected' : 'outline'}
+            {...quickGroup.itemProps(index)}
+            onClick={() => applyQuick(q)}
+          >
+            {q.label}
+          </Button>
+        ))}
       </div>
-
-      <span className="h-5 w-px shrink-0 bg-mcs-border-muted" aria-hidden />
-
-      {/* 极窄视口（320px）：两个 144px 日期输入 + 间隔共 312px 会超出行宽，故允许折行 */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex items-center gap-1.5 @max-3xl:w-full @max-3xl:[&>div]:min-w-0 @max-3xl:[&>div]:flex-1">
         <DateTextInput
-          value={cmdStart}
-          onChange={(v) => changeCmdDate('start', v)}
-          // 起止互禁：开始日期不得晚于已选的结束日期（对侧为空则该项不设界）
-          max={cmdEnd}
+          value={start}
+          onChange={(v) => changeDate('start', v)}
+          max={end}
           placeholder="开始日期"
           formatHint="yyyy-MM-dd，可直接键入数字（20260901 自动补成 2026-09-01）"
           ariaLabel="开始日期"
+          className="@max-3xl:w-full @max-3xl:pl-1.5"
         />
         <span className="text-mcs-xs text-mcs-text-muted">至</span>
         <DateTextInput
-          value={cmdEnd}
-          onChange={(v) => changeCmdDate('end', v)}
-          min={cmdStart}
+          value={end}
+          onChange={(v) => changeDate('end', v)}
+          min={start}
           placeholder="结束日期"
           formatHint="yyyy-MM-dd，可直接键入数字（20260901 自动补成 2026-09-01）"
           ariaLabel="结束日期"
+          className="@max-3xl:w-full @max-3xl:pl-1.5"
         />
       </div>
-
-      {cmdHasTimeRange && (
-        <Button variant="ghost" onClick={clearCmdTimeRange}>
+      {(start || end) && (
+        <Button size="sm" variant="ghost" onClick={clearTimeRange}>
           <X aria-hidden />
           清空时间
         </Button>
       )}
+    </>
+  )
+}
 
-      <span className="h-5 w-px shrink-0 bg-mcs-border-muted" aria-hidden />
-
+export function ExportAction({
+  tab,
+  exporting,
+  handleExport,
+}: {
+  tab: 'audit' | 'cmd'
+  exporting: boolean
+  handleExport: () => Promise<void>
+}) {
+  return (
+    <div className="ml-auto flex items-center gap-2 @max-3xl:contents">
       <Button
+        className="@max-3xl:ml-auto"
         variant="outline"
-        onClick={() => void handleCmdExport()}
-        disabled={cmdExporting}
-        data-testid="cmd-export"
+        onClick={() => void handleExport()}
+        disabled={exporting}
+        data-testid={`${tab}-export`}
       >
         <Download aria-hidden />
-        导出
+        {exporting ? '导出中' : '导出'}
       </Button>
-      <span className="text-mcs-2xs text-mcs-text-muted">
-        最多导出 {AUDIT_EXPORT_MAX_ROWS} 条（时间最新优先）
+      <span className="text-mcs-xs text-mcs-text-muted @max-3xl:w-full @max-3xl:text-right">
+        最多导出 {AUDIT_EXPORT_MAX_ROWS} 条，最新优先
       </span>
+    </div>
+  )
+}
+
+export function CmdFilterBar({
+  exporting,
+  handleExport,
+  ...time
+}: TimeFilterProps & { exporting: boolean; handleExport: () => Promise<void> }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <TimeFilter {...time} />
+      <ExportAction tab="cmd" exporting={exporting} handleExport={handleExport} />
     </div>
   )
 }

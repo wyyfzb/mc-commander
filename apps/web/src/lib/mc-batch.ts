@@ -1,106 +1,126 @@
-/**
- * 批量操作执行器
- * 语义：
- * - 目标列表逐个顺序执行（服务端 RCON 路径 await 串行化，顺序调用安全）
- * - requireOnline 时离线目标跳过计 skipped（需在线动作：踢出/清空背包/切换游戏模式/传送/给予）
- * - 名单类动作（白名单/OP）对离线玩家仍有效 → requireOnline=false
- * - 全部目标（过滤后）为空 → allOffline，调用方提示「所选玩家均已离线，无法执行」且不执行任何命令
- * - 汇总：成功 S，失败 F（跳过离线 K）
- */
+import { ApiError } from '@/api/client'
+import { getFriendlyErrorText, isCommandUnconfirmed } from '@/api/errors'
 
-/** 批量目标（含在线状态快照） */
 export interface BatchTarget {
   name: string
   isOnline: boolean
 }
 
-/** 单条失败记录 */
+export interface BatchPlan<T extends BatchTarget> {
+  ready: T[]
+  offline: T[]
+  unchanged: T[]
+}
+
+/** 确认清单和实际下发共用分组；同一人只计一次，在线要求优先于状态比较。 */
+export function prepareBatch<T extends BatchTarget>(
+  targets: T[],
+  requireOnline: boolean,
+  unchanged?: (target: T) => boolean,
+): BatchPlan<T> {
+  const plan: BatchPlan<T> = { ready: [], offline: [], unchanged: [] }
+  for (const target of targets) {
+    if (requireOnline && !target.isOnline) plan.offline.push(target)
+    else if (unchanged?.(target)) plan.unchanged.push(target)
+    else plan.ready.push(target)
+  }
+  return plan
+}
+
 export interface BatchFailure {
-  /** 目标名称 */
   target: string
-  /** 失败原因（原始错误信息） */
   error: string
 }
 
-/** 批量执行结果汇总 */
 export interface BatchResult {
-  /** 成功数 */
   successCount: number
-  /** 失败数 */
   failCount: number
-  /** 跳过离线数 */
+  unconfirmedCount: number
+  /** 仅计因离线而跳过的玩家。 */
   skippedCount: number
-  /** 过滤后无任何可执行目标（全部离线） */
+  unchangedCount: number
   allOffline: boolean
-  /** 个体失败详情（仅 failCount > 0 时有内容） */
   failures: BatchFailure[]
+  unconfirmed: string[]
 }
 
 export interface RunBatchOptions {
-  /** 目标玩家列表 */
   targets: BatchTarget[]
-  /** 是否要求在线（离线目标跳过） */
   requireOnline: boolean
-  /**
-   * 对单个目标执行动作；抛错计失败。
-   * 调用方负责拼装命令（buildGiveCommand/buildTeleportToCoordsCommand 等）并发送。
-   */
   execute: (target: BatchTarget) => Promise<void>
 }
 
-/**
- * 批量执行：在线过滤 → 逐条执行 → 汇总。
- * 全部离线时不执行任何命令并返回 allOffline。
- */
-export async function runBatchForTargets(options: RunBatchOptions): Promise<BatchResult> {
-  const { targets, requireOnline, execute } = options
+export function runBatchForTargets({ targets, requireOnline, execute }: RunBatchOptions) {
+  return runBatchPlan(prepareBatch(targets, requireOnline), execute)
+}
 
+/** RCON 按顺序逐名执行。未收到回执时游戏可能已执行，不自动重发。 */
+export async function runBatchPlan<T extends BatchTarget>(
+  { ready, offline, unchanged }: BatchPlan<T>,
+  execute: (target: T) => Promise<void>,
+): Promise<BatchResult> {
   let successCount = 0
-  let failCount = 0
-  let skippedCount = 0
   const failures: BatchFailure[] = []
-
-  const actionable = targets.filter((t) => {
-    if (requireOnline && !t.isOnline) {
-      skippedCount++
-      return false
-    }
-    return true
-  })
-
-  if (actionable.length === 0) {
-    return { successCount: 0, failCount: 0, skippedCount, allOffline: true, failures: [] }
-  }
-
-  for (const target of actionable) {
+  const unconfirmed: string[] = []
+  for (const target of ready) {
     try {
       await execute(target)
-      successCount++
+      successCount += 1
     } catch (err) {
-      failCount++
-      failures.push({
-        target: target.name,
-        error: err instanceof Error ? err.message : String(err),
-      })
+      if (isCommandUnconfirmed(err)) {
+        unconfirmed.push(target.name)
+      } else {
+        failures.push({
+          target: target.name,
+          error:
+            err instanceof ApiError
+              ? getFriendlyErrorText(err)
+              : err instanceof Error
+                ? err.message
+                : String(err),
+        })
+      }
     }
   }
-
-  return { successCount, failCount, skippedCount, allOffline: false, failures }
+  return {
+    successCount,
+    failCount: failures.length,
+    unconfirmedCount: unconfirmed.length,
+    skippedCount: offline.length,
+    unchangedCount: unchanged.length,
+    allOffline: offline.length > 0 && !ready.length && !unchanged.length,
+    failures,
+    unconfirmed,
+  }
 }
 
-/** 汇总文案（Toast：「批量<动作>完成：成功 N，失败 N，跳过离线 N」） */
+export function batchToastVariant(result: BatchResult): 'success' | 'warning' | 'error' {
+  if (result.unconfirmedCount) return 'warning'
+  if (result.failCount) return result.successCount ? 'warning' : 'error'
+  return result.successCount ? 'success' : 'warning'
+}
+
 export function formatBatchSummary(actionLabel: string, result: BatchResult): string {
   if (result.allOffline) return '所选玩家均已离线，无法执行'
-  const parts = [`成功 ${result.successCount}`, `失败 ${result.failCount}`]
-  if (result.skippedCount > 0) parts.push(`跳过离线 ${result.skippedCount}`)
-  // 动作名以拉丁字母结尾时（如「设置 OP」）与后面的「完成」之间补一个空格：
-  // 中文与西文相邻不空格会挤在一起（「批量设置 OP完成」），是全站文案的既有约定
-  const sep = /[A-Za-z0-9]$/.test(actionLabel) ? ' ' : ''
-  return `批量${actionLabel}${sep}完成：${parts.join('，')}`
+  const parts: string[] = []
+  const completed = batchToastVariant(result) === 'success'
+  if (result.successCount) parts.push(`成功 ${result.successCount}`)
+  if (result.failCount || completed) parts.push(`失败 ${result.failCount}`)
+  if (result.unconfirmedCount) parts.push(`未确认 ${result.unconfirmedCount}`)
+  const skipped = parts.length === 0
+  if (result.skippedCount) parts.push(`跳过离线 ${result.skippedCount}`)
+  if (result.unchangedCount) parts.push(`跳过无变化 ${result.unchangedCount}`)
+  const suffix = completed ? '完成' : skipped ? '未执行' : ''
+  const sep = suffix && /[A-Za-z0-9]$/.test(actionLabel) ? ' ' : ''
+  return `批量${actionLabel}${sep}${suffix}${parts.length ? `：${parts.join('，')}` : ''}`
 }
 
-/** 失败详情文案（Toast description，仅 failures 非空时有内容） */
 export function formatFailureDetails(result: BatchResult): string | undefined {
-  if (result.failures.length === 0) return undefined
-  return result.failures.map((f) => `• ${f.target}：${f.error}`).join('\n')
+  const lines = result.failures.map((f) => `• ${f.target}：${f.error}`)
+  if (result.unconfirmedCount) {
+    lines.push(
+      `未确认：${result.unconfirmed.join('、')}。请先核对游戏中的实际结果，再决定是否重试。`,
+    )
+  }
+  return lines.join('\n') || undefined
 }

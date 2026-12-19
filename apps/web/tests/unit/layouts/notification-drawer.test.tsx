@@ -272,14 +272,39 @@ describe('NotificationDrawer 服务端收件箱', () => {
     expect(screen.getByRole('button', { name: /标记筛选为已读/ })).toBeDisabled()
   })
 
-  it('断线且没有缓存时不下「没有记录」的结论，给出重试', async () => {
+  it('实时推送断开不影响收件箱：保留已读到的空态并可手动刷新', async () => {
     useServerStore.setState({ socketConnected: false })
-    mockPage([{ items: [], unreadCount: 0, unreadRecords: 0, hasMore: false }])
+    mockPage([
+      { items: [], unreadCount: 0, hasMore: false },
+      { items: [makeItem({ title: '新的异常' })], unreadCount: 1, hasMore: false },
+    ])
     renderDrawer()
+    expect(await screen.findByText('当前范围内没有异常记录。')).toBeVisible()
+    expect(screen.getByText(/实时推送已断开/)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '刷新记录' }))
+    expect(await screen.findByText('新的异常')).toBeVisible()
+  })
 
-    expect(await screen.findByText('实时连接已断开，暂时无法加载通知记录。')).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: '重试' })).toBeInTheDocument()
-    expect(screen.queryByText('当前范围内没有异常记录。')).not.toBeInTheDocument()
+  it('外推失败记录直达通道配置，保留发出事件的服务器名称', async () => {
+    mockPage([
+      {
+        items: [
+          makeItem({
+            type: 'webhookFailed',
+            instanceId: 'demo',
+            title: '外推失败',
+            readAt: new Date().toISOString(),
+          }),
+        ],
+        unreadCount: 0,
+        hasMore: false,
+      },
+    ])
+    renderDrawer()
+    const row = await screen.findByRole('button', { name: /外推失败.*演示服务器/ })
+    expect(row).toHaveTextContent('演示服务器')
+    await userEvent.click(row)
+    expect(navigateMock).toHaveBeenCalledWith('/settings/notifications/external')
   })
 
   it('条目可访问名带上归属服务器、时间与正文', async () => {
@@ -333,7 +358,8 @@ describe('NotificationDrawer 服务端收件箱', () => {
   })
 
   it('全部记录按 groupKey + 小时折叠，展开后明细逐条可点', async () => {
-    const now = Date.now()
+    // 以整点为界，前一小时的同类事件必须单列。
+    const hour = Date.parse('2026-01-01T05:00:00Z')
     mockPage([
       {
         items: [
@@ -346,7 +372,7 @@ describe('NotificationDrawer 服务端收件箱', () => {
             groupKey: 'inst-1:player',
             anomaly: false,
             instanceId: 'inst-1',
-            occurredAt: new Date(now - 60_000).toISOString(),
+            occurredAt: new Date(hour + 60_000).toISOString(),
           }),
           makeItem({
             id: 60,
@@ -357,10 +383,21 @@ describe('NotificationDrawer 服务端收件箱', () => {
             groupKey: 'inst-1:player',
             anomaly: false,
             instanceId: 'inst-1',
-            occurredAt: new Date(now - 120_000).toISOString(),
+            occurredAt: new Date(hour).toISOString(),
+          }),
+          makeItem({
+            id: 59,
+            type: 'join',
+            category: 'player',
+            severity: 'info',
+            title: 'Bob 加入了游戏',
+            groupKey: 'inst-1:player',
+            anomaly: false,
+            instanceId: 'inst-1',
+            occurredAt: new Date(hour - 1).toISOString(),
           }),
         ],
-        unreadCount: 2,
+        unreadCount: 3,
         hasMore: false,
       },
     ])
@@ -368,6 +405,7 @@ describe('NotificationDrawer 服务端收件箱', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '全部记录' }))
     const group = await screen.findByRole('button', { name: /2 次加入/ })
+    expect(screen.getByText('Bob 加入了游戏')).toBeInTheDocument()
     expect(screen.queryByText('Steve 加入了游戏')).not.toBeInTheDocument()
 
     await userEvent.click(group)

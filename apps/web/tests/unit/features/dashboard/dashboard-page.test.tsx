@@ -9,6 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from 'sonner'
 import { handlers, mockInstanceStatus, mockSystemStats } from '@tests/support/handlers'
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
+import { InstanceStatusSync } from '@/layouts/app-shell'
 import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
 import { useHealthAlertStore } from '@/stores/health-alerts'
@@ -40,17 +41,20 @@ function ok<T>(data: T) {
 }
 
 function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 10_000 } } })
+  const page = (key: number) => (
     <QueryClientProvider client={qc}>
       <MemoryRouter>
         <TooltipProvider>
-          <DashboardPage />
+          <InstanceStatusSync />
+          <DashboardPage key={key} />
           <Toaster />
         </TooltipProvider>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const view = render(page(0))
+  return () => view.rerender(page(1))
 }
 
 beforeEach(() => {
@@ -71,6 +75,34 @@ describe('DashboardPage 数据获取失败横幅', () => {
     // 等首屏数据落地（健康标签出现）再断言横幅缺席，避免「还在加载」蒙对
     expect(await screen.findByText('健康')).toBeInTheDocument()
     expect(screen.queryByText(/获取失败/)).not.toBeInTheDocument()
+  })
+
+  it('切回仪表盘不把实时 TPS 重置成缓存的详情读数', async () => {
+    const remount = renderPage()
+    await screen.findByText('健康')
+    act(() => {
+      useServerStore.getState().applyWsPerformance({
+        tps: 8,
+        mspt: 125,
+        cpu: 50,
+        memory: 2,
+        worldTime: 1000,
+        worldDay: 1,
+        sleepingPlayers: 0,
+        sleepingPlayerNames: [],
+        awakePlayerNames: [],
+      })
+    })
+    remount()
+    expect(screen.getByText('8.0')).toBeInTheDocument()
+  })
+
+  it('实例状态未到时整机采样照常呈现，不猜测在线上限、今日新增和运行结果', async () => {
+    server.use(http.get('*/api/v1/instances/:id', () => new Promise<Response>(() => {})))
+    renderPage()
+    expect(await screen.findByRole('progressbar', { name: 'CPU 使用率' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: '在线玩家加载中' })).toBeInTheDocument()
+    expect(screen.queryByText(/\/20|今日新增|未运行|已停止/)).not.toBeInTheDocument()
   })
 
   it('仅系统资源失败：横幅点名「系统资源」，重试后数据到达、横幅消失', async () => {
@@ -108,6 +140,8 @@ describe('DashboardPage 数据获取失败横幅', () => {
 
     expect(await screen.findByText('服务器状态获取失败')).toBeInTheDocument()
     expect(screen.queryByText(/系统资源/)).not.toBeInTheDocument()
+    expect(screen.getByText('状态未知')).toBeInTheDocument()
+    expect(screen.queryByText(/\/20|今日新增|未运行|已停止/)).not.toBeInTheDocument()
 
     const before = statsCalls
     await user.click(screen.getByRole('button', { name: '重试' }))
@@ -150,7 +184,7 @@ describe('DashboardPage 数据获取失败横幅', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeEnabled()
   })
 
-  it('两条都失败后重试在途：横幅不被首屏骨架吞掉（status 从未成功过）', async () => {
+  it('两条都失败后重试在途：横幅保留，各来源的重试状态独立', async () => {
     let statusCalls = 0
     let statsCalls = 0
     server.use(
@@ -167,15 +201,13 @@ describe('DashboardPage 数据获取失败横幅', () => {
     renderPage()
 
     expect(await screen.findByText('服务器状态与系统资源获取失败')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '重试' }))
-
-    // 重试在途时 status 回到 pending 且 store 里仍无状态：若据此判「首屏加载」，
-    // 骨架会顶掉横幅——用户在整个请求窗口内看不到任何失败提示（该守卫是承重的）
+    await user.click(screen.getByRole('button', { name: '重试服务器状态' }))
     expect(screen.getByText('服务器状态与系统资源获取失败')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '重试' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '重试服务器状态' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '重试系统资源' })).toBeEnabled()
   })
 
-  it('两条都失败：合并为一条横幅，一次重试把两条查询都重发', async () => {
+  it('两条都失败时仅重发所选来源', async () => {
     let statusCalls = 0
     let statsCalls = 0
     server.use(
@@ -192,14 +224,10 @@ describe('DashboardPage 数据获取失败横幅', () => {
     renderPage()
 
     expect(await screen.findByText('服务器状态与系统资源获取失败')).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: '重试' })).toHaveLength(1)
-
     const before = { statusCalls, statsCalls }
-    await user.click(screen.getByRole('button', { name: '重试' }))
-    await waitFor(() => {
-      expect(statusCalls).toBe(before.statusCalls + 1)
-      expect(statsCalls).toBe(before.statsCalls + 1)
-    })
+    await user.click(screen.getByRole('button', { name: '重试系统资源' }))
+    await waitFor(() => expect(statsCalls).toBe(before.statsCalls + 1))
+    expect(statusCalls).toBe(before.statusCalls)
   })
 })
 
@@ -231,7 +259,7 @@ describe('DashboardPage 超标告警条接线', () => {
     expect(screen.queryByText(/服务器状态异常/)).not.toBeInTheDocument()
   })
 
-  it('查询失败与超标告警同屏时只有一个槽：失败横幅优先（可信度问题先讲）', async () => {
+  it('整机资源查询失败不遮挡实例超标告警与诊断入口', async () => {
     server.use(http.get('*/api/v1/system-stats', () => HttpResponse.error()))
     renderPage()
     expect(await screen.findByText('系统资源获取失败')).toBeInTheDocument()
@@ -239,9 +267,8 @@ describe('DashboardPage 超标告警条接线', () => {
     await act(async () => {
       useHealthAlertStore.setState({ activeAlerts: new Set(['lowTps']) })
     })
-    // 失败横幅占槽时告警条让位（PageHeader 的 banner 是单槽），且不得两条同屏
     const failure = screen.getByText('系统资源获取失败').closest('[role="status"]')
     expect(failure?.querySelector('svg')).toHaveClass('lucide-circle-alert')
-    expect(screen.queryByText(/服务器状态异常/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '查是否性能导致' })).toBeEnabled()
   })
 })

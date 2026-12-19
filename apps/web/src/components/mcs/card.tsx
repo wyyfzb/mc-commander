@@ -1,27 +1,13 @@
 import type { CSSProperties, ElementType, ReactNode, Ref } from 'react'
 import { cn } from '@/lib/utils'
 
-/**
- * Card —— 卡片容器基座（卡片容器的类名声明处）
- * 只承载「卡片面」本身（圆角 + 容器描边 + 卡片底色 + 顶高光）；内距与内部布局由调用点按容器档位给。
- * `surface="plain"` 不声明卡片面（无圆角/描边/底色/阴影），只保留内距与元素语义——
- * 用于父级卡片内的分区：面由父卡承担，分区只负责内容与分隔线。
- *
- * **内距默认给（opt-out）**：不写 `size` 就是标准卡（`default`）。原因是「忘了给内距」这个
- * 缺陷形态在 opt-in 下**无门禁可拦**——正像素不违规、也不触发任何静态规则，而症状是文字贴着
- * 卡片描边，一眼看去像坏了（实测发生过）。反过来，真的不要内距的现场（卡片面里装的是自带内距的
- * 表格/列表/分栏）写 `size="flush"` 即可，那种现场的特征明显、审查时看得见。
- * `className` 里的 `p-*` 仍覆盖基座档（twMerge）。
- *
- * 默认 `<section>`：本仓既有卡片容器绝大多数是 section（卡片是主题分组，不该降级为无语义块）；
- * 元素语义不同时用 `as` 声明（div/main/button），基座不替调用点改标签。
- *
- * 圆角固定 `rounded-mcs-md`（容器档）：调用点不应传其他 `rounded-mcs-*`。
- * `cn` 已登记圆角词汇表，传入会覆盖基座——这是 API 约定，不是类名胜负碰巧。
- */
+/** 工作区卡片与入口主面分别控制外沿和投影。父卡内的分区可用 plain，保留语义与内距。 */
 
-const CARD_SURFACE =
-  'rounded-mcs-md border border-mcs-border-container bg-mcs-bg-muted shadow-mcs-card'
+const CARD_SURFACE = {
+  card: 'rounded-mcs-md border border-mcs-border-container bg-mcs-bg-muted shadow-mcs-card',
+  access: 'rounded-mcs-lg border border-mcs-border-container bg-mcs-bg-muted shadow-mcs-raised',
+  plain: '',
+} as const
 
 /**
  * 卡片内距档位表（唯一声明处）。只收**卡片自己的**档位——Card 承载的是卡片面，
@@ -51,14 +37,9 @@ interface CardProps {
   children?: ReactNode
   /** 页内锚点目标（如从异常入口定位到某张卡） */
   id?: string
-  /**
-   * 面档：`card`（默认）声明卡片面；`plain` 只保留内距/语义，用于父卡内分区。
-   */
-  surface?: 'card' | 'plain'
-  /**
-   * 内距档位：取值见 CARD_SIZE_CLASSES，**不传即标准卡**（默认给内距，见文件头）。
-   * 真的不要内距的现场显式写 `flush`；className 里的 p-* 仍会覆盖它（twMerge）。
-   */
+  /** 工作区卡片、独立入口面或父卡内的无底分区。 */
+  surface?: keyof typeof CARD_SURFACE
+  /** 默认使用标准内距；表格等自带内距的内容用 flush。 */
   size?: CardSize
   /** 透传 role、aria 属性、tabIndex 等：交互型卡片（单选组成员）的语义由调用点持有 */
   role?: string
@@ -86,10 +67,7 @@ export function Card({
 }: CardProps) {
   const Tag = as as ElementType
   return (
-    <Tag
-      className={cn(surface === 'card' && CARD_SURFACE, CARD_SIZE_CLASSES[size], className)}
-      {...rest}
-    >
+    <Tag className={cn(CARD_SURFACE[surface], CARD_SIZE_CLASSES[size], className)} {...rest}>
       {children}
     </Tag>
   )

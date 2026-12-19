@@ -3,9 +3,7 @@ import { test, expect, type Page, type Route } from '@playwright/test'
 /**
  * 两步验证（TOTP）E2E：登录第二因子 + 设置页挂靠向导关键步骤
  *
- * 夹具策略：`同目录 mock-server.mjs` 未建模 TOTP 端点（它的登录恒成功、也没有
- * /auth/totp/*），故本 spec 用 `page.route` **就地**补齐，不改 mock 的共享行为——
- * 改 mock 会让其它 spec 的「密码登录必成功」前提失效（先例见 players-virtual-scroll.spec.ts）。
+ * 登录挑战与挂靠向导的可变状态按页面隔离，避免改变并发测试共享的登录条件。
  *
  * 覆盖：登录遇 40105 → 就地展开输入 → 6 位码 → 进入面板；
  *       登录用**纯数字 10 位恢复码**原样提交（服务端字母表含 2–9，该形状合法；
@@ -191,6 +189,12 @@ test.describe('登录页第二因子（40105）', () => {
 })
 
 test.describe('设置页两步验证挂靠向导', () => {
+  test('默认演示账户明确显示未启用并提供启用入口', async ({ page }) => {
+    await seedSession(page)
+    await page.goto('/settings/account')
+    await expect(page.getByRole('button', { name: '启用两步验证' })).toBeVisible()
+  })
+
   test('未启用 → enroll 展示二维码与密钥 → confirm 后一次性展示恢复码 → 我已保存后收起（子导航往返与刷新双路径不复现）', async ({
     page,
   }) => {
@@ -246,7 +250,9 @@ test.describe('设置页两步验证挂靠向导', () => {
     const code = page.getByLabel('认证器中的 6 位验证码')
     await code.fill('000000')
     await page.getByRole('button', { name: /完成挂靠/ }).click()
-    await expect(page.getByRole('alert')).toContainText(/两步验证码错误|两步验证码或恢复码错误/)
+    await expect(page.getByRole('alert').filter({ hasText: '两步验证码' })).toContainText(
+      /两步验证码错误|两步验证码或恢复码错误/,
+    )
 
     // 码对：一次性恢复码列表 + 只显示一次警示
     await code.fill('123456')

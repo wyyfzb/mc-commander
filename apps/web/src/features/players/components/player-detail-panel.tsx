@@ -6,15 +6,26 @@
  *   本组件只出内容，不决定宽度与边框。
  * - 打开期间封禁记录 30s 轮询
  */
+import { useRef } from 'react'
+import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
+import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { StatusPill } from '@/components/mcs/status-pill'
+import { GAME_MODE_LABELS } from './detail-overview-format'
 import { ChevronLeft, ChevronRight, RefreshCw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ErrorStateVisual } from '@/components/mcs/data-states'
 import { InfoHint } from '@/components/mcs/info-hint'
 import { cn } from '@/lib/utils'
+import { getFriendlyErrorText } from '@/api/errors'
 import { queryPhase } from '@/lib/query-phase'
 import type { Player } from '@/api/types'
-import { DETAIL_TAB_LABELS, usePlayersUiStore, type PlayerDetailTab } from '../store'
+import {
+  DETAIL_TAB_LABELS,
+  playerSelectionKey,
+  usePlayersUiStore,
+  type PlayerDetailTab,
+} from '../store'
 import { usePlayerBans, usePlayerDetails } from '../queries'
 import type { PlayerActionRequest } from '../mutations'
 import { PlayerAvatar } from './player-avatar'
@@ -27,12 +38,18 @@ import { ActionForms } from './action-forms'
 
 interface PlayerDetailPanelProps {
   instanceId: string
+  instanceName?: string
+  playersPhase?: ReturnType<typeof queryPhase>
+  playersError?: unknown
+  onRetryPlayers?: () => void
   /** 单个模式玩家（列表最新数据）；批量模式 null */
   player: Player | null
   /** 批量目标（单个模式为 [player]） */
   batchTargets: Player[]
   isBatchMode: boolean
   isRconConnected: boolean
+  listWriteDisabledReason: string | undefined
+  commandWriteDisabledReason: string | undefined
   mcVersion: string
   onAction: (req: PlayerActionRequest) => Promise<void>
   onOpenBanDialog: (player: Player) => void
@@ -50,10 +67,16 @@ const BATCH_TABS: PlayerDetailTab[] = ['teleport', 'give', 'actions']
 
 export function PlayerDetailPanel({
   instanceId,
+  instanceName,
+  playersPhase,
+  playersError,
+  onRetryPlayers,
   player,
   batchTargets,
   isBatchMode,
   isRconConnected,
+  listWriteDisabledReason,
+  commandWriteDisabledReason,
   mcVersion,
   onAction,
   onOpenBanDialog,
@@ -78,6 +101,17 @@ export function PlayerDetailPanel({
      但前者应给错误态 + 重试，后者才是骨架。取 failed 相（已失败且无数据可留——
      本处无旧值可留，stale 相即退化为「显示上一次的详情」，由 data 分支自然承担）。 */
   const fallbackPhase = queryPhase(fallbackDetails)
+  const actionsTab = useRef<HTMLButtonElement>(null)
+  const usingFallback = !isBatchMode && !player
+  const retry = usingFallback ? () => void fallbackDetails.refetch() : onRetryPlayers
+  const phase = usingFallback ? fallbackPhase : playersPhase
+  const staleError = usingFallback ? fallbackDetails.error : playersError
+  const staleReason =
+    phase === 'stale' || phase === 'failed'
+      ? usingFallback
+        ? '详情更新失败，请重新核对玩家。'
+        : '玩家名单更新失败，请重新核对。'
+      : undefined
 
   // 封禁记录 30s 轮询（面板打开期间）
   const bansQuery = usePlayerBans(instanceId, detail !== null)
@@ -107,7 +141,7 @@ export function PlayerDetailPanel({
             <div className="flex shrink-0 -space-x-2">
               {batchTargets.slice(0, 4).map((p) => (
                 <PlayerAvatar
-                  key={p.uuid}
+                  key={playerSelectionKey(p)}
                   name={p.name}
                   isOnline={p.isOnline}
                   isFakePlayer={p.isFakePlayer}
@@ -139,20 +173,13 @@ export function PlayerDetailPanel({
               size={36}
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-mcs-sm font-medium text-mcs-text-default">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="wrap-anywhere text-mcs-lg font-semibold text-mcs-text-default">
                   {effectivePlayer.name}
                 </span>
-                <span
-                  className={cn(
-                    'shrink-0 rounded-full px-1.5 text-mcs-2xs',
-                    effectivePlayer.isOnline
-                      ? 'bg-mcs-success-bg-subtle text-mcs-success-fg'
-                      : 'bg-mcs-bg-secondary text-mcs-text-muted',
-                  )}
-                >
+                <StatusPill tone={effectivePlayer.isOnline ? 'success' : 'default'}>
                   {effectivePlayer.isOnline ? '在线' : '离线'}
-                </span>
+                </StatusPill>
                 {effectivePlayer.isOp && (
                   /* 外层承担 shrink-0：触发器是 button，行内收缩必须仍由这枚徽章挡住 */
                   <span className="inline-flex shrink-0">
@@ -170,8 +197,30 @@ export function PlayerDetailPanel({
                   </span>
                 )}
               </div>
-              <div className="truncate font-mono text-mcs-2xs text-mcs-text-muted">
-                {effectivePlayer.uuid}
+              <div className="flex flex-wrap items-center gap-x-2 text-mcs-xs text-mcs-text-muted">
+                <span className="max-w-full truncate" title={instanceName ?? instanceId}>
+                  {instanceName ?? instanceId}
+                </span>
+                {effectivePlayer.gameMode && (
+                  <span>{GAME_MODE_LABELS[effectivePlayer.gameMode]}模式</span>
+                )}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button size="xs" variant="ghost" aria-label="查看 UUID">
+                      UUID
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    aria-label="玩家标识"
+                    className="max-w-(--radix-popover-content-available-width) space-y-2 wrap-anywhere text-mcs-sm"
+                  >
+                    <p>
+                      {instanceName} · {instanceId}
+                    </p>
+                    <p>{effectivePlayer.name}</p>
+                    <code className="select-all">{effectivePlayer.uuid || 'UUID 未知'}</code>
+                  </PopoverContent>
+                </Popover>
               </div>
             </div>
           </div>
@@ -240,12 +289,16 @@ export function PlayerDetailPanel({
             阈值 420：实测容器 421 时 6 档单行（每档约 68px），416 时已折行。
             不用横向滚动容器：overflow-x:auto 会把 10px 滚动条算进行高，
             连带裁掉标签底部、激活下划线与焦点环（实测 36px 行高只剩 26px） */}
-        <TabsList className="grid h-auto min-h-9 w-full grid-cols-3 gap-0 rounded-none bg-transparent p-0 group-data-horizontal/tabs:h-auto @[420px]:flex @[420px]:flex-wrap @[420px]:justify-start">
+        <TabsList
+          aria-label="玩家详情"
+          className="grid h-auto min-h-9 w-full grid-cols-3 gap-0 rounded-none bg-transparent p-0 group-data-horizontal/tabs:h-auto @[420px]:flex @[420px]:flex-wrap @[420px]:justify-start"
+        >
           {tabs.map((tab) => {
             const label = DETAIL_TAB_LABELS.find((t) => t.value === tab)?.label ?? tab
             return (
               <TabsTrigger
                 key={tab}
+                ref={tab === 'actions' ? actionsTab : undefined}
                 value={tab}
                 className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-mcs-xs data-[state=active]:border-mcs-accent-border-strong data-[state=active]:text-mcs-text-default data-[state=active]:shadow-none lg:px-3"
               >
@@ -258,7 +311,20 @@ export function PlayerDetailPanel({
 
       {/* ── 内容区 ──
           只有一层滚动：普通 Tab 在自己的滚动容器里；给予工作台自己管两栏滚动（不外滚） */}
-      {fallbackPhase === 'failed' && !isBatchMode ? (
+      {staleReason && (effectivePlayer || isBatchMode) && (
+        <NoticeBanner variant="warning">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              {staleReason}
+              {staleError ? ' ' + getFriendlyErrorText(staleError) : ''}
+            </span>
+            <Button variant="outline" size="xs" onClick={retry}>
+              {usingFallback ? '重试玩家详情' : '重试玩家名单'}
+            </Button>
+          </div>
+        </NoticeBanner>
+      )}
+      {fallbackPhase === 'failed' && usingFallback ? (
         <div className="flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto px-3.5 py-10">
           <ErrorStateVisual
             error={fallbackDetails.error}
@@ -283,6 +349,9 @@ export function PlayerDetailPanel({
            否则 960 弹窗里目录列被削到 556px，只排得下 5 列（每格 ≥88px 需 558px） */
         <div className="flex min-h-0 flex-1 flex-col">
           <GiveItemPanel
+            instanceId={instanceId}
+            instanceName={instanceName}
+            commandWriteDisabledReason={staleReason ?? commandWriteDisabledReason}
             player={isBatchMode ? null : effectivePlayer}
             batchTargets={isBatchMode ? batchTargets : effectivePlayer ? [effectivePlayer] : []}
             isBatchMode={isBatchMode}
@@ -293,21 +362,37 @@ export function PlayerDetailPanel({
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-          {effectiveTab === 'overview' && effectivePlayer && (
-            <OverviewTab
-              instanceId={instanceId}
-              player={effectivePlayer}
-              isRconConnected={isRconConnected}
-              bans={bans}
-              bansPhase={queryPhase(bansQuery)}
-              bansError={bansQuery.error}
-              onRetryBans={() => void bansQuery.refetch()}
-              onAction={onAction}
-              onOpenBanDialog={onOpenBanDialog}
-            />
-          )}
+          {(effectiveTab === 'overview' || effectiveTab === 'actions') &&
+            !isBatchMode &&
+            effectivePlayer && (
+              <OverviewTab
+                key={`${instanceId}:${playerSelectionKey(effectivePlayer)}:${effectivePlayer.name}`}
+                instanceId={instanceId}
+                instanceName={instanceName}
+                mode={effectiveTab}
+                staleReason={staleReason}
+                onOpenActions={() => {
+                  setDetailTab('actions')
+                  actionsTab.current?.focus()
+                }}
+                player={effectivePlayer}
+                isRconConnected={isRconConnected && !staleReason && !commandWriteDisabledReason}
+                listWriteDisabledReason={listWriteDisabledReason}
+                commandWriteDisabledReason={commandWriteDisabledReason}
+                bans={bans}
+                bansPhase={queryPhase(bansQuery)}
+                bansError={bansQuery.error}
+                onRetryBans={() => void bansQuery.refetch()}
+                onAction={onAction}
+                onOpenBanDialog={onOpenBanDialog}
+              />
+            )}
           {effectiveTab === 'inventory' && effectivePlayer && (
-            <InventoryTab player={effectivePlayer} />
+            <InventoryTab
+              key={playerSelectionKey(effectivePlayer)}
+              player={effectivePlayer}
+              onRetry={retry}
+            />
           )}
           {effectiveTab === 'teleport' && (
             <TeleportTab
@@ -315,17 +400,17 @@ export function PlayerDetailPanel({
               batchTargets={isBatchMode ? batchTargets : effectivePlayer ? [effectivePlayer] : []}
               isBatchMode={isBatchMode}
               instanceId={instanceId}
-              isRconConnected={isRconConnected}
+              isRconConnected={isRconConnected && !staleReason && !commandWriteDisabledReason}
               onAction={onAction}
             />
           )}
-          {effectiveTab === 'actions' && (
+          {effectiveTab === 'actions' && isBatchMode && (
             <ActionForms
               player={isBatchMode ? null : effectivePlayer}
               batchTargets={isBatchMode ? batchTargets : effectivePlayer ? [effectivePlayer] : []}
               isBatchMode={isBatchMode}
               instanceId={instanceId}
-              isRconConnected={isRconConnected}
+              isRconConnected={isRconConnected && !staleReason && !commandWriteDisabledReason}
               onAction={onAction}
             />
           )}

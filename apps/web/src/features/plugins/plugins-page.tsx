@@ -57,6 +57,13 @@ import { UploadProgressBar } from './components/upload-progress-bar'
 export function PluginsPage() {
   const instanceId = useServerStore((s) => s.instanceId)
 
+  return <InstancePlugins key={instanceId} instanceId={instanceId} />
+}
+
+function InstancePlugins({ instanceId }: { instanceId: string | null }) {
+  const version = useServerStore((s) =>
+    s.status?.id === instanceId ? s.status.mcVersion : undefined,
+  )
   /** 装载目标由服务端按服务器类型给出：插件页与模组页是同一个页面的两种形态 */
   const profileQuery = useMarketProfile(instanceId)
   const profilePending = profileQuery.isPending && profileQuery.fetchStatus !== 'idle'
@@ -358,25 +365,24 @@ export function PluginsPage() {
         className="flex-col items-stretch gap-3 @xl:flex-row @xl:items-center"
         title={text.pageTitle}
         description={
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+            {version && version !== 'unknown' && <span>MC {version}</span>}
+            {profileQuery.data?.loader && <span>{profileQuery.data.loader}</span>}
             {plugins.length > 0 &&
               (supportsToggle ? (
-                <>
+                <span className="whitespace-nowrap">
                   共 {plugins.length} 个（启用 {enabledCount} / 禁用 {plugins.length - enabledCount}
                   ）
-                </>
+                </span>
               ) : (
-                <>共 {plugins.length} 个</>
+                <span className="whitespace-nowrap">共 {plugins.length} 个</span>
               ))}
+            <span>文件变更在重启服务器后生效</span>
             <InfoHint label={`${text.noun}管理说明`}>{text.effectHint}</InfoHint>
           </span>
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {/* 刷新走 ghost 图标档：它是无后果的辅助动作，与同页头两个真次操作
-                （检查更新 / 插件市场）并列时会凑出三个 outline，超出「页头次操作 ≤2」
-                （CTA 配额逐页重验时实测）。列表页的刷新在本仓一律是图标档
-                （files 的「刷新」、world 的「刷新」同为 IconButton） */}
             <IconButton
               variant="ghost"
               onClick={() => void pluginsQuery.refetch()}

@@ -37,7 +37,10 @@ export const kitItemSchema = z.object({
 /** 预设礼包 */
 export const kitPresetSchema = z.object({
   name: z.string().min(1).max(NAME_MAX),
-  icon: z.string().max(16),
+  icon: z
+    .string()
+    .max(16)
+    .regex(/^[a-z0-9_]+$/),
   desc: z.string().max(TEXT_MAX),
   items: z.array(kitItemSchema).max(128),
 })

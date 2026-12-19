@@ -6,6 +6,7 @@ import {
   parseVersion,
   wsStatusSnapshotSchema,
   playerSchema,
+  playerDetailsResponseSchema,
   banRecordSchema,
   backupItemSchema,
   scheduledTaskSchema,
@@ -160,6 +161,17 @@ describe('schemas 基础校验', () => {
     })
     expect(player.name).toBe('Steve')
     expect(player.gameMode).toBe('survival')
+    for (const schema of [playerSchema, playerDetailsResponseSchema]) {
+      for (const inventoryIssue of ['incomplete', 'truncated', 'failed']) {
+        expect(schema.parse({ ...player, inventoryIssue })).toMatchObject({
+          inventory: { source: 'snapshot', partial: false },
+          inventoryIssue,
+          isBurning: false,
+          isFrozen: false,
+        })
+      }
+      expect(schema.safeParse({ ...player, inventoryIssue: 'unknown' }).success).toBe(false)
+    }
   })
 
   it('player schema 允许离线玩家最小集', () => {

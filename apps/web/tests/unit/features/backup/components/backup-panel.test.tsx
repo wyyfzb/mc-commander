@@ -9,7 +9,8 @@
  * mock 数据为结构占位（mockBackups 虚构内容），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, beforeAll, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { queryKeys } from '@/api/queries'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
@@ -17,7 +18,7 @@ import { setupServer } from 'msw/node'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { Toaster } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { handlers, restoreMock, mockBackups } from '@tests/support/handlers'
+import { handlers, restoreMock, mockBackups, mockInstanceStatus } from '@tests/support/handlers'
 import { useConnectionStore } from '@/stores/connection'
 import { applyBackupProgress, clearBackupProgress } from '@/stores/backup-progress'
 import { formatBackupDate, formatBackupSize } from '@/lib/mc-backup'
@@ -67,6 +68,11 @@ function renderPanel(instanceId = 'demo') {
 beforeEach(() => {
   localStorage.clear()
   useConnectionStore.setState({ baseUrl: '', apiKey: 'test-key', status: 'ready' })
+  server.use(
+    http.get('*/api/v1/instances/demo', () =>
+      okEnvelope({ ...mockInstanceStatus, isRunning: false, startupState: 'stopped' }),
+    ),
+  )
   restoreMock.instanceName = null
   restoreMock.calls = 0
   restoreMock.bodies = []
@@ -94,12 +100,12 @@ describe('BackupPanel 上次备份与列表渲染', () => {
     // 机制说明不常驻：正文只在点开信息入口后进入可访问性树
     expect(
       screen.queryByText(
-        '快照备份：未修改文件零拷贝增量传输，超出保留策略自动清理（默认保留策略见服务端配置）',
+        '每份快照都可独立恢复。支持增量复制时会复用未修改的文件，超出保留策略的快照会被自动清理。',
       ),
     ).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '快照备份说明' }))
     expect(await screen.findByRole('dialog', { name: '快照备份说明' })).toHaveTextContent(
-      '快照备份：未修改文件零拷贝增量传输，超出保留策略自动清理（默认保留策略见服务端配置）',
+      '每份快照都可独立恢复。支持增量复制时会复用未修改的文件，超出保留策略的快照会被自动清理。',
     )
     // 等待列表数据加载完成（标题为静态文案，先于数据渲染）
     await screen.findByText('手动备份')
@@ -108,11 +114,27 @@ describe('BackupPanel 上次备份与列表渲染', () => {
     expect(screen.getByText(expected)).toBeInTheDocument()
   })
 
-  it('无 completed 备份：上次备份行显示「尚未创建备份」', async () => {
+  it('有记录但没有就绪的快照时，不声称从未创建', async () => {
     const withoutCompleted = mockBackups.filter((b) => b.status !== 'completed')
     server.use(http.get('*/api/v1/instances/:id/backups', () => okEnvelope(withoutCompleted)))
     renderPanel()
+    expect(await screen.findByText('暂无已就绪的备份')).toBeInTheDocument()
+  })
+
+  it('加载和失败不显示空摘要，重试成功后才允许创建备份', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('*/api/v1/instances/:id/backups', () => new HttpResponse(null, { status: 503 })),
+    )
+    renderPanel()
+    expect(screen.getByText('正在读取备份列表…')).toBeInTheDocument()
+    expect(screen.queryByText('尚未创建备份')).not.toBeInTheDocument()
+    expect(await screen.findByText('暂时无法确认上次备份，请重试')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '立即备份' })).toBeDisabled()
+    server.use(http.get('*/api/v1/instances/:id/backups', () => okEnvelope([])))
+    await user.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByText('尚未创建备份')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '立即备份' })).toBeEnabled()
   })
 
   it('列表行渲染：名称 / 状态徽章 / 时间·大小', async () => {
@@ -146,14 +168,66 @@ describe('BackupPanel 上次备份与列表渲染', () => {
 })
 
 describe('BackupPanel 恢复', () => {
+  it('运行时确认串正确仍须停服，停机回执和状态刷新后才放行', async () => {
+    const user = userEvent.setup()
+    let running = true
+    server.use(
+      http.get('*/api/v1/instances/demo', () =>
+        okEnvelope({
+          ...mockInstanceStatus,
+          isRunning: running,
+          startupState: running ? 'ready' : 'stopped',
+        }),
+      ),
+      http.post('*/api/v1/instances/demo/stop', () => {
+        running = false
+        return okEnvelope({ stopped: true })
+      }),
+    )
+    renderPanel()
+    await user.click(await screen.findByRole('button', { name: '手动备份 恢复 #11' }))
+    await user.type(await screen.findByLabelText(/输入服务器名/), '演示服务器')
+    const confirm = screen.getByRole('button', { name: '恢复到「手动备份」' })
+    expect(confirm).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '停止服务器' }))
+    await waitFor(() => expect(confirm).toBeEnabled())
+    expect(restoreMock.calls).toBe(0)
+  })
+
+  it('创建中即使在折叠行也阻止已打开的恢复确认', async () => {
+    const user = userEvent.setup()
+    const client = renderPanel()
+    await user.click(await screen.findByRole('button', { name: '手动备份 恢复 #11' }))
+    await user.type(await screen.findByLabelText(/输入服务器名/), '演示服务器')
+    const confirm = screen.getByRole('button', { name: '恢复到「手动备份」' })
+    expect(confirm).toBeEnabled()
+    act(() => {
+      client.setQueryData(queryKeys.backups('demo'), [
+        mockBackups[0],
+        ...Array.from({ length: 10 }, (_, i) => ({
+          ...mockBackups[0],
+          id: 30 + i,
+          status: i === 9 ? 'creating' : 'completed',
+        })),
+      ])
+    })
+    await screen.findByTestId('backup-progress')
+    expect(confirm).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('备份中')
+  })
+
   it('恢复危险确认（标题/影响说明/服务器名输入）：不匹配禁用 → 输入匹配 → 确认 → 成功 toast', async () => {
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 恢复' }))
+    await user.click(screen.getByRole('button', { name: '手动备份 恢复 #11' }))
     // 红色警示标题 + 影响说明
     expect(screen.getByText('恢复备份（危险操作）')).toBeInTheDocument()
-    expect(screen.getByText(/将用备份 “手动备份” 覆盖当前世界数据，且不可撤销/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /整份恢复会覆盖世界、插件、模组、配置和白名单等数据。快照后的更改将丢失，此操作不可撤销/,
+      ),
+    ).toBeInTheDocument()
     // 输入不匹配 → 确认禁用
     const confirmBtn = screen.getByRole('button', { name: '恢复到「手动备份」' })
     expect(confirmBtn).toBeDisabled()
@@ -174,8 +248,9 @@ describe('BackupPanel 恢复', () => {
     server.use(http.get('*/api/v1/instances/:id/backups', () => okEnvelope(unnamed)))
     const user = userEvent.setup()
     renderPanel()
-    // 行内名称渲染为空串，靠恢复按钮的可访问名定位
-    await user.click(await screen.findByRole('button', { name: '恢复' }))
+    // 空名称行退回显示名和编号，操作入口也点名编号。
+    await screen.findByRole('group', { name: '未命名备份 #31' })
+    await user.click(screen.getByRole('button', { name: '未命名备份 恢复 #31' }))
     expect(screen.getByRole('button', { name: '恢复到「#31」' })).toBeInTheDocument()
     // 反向断言：空名不得渲染成一对空引号
     expect(screen.queryByRole('button', { name: '恢复到「」' })).not.toBeInTheDocument()
@@ -187,7 +262,7 @@ describe('BackupPanel 恢复', () => {
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 恢复' }))
+    await user.click(screen.getByRole('button', { name: '手动备份 恢复 #11' }))
 
     const input = screen.getByLabelText(/输入服务器名/)
     const label = screen.getByText('输入服务器名「演示服务器」以确认')
@@ -220,7 +295,7 @@ describe('BackupPanel 恢复', () => {
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 恢复' }))
+    await user.click(screen.getByRole('button', { name: '手动备份 恢复 #11' }))
 
     // 服务器没有名称 → 确认目标换成备份名，空输入不再构成确认
     expect(screen.getByText('输入备份名「手动备份」以确认')).toBeInTheDocument()
@@ -238,8 +313,8 @@ describe('BackupPanel 恢复', () => {
   it('failed 备份：恢复按钮禁用，completed 可恢复', async () => {
     renderPanel()
     await screen.findByText('手动备份')
-    expect(screen.getByRole('button', { name: '失败的备份 恢复' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '手动备份 恢复' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '失败的备份 恢复 #9' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '手动备份 恢复 #11' })).toBeEnabled()
   })
 
   // 升级前库里可能存着带首尾空白的服务器名：两侧都归一化才可能确认得上。
@@ -254,7 +329,7 @@ describe('BackupPanel 恢复', () => {
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 恢复' }))
+    await user.click(screen.getByRole('button', { name: '手动备份 恢复 #11' }))
 
     const confirmBtn = screen.getByRole('button', { name: '恢复到「手动备份」' })
     expect(confirmBtn).toBeDisabled()
@@ -276,12 +351,12 @@ describe('BackupPanel 恢复', () => {
     // 状态徽章「恢复中」
     expect(screen.getByText('恢复中')).toBeInTheDocument()
     // 恢复中行本身 + 其余 completed 行恢复全部禁用
-    expect(screen.getByRole('button', { name: '恢复中的备份 恢复' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '可恢复的备份 恢复' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '恢复中的备份 恢复 #20' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '可恢复的备份 恢复 #21' })).toBeDisabled()
     // 进行中行显示取消入口（替代禁用的删除）；completed 行删除可用
-    expect(screen.getByRole('button', { name: '恢复中的备份 取消' })).toBeEnabled()
-    expect(screen.queryByRole('button', { name: '恢复中的备份 删除' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '可恢复的备份 删除' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '恢复中的备份 取消 #20' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '恢复中的备份 删除 #20' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '可恢复的备份 删除 #21' })).toBeEnabled()
   })
 })
 
@@ -364,17 +439,149 @@ describe('BackupPanel 取消与进度', () => {
 })
 
 describe('BackupPanel 删除', () => {
-  it('删除确认对话框 → 确认 → 成功 toast（含备份名）', async () => {
+  it('失败备份：取消不发送，确认只删除所选失败记录', async () => {
     const user = userEvent.setup()
+    const removed: string[] = []
+    server.use(
+      http.delete('*/api/v1/backups/:id', ({ params }) => {
+        removed.push(String(params.id))
+        return okEnvelope(null)
+      }),
+    )
     renderPanel()
-    await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 删除' }))
-    expect(screen.getByText('删除备份 “手动备份”？')).toBeInTheDocument()
-    expect(screen.getByText('确定要删除备份 “手动备份” 吗？')).toBeInTheDocument()
-    // 不可逆提示以 warning 色小字独立呈现（全站删除确认统一规范）
-    expect(screen.getByText('此操作不可撤销')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: '删除' }))
-    expect(await screen.findByText('备份已删除')).toBeInTheDocument()
+    const trigger = await screen.findByRole('button', { name: '失败的备份 删除 #9' })
+    await user.click(trigger)
+    const dialog = within(screen.getByRole('dialog', { name: '删除备份 #9？' }))
+    expect(dialog.getByText('失败')).toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: '取消' }))
+    expect(removed).toEqual([])
+    await user.click(trigger)
+    const confirm = screen.getByRole('button', { name: '删除备份 #9' })
+    expect(confirm).toBeEnabled()
+    await user.click(confirm)
+    await waitFor(() => expect(removed).toEqual(['9']))
+    expect(await screen.findByText('已删除备份 #9')).toBeInTheDocument()
+  })
+
+  it('删除前复核服务器上的记录，轮询间隙即使只换了存档也不发送删除', async () => {
+    const user = userEvent.setup()
+    let target = mockBackups[0]!
+    const removed: string[] = []
+    server.use(
+      http.get('*/api/v1/instances/:id/backups', () => okEnvelope([target])),
+      http.delete('*/api/v1/backups/:id', ({ params }) => {
+        removed.push(String(params.id))
+        return okEnvelope(null)
+      }),
+    )
+    renderPanel()
+    await user.click(await screen.findByRole('button', { name: '手动备份 删除 #11' }))
+    target = { ...target, worldName: 'other' }
+    await user.click(screen.getByRole('button', { name: '删除备份 #11' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(removed).toEqual([])
+    expect(await screen.findByText(/备份已变化，请重新核对/)).toBeInTheDocument()
+  })
+
+  it('同名、同一分钟的备份：核对服务器、编号、时间和大小，按所选编号删除', async () => {
+    const user = userEvent.setup()
+    const target = { ...mockBackups[0]!, id: 72, size: 1024 }
+    const removed: string[] = []
+    server.use(
+      http.get('*/api/v1/instances/:id/backups', () => okEnvelope([mockBackups[0], target])),
+      http.delete('*/api/v1/backups/:id', ({ params }) => {
+        removed.push(String(params.id))
+        return okEnvelope(null)
+      }),
+    )
+    renderPanel()
+    const row = await screen.findByRole('group', { name: '手动备份 #72' })
+    expect(within(row).getByText('#72')).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: '手动备份 删除 #72' }))
+    const dialog = within(screen.getByRole('dialog', { name: '删除备份 #72？' }))
+    expect(dialog.getByText('手动备份 #72')).toBeInTheDocument()
+    expect(await dialog.findByText('服务器：演示服务器')).toBeInTheDocument()
+    expect(dialog.getByText('实例 ID：demo')).toBeInTheDocument()
+    expect(dialog.getByText(`${formatBackupDate(target.createdAt)} · 1.0 KB`)).toBeInTheDocument()
+    expect(dialog.getByText('此操作不可撤销')).toBeInTheDocument()
+    expect(removed).toEqual([])
+    await user.click(dialog.getByRole('button', { name: '删除备份 #72' }))
+    expect(await screen.findByText('已删除备份 #72')).toBeInTheDocument()
+    expect(removed).toEqual(['72'])
+  })
+
+  it('确认期间刷新列表中的同 ID 记录变化时保留原确认信息并阻止恢复', async () => {
+    const user = userEvent.setup()
+    let currentList = [mockBackups[0]!]
+    const restoreCalls: string[] = []
+    server.use(
+      http.get('*/api/v1/instances/:id/backups', () => okEnvelope(currentList)),
+      http.post('*/api/v1/backups/:id/restore', ({ params }) => {
+        restoreCalls.push(String(params.id))
+        return okEnvelope({ restored: true })
+      }),
+    )
+    const client = renderPanel()
+    await screen.findByRole('button', { name: '手动备份 恢复 #11' })
+    await user.click(screen.getByRole('button', { name: '手动备份 恢复 #11' }))
+    const dialog = within(screen.getByRole('dialog', { name: '恢复备份（危险操作）' }))
+    expect(dialog.getByText('实例 ID：demo')).toBeInTheDocument()
+    const confirm = dialog.getByRole('button', { name: '恢复到「手动备份」' })
+    await user.type(dialog.getByLabelText(/输入服务器名/), '演示服务器')
+    expect(confirm).toBeEnabled()
+
+    currentList = [{ ...mockBackups[0]!, name: '替换的备份', size: 1024 }]
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.backups('demo') })
+    })
+
+    expect(dialog.getByText('实例 ID：demo')).toBeInTheDocument()
+    expect(confirm).toBeDisabled()
+    await user.click(confirm)
+    expect(restoreCalls).toEqual([])
+  })
+
+  it('确认期间刷新失败，缓存记录不可继续删除', async () => {
+    const user = userEvent.setup()
+    const client = renderPanel()
+    await user.click(await screen.findByRole('button', { name: '手动备份 删除 #11' }))
+    server.use(
+      http.get('*/api/v1/instances/:id/backups', () => new HttpResponse(null, { status: 503 })),
+    )
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.backups('demo') })
+    })
+    expect(await screen.findByText(/无法确认最新备份/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '删除备份 #11' })).toBeDisabled()
+  })
+
+  it('确认期间同 ID 记录的名称或大小变化时，冻结旧身份并禁止删除', async () => {
+    const user = userEvent.setup()
+    let currentList = [mockBackups[0]!]
+    let deleteCalls = 0
+    const client = renderPanel()
+    server.use(
+      http.get('*/api/v1/instances/:id/backups', () => okEnvelope(currentList)),
+      http.delete('*/api/v1/backups/:id', () => {
+        deleteCalls += 1
+        return okEnvelope(null)
+      }),
+    )
+    await user.click(await screen.findByRole('button', { name: '手动备份 删除 #11' }))
+    const dialog = within(screen.getByRole('dialog', { name: '删除备份 #11？' }))
+    expect(dialog.getByText('手动备份 #11')).toBeInTheDocument()
+
+    currentList = [{ ...mockBackups[0]!, name: '替换的备份', size: 1024 }]
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.backups('demo') })
+    })
+
+    expect(dialog.getByText('手动备份 #11')).toBeInTheDocument()
+    expect(
+      dialog.getByText(`${formatBackupDate(mockBackups[0]!.createdAt)} · 500.0 MB`),
+    ).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: '删除备份 #11' })).toBeDisabled()
+    expect(deleteCalls).toBe(0)
   })
 
   it('进行中（creating）行：删除按钮禁用 + 状态徽章「备份中」', async () => {
@@ -386,9 +593,9 @@ describe('BackupPanel 删除', () => {
     await screen.findByText('创建中的备份')
     expect(screen.getByText('备份中')).toBeInTheDocument()
     // 进行中行：删除入口被取消替代；恢复仍禁用
-    expect(screen.getByRole('button', { name: '创建中的备份 取消' })).toBeEnabled()
-    expect(screen.queryByRole('button', { name: '创建中的备份 删除' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '创建中的备份 恢复' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '创建中的备份 取消 #30' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '创建中的备份 删除 #30' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '创建中的备份 恢复 #30' })).toBeDisabled()
   })
 
   it('挂载来的归档条目：删除确认按「连带删除原归档快照」如实告知（不写通用不可逆提示）', async () => {
@@ -404,7 +611,7 @@ describe('BackupPanel 删除', () => {
     server.use(http.get('*/api/v1/instances/:id/backups', () => okEnvelope(mountedList)))
     renderPanel()
     await screen.findByText('归档快照')
-    await user.click(screen.getByRole('button', { name: '归档快照 删除' }))
+    await user.click(screen.getByRole('button', { name: '归档快照 删除 #31' }))
 
     // 挂载不复制磁盘内容 ⇒ 该快照只有这一份：删除的后果必须写清
     expect(
@@ -554,7 +761,7 @@ describe('BackupPanel 下载', () => {
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 下载' }))
+    await user.click(screen.getByRole('button', { name: '手动备份 下载 #11' }))
     expect(await screen.findByText('备份已开始下载')).toBeInTheDocument()
     expect(downloads).toHaveLength(1)
     expect(downloads[0]).toBe(buildBackupDownloadName(mockBackups[0]!))
@@ -567,10 +774,10 @@ describe('BackupPanel 下载', () => {
   it('failed 行下载禁用 + title 提示；completed 可用', async () => {
     renderPanel()
     await screen.findByText('手动备份')
-    const failedBtn = screen.getByRole('button', { name: '失败的备份 下载' })
+    const failedBtn = screen.getByRole('button', { name: '失败的备份 下载 #9' })
     expect(failedBtn).toBeDisabled()
     expect(failedBtn).toHaveAttribute('title', '仅已就绪的备份可下载')
-    expect(screen.getByRole('button', { name: '手动备份 下载' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '手动备份 下载 #11' })).toBeEnabled()
   })
 
   it('下载中：按钮转圈禁用（title=正在下载...）→ 完成后恢复 + 成功 toast', async () => {
@@ -590,10 +797,10 @@ describe('BackupPanel 下载', () => {
     )
     renderPanel()
     await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 下载' }))
+    await user.click(screen.getByRole('button', { name: '手动备份 下载 #11' }))
     // 在途：禁用 + 转圈图标（gate 未放行，状态稳定可断言）
     await waitFor(() => {
-      const btn = screen.getByRole('button', { name: '手动备份 下载' })
+      const btn = screen.getByRole('button', { name: '手动备份 下载 #11' })
       expect(btn).toBeDisabled()
       expect(btn.querySelector('.animate-spin')).not.toBeNull()
     })
@@ -601,7 +808,7 @@ describe('BackupPanel 下载', () => {
     expect(await screen.findByText('备份已开始下载')).toBeInTheDocument()
     // 完成后按钮恢复可用
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '手动备份 下载' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: '手动备份 下载 #11' })).toBeEnabled()
     })
   })
 
@@ -623,7 +830,7 @@ describe('BackupPanel 下载', () => {
     )
     renderPanel()
     await screen.findByText('手动备份')
-    await user.click(screen.getByRole('button', { name: '手动备份 下载' }))
+    await user.click(screen.getByRole('button', { name: '手动备份 下载 #11' }))
     expect(await screen.findByText('下载失败：请求参数校验失败')).toBeInTheDocument()
     // 失败不触发浏览器下载
     expect(downloads).toHaveLength(0)

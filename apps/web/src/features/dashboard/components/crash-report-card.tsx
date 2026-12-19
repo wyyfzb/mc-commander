@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { ChevronDown, Copy, ExternalLink, FileWarning, Info, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/mcs/card'
-import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
+import { queryFailed } from '@/lib/query-phase'
 import { SEMANTIC_TONE_CLASSES } from '@/components/mcs/tone'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
@@ -11,7 +12,7 @@ import type { CrashArtifact, CrashDiagnosisEntry } from '@/api/types'
 import { copyText } from '@/lib/clipboard'
 import { formatRelativeTime } from '@/lib/format'
 import { useNow } from '@/hooks/use-now'
-import { useUiStore } from '@/stores/ui'
+import { cn } from '@/lib/utils'
 
 /**
  * 崩溃诊断产物卡：把最近一次崩溃的要点摆到服务器页。
@@ -280,69 +281,61 @@ export function CrashReportView({
   )
 }
 
-/**
- * 仪表盘的崩溃指引条：只说「什么时候崩过 + 去哪看」，完整诊断在帮助页。
- *
- * 为什么不在这里摊开完整诊断：诊断要摆已核实字段、调用栈、产物原文，还会随历史切换，
- * 那是一屏「我来查一下为什么」的内容 —— 它属于帮助页。但崩溃那一刻用户多半正看着仪表盘，
- * 所以这里不能什么都不说，用一行提示把路指过去。
- * 从未崩溃过（服务端返回 null）时不渲染。
- */
-/**
- * 崩溃指引条：折进终端卡那条固定 40px 的工具条，与「服务器终端」同一行。
- *
- * 为什么不独立成行：它只在真的崩过时出现，但独立成行会占掉约 34px，实测把「终端可见高度
- * ≥ 400px」的首屏预算顶破（1440×900 下从 400+ 掉到 365.83）。工具条高度固定，塞进其左侧
- * 不改变任何高度，而提示仍留在用户刚崩时最先看的位置（完整诊断在帮助页）。
- *
- * 窄容器（<750px）下**整条不渲染**：工具条不换行，空间不够时它会被压成 0 宽、溢出到右侧
- * 图标按钮底下（实测 375/480 下点「看诊断」落到「显示 JVM 警告」，静默切开过滤器），
- * 而只留「图标 + 看诊断」是「有图标没说明」（实测 768 下整句不可见）。750px 是「放得下
- * 整句」的实测门槛；崩溃历史与完整诊断都在帮助页，宁可不显示也不给一个误导的入口。
- */
+/** 有崩溃产物才给排障入口。窄终端下单独占一行，操作不能被日志工具遮挡。 */
 export function CrashPointerNotice({ instanceId }: { instanceId: string | null }) {
-  const { data } = useCrashArtifact(instanceId)
-  const setPerfSheetInstanceId = useUiStore((s) => s.setPerfSheetInstanceId)
-  // 相对时间要随时间自己走：渲染期直接 Date.now() 是不纯的（React Compiler 会告警）
+  const query = useCrashArtifact(instanceId)
+  const { data } = query
   const nowMs = useNow()
-  if (!data) return null
+  const failed = queryFailed(query)
+  if (!data && !failed) return null
+  const retry = failed && (
+    <NoticeBanner variant="error" className="min-w-0 py-0.5">
+      <span className="flex flex-wrap items-center gap-x-2">
+        {data ? '崩溃记录可能已过期' : '崩溃记录读取失败'}
+        <NoticeBannerAction disabled={query.isFetching} onClick={() => void query.refetch()}>
+          重试读取崩溃记录
+        </NoticeBannerAction>
+      </span>
+    </NoticeBanner>
+  )
+  if (!data) return <div className="order-last basis-full">{retry}</div>
 
   const title = data.kind === 'jvm-crash' ? 'JVM 崩溃日志' : '崩溃报告'
   // 反馈级别按「状态是否还在」定：刚崩过要提醒，几天前崩过一次只是历史事实——
   // 常驻琥珀告警会把同屏真正的告警稀释掉（与帮助页自检的 24 小时窗口同源）
   const recent = data.mtimeMs != null && nowMs - data.mtimeMs < RECENT_CRASH_MS
   return (
-    <span role="status" className="hidden min-w-0 items-center gap-1.5 @[750px]:flex">
-      <FileWarning
-        className={`size-3.5 shrink-0 ${recent ? SEMANTIC_TONE_CLASSES.warning.text : 'text-mcs-text-muted'}`}
-        aria-hidden
-      />
-      <span className="truncate text-mcs-xs text-mcs-text-muted">
-        {formatRelativeTime(
-          data.mtimeMs != null ? new Date(data.mtimeMs).toISOString() : null,
-          nowMs,
-          '时间未知',
-        )}
-        崩过一次（{title}
-        {data.diagnosis?.matched && data.diagnosis.entry ? `：${data.diagnosis.entry.title}` : ''}）
-      </span>
-      {/* 两个入口回答不同的问题，文案按「看什么」分而不是按「诊断」分：
-          崩溃产物原文只有帮助页有（唯一能看全文的地方），性能快照则是当场取一次。
-          写成「看诊断 / 查卡顿」而不是「看诊断 / 性能诊断」，是为了让并列的两条读起来
-          是两件事，而不是同一个动作的两种说法 */}
-      <Link
-        to="/help"
-        className="shrink-0 text-mcs-xs font-medium text-mcs-accent-fg underline-offset-2 hover:underline"
+    <>
+      <div
+        role="status"
+        className="order-last flex min-w-0 basis-full items-center gap-1.5 text-mcs-xs @xl:order-none @xl:flex-1 @2xl:gap-2"
       >
-        看诊断
-      </Link>
-      <button
-        type="button"
-        onClick={() => setPerfSheetInstanceId(instanceId)}
-        className="shrink-0 text-mcs-xs font-medium text-mcs-accent-fg underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-mcs-focus-ring"
-      >
-        查卡顿
-      </button>
-    </span>
+        <FileWarning
+          className={cn(
+            'size-3.5 shrink-0',
+            recent ? SEMANTIC_TONE_CLASSES.warning.text : 'text-mcs-text-muted',
+          )}
+          aria-hidden
+        />
+        <span className="min-w-0 truncate text-mcs-text-muted">
+          {recent ? '近期' : '历史'} ·{' '}
+          {formatRelativeTime(
+            data.mtimeMs != null ? new Date(data.mtimeMs).toISOString() : null,
+            nowMs,
+            '时间未知',
+          )}
+          {' · '}
+          {title}
+          {data.diagnosis?.matched && data.diagnosis.entry ? `：${data.diagnosis.entry.title}` : ''}
+        </span>
+        <Link
+          to="/help"
+          className="ml-auto inline-flex h-7 shrink-0 items-center rounded-mcs-xs px-1 font-medium text-mcs-text-default underline-offset-2 hover:bg-mcs-state-hover hover:underline"
+        >
+          看诊断
+        </Link>
+      </div>
+      {retry && <div className="order-last basis-full">{retry}</div>}
+    </>
   )
 }

@@ -14,9 +14,8 @@ import {
   MessageSquareWarning,
   Tag,
 } from 'lucide-react'
-import { Card, CardBody, CardHeader } from '@/components/mcs/card'
-import { NoticeBanner } from '@/components/mcs/notice-banner'
-import { toneClasses } from '@/components/mcs/tone'
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/mcs/card'
+import { SEMANTIC_TONE_CLASSES } from '@/components/mcs/tone'
 
 /** 开源仓库主页（GitHub 主仓；Releases/Issues 由子路径拼接） */
 const REPO_URL = 'https://github.com/wyyfzb/mc-commander'
@@ -39,53 +38,50 @@ const LINKS = [
     subtitle: '国内访问 · 自动同步',
     href: GITEE_REPO_URL,
     icon: GitBranch,
-    iconClass: 'bg-mcs-accent-bg-subtle',
+    iconClass: SEMANTIC_TONE_CLASSES.accent.bg,
   },
   {
     title: '项目 Releases',
     subtitle: '查看版本发布与更新日志',
     href: `${REPO_URL}/releases`,
     icon: Tag,
-    iconClass: 'bg-mcs-info-bg-subtle',
+    iconClass: SEMANTIC_TONE_CLASSES.info.bg,
   },
   {
     title: '问题反馈',
     subtitle: '报告 Bug 或建议新功能',
     href: `${REPO_URL}/issues`,
     icon: MessageSquareWarning,
-    iconClass: 'bg-mcs-warning-bg-subtle',
+    iconClass: SEMANTIC_TONE_CLASSES.warning.bg,
   },
 ] as const
 
 export function AboutPanel({ versionStatus }: { versionStatus?: ReactNode }) {
   return (
     <>
-      {/* ── 应用信息：应用名 + 副标题 + 版本徽章 ── */}
-      <Card className="flex flex-col items-center gap-1.5 px-4 py-6">
-        <h3 className="text-mcs-xl font-semibold text-mcs-text-default">MC Commander</h3>
+      <Card surface="plain" size="flush" className="flex flex-col gap-1">
+        <CardHeader className="flex-wrap gap-x-3 gap-y-1">
+          <CardTitle>MC Commander</CardTitle>
+          <span className="mcs-num text-mcs-sm font-medium text-mcs-text-default">
+            v{__APP_VERSION__}
+          </span>
+        </CardHeader>
         <p className="text-mcs-sm text-mcs-text-muted">自托管 Minecraft 服务器管理客户端</p>
-        <span
-          className={`mt-1 inline-flex h-5 items-center rounded-full border px-2 font-mono text-mcs-xs font-semibold ${toneClasses('accent')}`}
-        >
-          v{__APP_VERSION__}
-        </span>
       </Card>
 
       {versionStatus}
 
-      {/* ── 开源声明 ── */}
-      <NoticeBanner variant="success" form="card" icon={Heart}>
-        <div className="font-semibold text-mcs-text-default">开源项目</div>
-        <div className="text-mcs-xs text-mcs-text-muted">基于 AGPL-3.0 协议开源</div>
-      </NoticeBanner>
+      <div className="flex flex-wrap items-center gap-2 text-mcs-xs text-mcs-text-muted">
+        <Heart className="size-4" aria-hidden />
+        <span className="font-semibold text-mcs-text-default">开源项目</span>
+        <span>基于 AGPL-3.0 协议开源</span>
+      </div>
 
       {/* ── 相关链接 ── */}
       <Card size="flush">
         <CardHeader className="gap-3 border-b border-mcs-border-subtle px-4 py-3">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-mcs-sm bg-mcs-accent-bg-subtle">
-            <LinkIcon className="size-4 text-mcs-accent-fg" aria-hidden />
-          </span>
-          <h3 className="text-mcs-lg font-semibold">相关链接</h3>
+          <LinkIcon className={`size-4 ${SEMANTIC_TONE_CLASSES.accent.text}`} aria-hidden />
+          <CardTitle>相关链接</CardTitle>
         </CardHeader>
         <CardBody className="flex flex-col gap-1.5 p-3">
           {LINKS.map(({ title, subtitle, href, icon: Icon, iconClass }) => (

@@ -42,8 +42,7 @@ export const FALLBACK_POLL_INTERVAL_MS = 30_000
  *
  * 名单由推送即时驱动（加入/离开 + 官方名单变化都会失效重取），30s 一轮纯属空转；
  * 但不关掉轮询：推送半开、服务端卡住这类情况下它就是唯一能自愈的路径。
- * 判据取自 `capabilities.msmpPush`（服务端按常驻连接是否建立上报），掉线后
- * 这条查询会回到 30s。
+ * 仅在服务器推送和浏览器 WebSocket 均连通时使用。
  */
 export const PUSHED_POLL_INTERVAL_MS = 300_000
 

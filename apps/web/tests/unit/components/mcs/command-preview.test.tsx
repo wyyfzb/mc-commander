@@ -14,7 +14,7 @@ describe('CommandPreview', () => {
 
   it('渲染命令文本', () => {
     render(<CommandPreview command="give @p diamond 64" />)
-    expect(screen.getByText('give @p diamond 64')).toBeTruthy()
+    expect(screen.getByText('give @p diamond 64')).toHaveClass('text-mcs-xs')
   })
 
   it('data-testid 标识', () => {

@@ -7,8 +7,7 @@
  *   3. transition-all（ui/ 由第 20 条覆盖）
  *   4. duration-{数字}（非 token 的硬编码时长；ui/ 由第 20 条覆盖）
  *   5. rounded-[ 任意值圆角
- *   6. Tailwind 原生字号 3xl 及以上（原生字号上限 xl；本仓文字档上限 text-mcs-xl（22px）；
- *      数字面板可走 --mcs-font-size-display（30px），须与 .mcs-num 同用，不占文字档位）
+ *   6. 禁原生大字号，工作区、入口任务与品牌均有语义字号；数字面板用 display + .mcs-num
  *   7.（空缺保留）编号不重排：外部引用按序号定位条目
  *   8. 焦点可见性：outline-none 与 focus-visible:outline-* 同处 utilities 层会互相抵消
  *      （outline-style 恒为 none，焦点环零绘制），未补 ring 兜底即报错
@@ -51,9 +50,7 @@
  *      行内控件自己的激活键；宿主是 input/textarea 时其默认行为属控件自身，不判
  *  26. 内联 style 的 width/height 必须是数值或含单位字符串（传 Tailwind 类名会被浏览器当
  *      非法 CSS 丢弃——骨架列宽曾整片失效）
- *  27. 原生 text-base（16px，体系外第 7 个字号）：唯一豁免现场是 ui/input.tsx 与
- *      ui/textarea.tsx 各 1 处（移动端聚焦时 <16px 会触发 iOS 自动缩放），按「登记额度」
- *      校验——额度外的第 N 处即报（写法同第 21 条卡片面额度）
+ *  27. 原生 text-base（16px）仅由 ui/input.tsx 的移动端输入配方声明，避免 iOS 聚焦放大。
  *  28. 危险描边只从变体取：弱档 error 描边（border-mcs-error-border）与按钮语义同行 →
  *      手写危险按钮配方（历史现场：variant="outline" + className 手写弱档描边）；危险按钮
  *      配方唯一声明源是 ui/button 的 destructive 变体（跨行 className 刻意不判，宁漏不误报）。
@@ -73,6 +70,7 @@
  *  33. 焦点样式必须用 focus-visible:（focus: 会在鼠标点击时也出环，稀释键盘焦点信号）
  *  34. 禁玻璃拟态：源码与样式表不出现 backdrop 滤镜族（类名 / 内联样式 / CSS 属性；
  *      层级由面档差 + 阴影承担；其它规则都不覆盖这条纪律）。扫描面＝src/ 与手写 E2E。
+ *  35. text-primary 把浅色按钮底用作前景；检查范围含 ui/ 基座与变体类。
  * 类名提取覆盖 className="..."、className={cn(...)}、模板字面量、对象映射值（如 tone: 'bg-...'），
  * 不留「只在 className 字面属性里才检查」的盲区。
  * 发现违规 → 输出 文件:行号 → 非零退出码（阻止合并）
@@ -150,7 +148,7 @@ function readRegistered() {
     color: collect(indexCss, /--color-mcs-([\w-]+)\s*:/g),
     radius: collect(indexCss, /--radius-mcs-([\w-]+)\s*:/g),
     text: collect(indexCss, /--text-mcs-([\w-]+)\s*:/g, (name) => !name.endsWith('--line-height')),
-    duration: collect(indexCss, /--duration-mcs-([\w-]+)\s*:/g),
+    duration: collect(indexCss, /--transition-duration-mcs-([\w-]+)\s*:/g),
     ease: collect(indexCss, /--ease-mcs-([\w-]+)\s*:/g),
     shadow: collect(indexCss, /--shadow-mcs-([\w-]+)\s*:/g),
     animate: collect(effectsCss, /\.animate-mcs-([\w-]+)\s*\{/g),
@@ -162,6 +160,7 @@ const COLOR_PREFIXES = new Set([
   'text',
   'border',
   'ring',
+  'inset-ring',
   'outline',
   'fill',
   'stroke',
@@ -193,7 +192,9 @@ function parseTokenClass(raw) {
   if (!m) return null
   // 侧边颜色类（border-l-* / border-s-*）与全边同角色：归一后再查注册集与角色矩阵，
   // 否则合法的 `border-l-mcs-info-fg` 会被误报成「未注册」。
-  const prefix = m[1].replace(/^(border|divide|ring|outline)-[xytrblse]$/, '$1')
+  const prefix = m[1]
+    .replace(/^(border|divide|ring|outline)-[xytrblse]$/, '$1')
+    .replace(/^inset-ring$/, 'ring')
   return { prefix, name: m[2], alpha: alphaMatch ? alphaMatch[1] : null }
 }
 
@@ -219,6 +220,7 @@ function roleOf(name) {
   if (
     name.endsWith('-fg') ||
     name === 'on-accent' ||
+    name === 'scene-ink' ||
     name.startsWith('text-') ||
     name.startsWith('terminal-')
   )
@@ -299,11 +301,10 @@ function checkTokenClasses(classes, filePath, lineNum) {
 /**
  * text-base 的现场豁免额度（第 27 条在 G21–G27 段判定）。
  * 额度是逐处核定的结果而非白名单：唯一来源是移动端输入控件聚焦时的 iOS 自动缩放防护——
- * 其余任何位置（含豁免文件里的第 2 处）都属体系外第 7 个字号。
+ * 其余任何位置（含豁免文件里的第 2 处）都属无语义角色的字号。
  */
 const TEXT_BASE_ALLOWLIST = new Map([
   ['src/components/ui/input.tsx', 1], // 输入框：<16px 时 iOS 聚焦自动放大页面
-  ['src/components/ui/textarea.tsx', 1], // 多行输入：同上
 ])
 
 /** 在单条类名串中检测违规模式 */
@@ -355,11 +356,11 @@ function checkClasses(filePath, lineNum, classes) {
     console.log(`${filePath}:${lineNum + 1}: bg-black → 请使用 --mcs-* token`)
     violations++
   }
-  // 7. Tailwind 原生超大字号（3xl+）
-  const oversize = classes.match(/\btext-(3xl|4xl|5xl|6xl|7xl|8xl|9xl)\b/)
+  // 入口的大标题也应有可复用的角色。
+  const oversize = classes.match(/\btext-([2-9]xl)\b/)
   if (oversize) {
     console.log(
-      `${filePath}:${lineNum + 1}: text-${oversize[1]} 超出字号 token 体系 → 请使用 text-mcs-* token（文字档上限 text-mcs-xl）或 text-mcs-display（配 .mcs-num）`,
+      `${filePath}:${lineNum + 1}: text-${oversize[1]} → 请按工作区、入口或数字角色使用 text-mcs-*`,
     )
     violations++
   }
@@ -664,21 +665,7 @@ for (const f of walkUiDir(join(srcDir, 'components', 'ui'))) {
 // 与逐行检查的区别：本段**不排除** src/components/ui/——基座里的失效类同样是缺陷
 // （`--ease-mcs-spring` 曾在 ui/dialog.tsx 静默失效即因此逃检）。
 /** 注册名 → 生成的工具类（如 color-mcs-bg-default → bg-mcs-bg-default/text-mcs-bg-default/…） */
-const UTILITY_COLOR_PREFIXES = [
-  'bg',
-  'text',
-  'border',
-  'ring',
-  'outline',
-  'fill',
-  'stroke',
-  'divide',
-  'decoration',
-  'caret',
-  'from',
-  'via',
-  'to',
-]
+const UTILITY_COLOR_PREFIXES = [...COLOR_PREFIXES]
 const UTILITY_RADIUS_PREFIXES = [
   'rounded',
   'rounded-t',
@@ -707,7 +694,7 @@ function utilitiesOfRegistration(reg) {
   }
   for (const [kind, prefix] of [
     ['text-', 'text-'],
-    ['duration-', 'duration-'],
+    ['transition-duration-', 'duration-'],
     ['ease-', 'ease-'],
     ['shadow-', 'shadow-'],
     ['font-', 'font-'],
@@ -901,7 +888,7 @@ if (deadTokens.length > 0) {
   violations += deadTokens.length
 }
 
-// 16. Z 轴阶梯：禁裸 z-<数字>（须走 z-(--mcs-z-*) 语义阶梯，否则靠 DOM 顺序决胜）
+// 16 / 35. Z 轴阶梯与按钮底用作前景，共用含 ui/ 的逐行扫描。
 //     覆盖：类名（含 -z- 负值、z-[n]）、内联 style 的 zIndex、CSS 的 z-index（注释行剥除）
 const RAW_Z = /^-?z-(?:\d+|\[\d+\])$/
 const Z_HINT = 'z-(--mcs-z-{local|overlay|modal|dropdown|tooltip|toast})'
@@ -931,6 +918,13 @@ for (const f of G9_FILES) {
     for (const lit of code.matchAll(/(["'`])([^"'`\n]*)\1/g)) {
       for (const raw of lit[2].split(/\s+/)) {
         const body = raw.replace(/^.*:/, '').replace(/!$/, '')
+        // shadcn 的 primary 是浅色按钮底；这个别名不含 mcs 前缀，角色矩阵不会检查它。
+        if (/^text-primary(?:\/|$)/.test(body)) {
+          console.log(
+            `${relative(root, f)}:${i + 1}: ${body} 把按钮底用作前景 → 改用 text-mcs-accent-fg`,
+          )
+          violations++
+        }
         if (RAW_Z.test(body)) {
           console.log(`${relative(root, f)}:${i + 1}: ${body} 裸 z 轴数值 → 改用 ${Z_HINT}`)
           violations++
@@ -1001,7 +995,7 @@ const GATE_REL = (f) => relative(root, f).split(sep).join('/')
 /** 用例按定义就要断言类名/文案（同 11b/11c 的豁免口径），不进判定面 */
 const isTestFile = (f) => isTestPath(f)
 
-// 27. 原生 text-base（16px，体系外第 7 个字号）：唯一豁免现场是移动端输入控件。
+// 27. 原生 text-base（16px，无语义角色的字号）：唯一豁免现场是移动端输入控件。
 //     扫描面含 ui/（豁免现场就在 ui/，逐行检查排除它），故用不含排除项的 G9_FILES；
 //     额度按现场登记（同第 21 条卡片面额度口径）——每个豁免文件放行前 N 处、第 N+1 处
 //     即报，未登记文件一处即报。采集口径见 lib/design-token-rules.mjs。
@@ -1011,7 +1005,7 @@ for (const f of G9_FILES) {
   const budget = TEXT_BASE_ALLOWLIST.get(rel) ?? 0
   for (const hit of overQuota(collectTextBaseHits(readFileSync(f, 'utf-8')), budget)) {
     console.log(
-      `${rel}:${hit.line}: text-base 是体系外第 7 个字号（16px）→ 改用 text-mcs-*；仅移动端输入控件可豁免（ui/input、ui/textarea 各 1 处，额度见本文件 TEXT_BASE_ALLOWLIST）`,
+      `${rel}:${hit.line}: text-base（16px）仅用于 ui/input 的移动端输入配方 → 普通文字用 text-mcs-*，输入框复用 INPUT_TEXT`,
     )
     violations++
   }
@@ -1317,5 +1311,5 @@ if (violations > 0) {
   process.exit(1)
 }
 console.log(
-  '✓ 设计 token 完整性检查通过（色板类/dark:/transition-all/duration-数字/rounded-任意值/字号上限/焦点可见性/未注册 token 类/token 角色矩阵/alpha 白名单/未定义类/死类/死 token/内容面 tint 叠加/语义色三件套与选中强调形态声明源/Z 轴阶梯/text-base 额度/危险半透明底/内容面 tint 不透明/布局属性动画/卡片面声明源/标签组件唯一性/页面页头与标题档/全屏覆盖层来源/行内抢键落点/内联尺寸单位/危险描边只从变体取/焦点环取消须有替换/交互悬浮只走覆盖层/禁玻璃拟态）',
+  '✓ 设计 token 完整性检查通过（色板类/dark:/transition-all/duration-数字/rounded-任意值/语义字号/按钮底与前景分工/焦点可见性/未注册 token 类/token 角色矩阵/alpha 白名单/未定义类/死类/死 token/内容面 tint 叠加/语义色三件套与选中强调形态声明源/Z 轴阶梯/text-base 额度/危险半透明底/内容面 tint 不透明/布局属性动画/卡片面声明源/标签组件唯一性/页面页头与标题档/全屏覆盖层来源/行内抢键落点/内联尺寸单位/危险描边只从变体取/焦点环取消须有替换/交互悬浮只走覆盖层/禁玻璃拟态）',
 )

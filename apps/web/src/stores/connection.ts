@@ -45,7 +45,11 @@ function hasCredentials(config: ConnectionConfig): boolean {
 
 interface ConnectionState extends ConnectionConfig {
   status: ConnectionStatus
-  setConfig: (config: Partial<ConnectionConfig>) => void
+  /** 返回是否已持久化。表单保存要求写入成功；登录、退出和服务端轮换必须即时更新内存。 */
+  setConfig: (
+    config: Partial<ConnectionConfig>,
+    persistence?: 'required' | 'best-effort',
+  ) => boolean
   setStatus: (status: ConnectionStatus) => void
   /** 按当前凭据（API Key + 会话令牌）重算 status（auth 状态变更后由其触发） */
   refreshStatus: () => void
@@ -56,16 +60,21 @@ export const useConnectionStore = create<ConnectionState>()((set, get) => {
   return {
     ...initial,
     status: hasCredentials(initial) ? 'ready' : 'unconfigured',
-    setConfig: (config) => {
-      set((s) => {
-        const next = { baseUrl: config.baseUrl ?? s.baseUrl, apiKey: config.apiKey ?? s.apiKey }
-        try {
-          localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(next))
-        } catch {
-          // 忽略持久化失败
-        }
-        return { ...next, status: hasCredentials(next) ? 'ready' : 'unconfigured' }
-      })
+    setConfig: (config, persistence = 'best-effort') => {
+      const current = get()
+      const next = {
+        baseUrl: config.baseUrl ?? current.baseUrl,
+        apiKey: config.apiKey ?? current.apiKey,
+      }
+      let persisted = true
+      try {
+        localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        if (persistence === 'required') return false
+        persisted = false
+      }
+      set({ ...next, status: hasCredentials(next) ? 'ready' : 'unconfigured' })
+      return persisted
     },
     setStatus: (status) => set({ status }),
     refreshStatus: () => {

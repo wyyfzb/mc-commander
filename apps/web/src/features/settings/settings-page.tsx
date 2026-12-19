@@ -1,11 +1,3 @@
-/**
- * SettingsPage —— 设置页布局
- * - 左子导航 200px（实底卡片）+ 右内容区 Outlet（子路由 device|account|notifications|data|about）
- * - 菜单激活态：accent-bg-subtle 底 + accent-border + accent 文字
- * - 「关于」是子页而不是弹窗：更新检查住在那里，弹窗承载不了「更新 →
- *   等面板重启 → 自动重载新界面」这段会持续的流程，关掉弹窗也等于把进度丢了
- * - 设计纪律：设置页内容区实底；子侧栏同实底卡
- */
 import { Suspense, lazy } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { BellRing, HardDrive, Info, Laptop, ShieldCheck } from 'lucide-react'
@@ -14,11 +6,14 @@ import { cn } from '@/lib/utils'
 import { TONE_SELECTED_CLASSES } from '@/components/mcs/tone'
 import { PageHeader } from '@/components/mcs/page-header'
 import { ListSkeleton } from '@/components/mcs/data-states'
-import { DevicePanel } from './components/device-panel'
-import { NotificationsPanel } from './components/notifications-panel'
 
-// 登录与密码、数据与卸载、关于各自带着低频重面板（会话轮询 / 导出 / 更新与环境查询），
-// 静态引入会把它们塞进入口 chunk，首访任意页面都要多下几十 KB
+// 路由表静态引用设置壳；子面板按需加载，避免所有页面都下载连接表单和通知配置。
+const DevicePanel = lazy(() =>
+  import('./components/device-panel').then((m) => ({ default: m.DevicePanel })),
+)
+const NotificationsPanel = lazy(() =>
+  import('./components/notifications-panel').then((m) => ({ default: m.NotificationsPanel })),
+)
 const AccountPanel = lazy(() =>
   import('./components/account-panel').then((m) => ({ default: m.AccountPanel })),
 )
@@ -58,47 +53,45 @@ export function SettingsPage() {
   const current = SUB_NAV.find((item) => pathname.startsWith(item.to)) ?? SUB_NAV[0]
 
   return (
-    /* @container：子导航「图标态 ↔ 文字态」按可用内容宽切档而非视口宽——侧栏可折叠
-       （56px ↔ 208px），同视口下内容宽差 152px：768 视口展开侧栏内容仅 528px，
-       视口 md 把子导航展成 200px 文字态，右表单区被压到 312px */
-    <div className="@container flex h-full min-h-0 gap-4 p-4">
-      {/* ── 左子导航（实底卡，内容宽 ≥768px 时展到 200px 带文字；否则纯图标 + title） ──
-          档位 @3xl=768px：展态占 200px，右表单区至少还剩 552px；低于此宽保持图标态，
-          把宽度让给表单（528px 内容宽下表单可得 464px，比展态的 312px 宽 152px） */}
-      <nav
-        aria-label="设置子导航"
-        className="flex w-12 shrink-0 flex-col gap-1 self-start rounded-mcs-md border border-mcs-border-container bg-mcs-bg-muted p-2 shadow-mcs-card @3xl:w-50"
-      >
-        <p className="hidden px-2 py-1.5 text-mcs-2xs font-semibold text-mcs-text-muted @3xl:block">
-          设置
-        </p>
-        {SUB_NAV.map(({ to, label, icon: Icon }) => {
-          const active = pathname.startsWith(to)
-          return (
-            <Link
-              key={to}
-              to={to}
-              title={label}
-              aria-current={active ? 'page' : undefined}
-              className={cn(
-                'flex items-center justify-center gap-2 rounded-mcs-sm border p-2 text-mcs-sm transition-colors @3xl:justify-start @3xl:px-2.5',
-                active
-                  ? `${TONE_SELECTED_CLASSES} font-semibold`
-                  : 'border-transparent font-medium text-mcs-text-muted hover:bg-mcs-state-hover hover:text-mcs-text-default',
-              )}
-            >
-              <Icon className="size-4 shrink-0" aria-hidden />
-              <span className="hidden @3xl:inline">{label}</span>
-            </Link>
-          )
-        })}
-      </nav>
+    <div className="@container h-full p-4">
+      {/* 侧栏占 200px，表单至少留 552px；窄屏文字导航自然换行，不用横滑找入口。 */}
+      <div className="flex h-full min-h-0 flex-col gap-3 @3xl:flex-row @3xl:gap-4">
+        <nav
+          aria-label="设置子导航"
+          className="flex shrink-0 flex-wrap gap-1 border-b border-mcs-border-muted pb-2 @3xl:w-50 @3xl:flex-col @3xl:flex-nowrap @3xl:self-start @3xl:border-b-0 @3xl:pb-0"
+        >
+          <p className="hidden px-2.5 py-1.5 text-mcs-xs font-semibold text-mcs-text-muted @3xl:block">
+            设置
+          </p>
+          {SUB_NAV.map(({ to, label, icon: Icon }) => {
+            const active = pathname.startsWith(to)
+            return (
+              <Link
+                key={to}
+                to={to}
+                title={label}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'flex min-h-9 flex-auto items-center justify-center gap-2 rounded-mcs-sm border px-2 text-mcs-xs whitespace-nowrap transition-colors @3xl:min-h-10 @3xl:justify-start @3xl:px-2.5 @3xl:text-mcs-sm',
+                  active
+                    ? `${TONE_SELECTED_CLASSES} font-semibold`
+                    : 'border-transparent font-medium text-mcs-text-muted hover:bg-mcs-state-hover hover:text-mcs-text-default',
+                )}
+              >
+                <Icon className="hidden size-4 shrink-0 @3xl:block" aria-hidden />
+                <span>{label}</span>
+              </Link>
+            )
+          })}
+        </nav>
 
-      {/* ── 右内容区（页面头 + 子路由 Outlet） ── */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <PageHeader title={current?.label} className="px-4 pt-1" />
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          <Outlet />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+          <PageHeader title={current?.label} />
+          <div key={pathname} className="@container min-h-0 flex-1 overflow-y-auto">
+            <div className="max-w-4xl pb-4 wrap-anywhere">
+              <Outlet />
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -109,7 +102,11 @@ export function SettingsPage() {
 
 /** 连接与外观子页（面板连接 + 界面偏好，两项都只落浏览器 localStorage） */
 export function DeviceSettingsPage() {
-  return <DevicePanel />
+  return (
+    <Suspense fallback={<PanelFallback />}>
+      <DevicePanel />
+    </Suspense>
+  )
 }
 
 /** 登录与密码子页（管理员密码 / 会话管理 / 登出 / 两步验证 / 传输加密） */
@@ -121,10 +118,7 @@ export function AccountSettingsPage() {
   )
 }
 
-/**
- * 通知设置的两个同级真子页：站内提醒 / 外部推送。
- * 两个入口只在这里，外部推送不再出现在侧栏或命令面板。
- */
+/** 区分站内提醒与外部推送；独立的 /webhooks 也使用同一份通道管理。 */
 export function NotificationSettingsLayout() {
   return (
     <div className="flex flex-col gap-4">
@@ -139,7 +133,7 @@ export function NotificationSettingsLayout() {
             end={item.end}
             className={({ isActive }) =>
               cn(
-                'rounded-mcs-sm border px-2.5 py-1 text-mcs-xs transition-colors',
+                'rounded-mcs-sm border px-3 py-2 text-mcs-sm transition-colors',
                 isActive
                   ? `${TONE_SELECTED_CLASSES} font-semibold`
                   : 'border-transparent font-medium text-mcs-text-muted hover:bg-mcs-state-hover hover:text-mcs-text-default',
@@ -157,7 +151,11 @@ export function NotificationSettingsLayout() {
 
 /** 站内提醒（按后果选，显式保存到服务端偏好） */
 export function NotificationsSettingsPage() {
-  return <NotificationsPanel />
+  return (
+    <Suspense fallback={<PanelFallback />}>
+      <NotificationsPanel />
+    </Suspense>
+  )
 }
 
 /** 外部推送（Webhook 通道管理，嵌在设置壳里复用唯一页头与滚动区） */

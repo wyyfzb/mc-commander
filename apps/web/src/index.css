@@ -21,6 +21,7 @@
 @theme inline {
     --color-mcs-bg-default: var(--mcs-bg-default);
     --color-mcs-bg-inset: var(--mcs-bg-inset);
+    --color-mcs-bg-field: var(--mcs-bg-field);
     --color-mcs-bg-muted: var(--mcs-bg-muted);
     --color-mcs-bg-subtle: var(--mcs-bg-subtle);
     --color-mcs-bg-emphasis: var(--mcs-bg-emphasis);
@@ -55,6 +56,7 @@
     --color-mcs-accent-border: var(--mcs-accent-border);
     --color-mcs-accent-border-strong: var(--mcs-accent-border-strong);
     /* 终端专用调色板（主题无关深底；command-preview 等终端场景消费） */
+    --color-mcs-scene-ink: var(--mcs-scene-ink);
     --color-mcs-terminal-bg: var(--mcs-terminal-bg);
     --color-mcs-terminal-fg: var(--mcs-terminal-fg);
     --color-mcs-terminal-fg-bright: var(--mcs-terminal-fg-bright);
@@ -87,9 +89,7 @@
     --radius-mcs-sm: var(--mcs-radius-sm);
     --radius-mcs-md: var(--mcs-radius-md);
     --radius-mcs-lg: var(--mcs-radius-lg);
-    /* 字号档（6 个文字档 + 1 个非文字数字档）：逐档配对行高，小档不再吃正文 1.6——
-       配对写法见 Tailwind v4 `--text-<档>--line-height`；display 不配对（其消费点自身写
-       leading-none，且字号类与 leading-* 的互斥已在 lib/utils.ts 解除） */
+    /* 文字角色逐档配对行高，数字 display 由指标自身控制行高。 */
     --text-mcs-2xs: var(--mcs-font-size-2xs);
     --text-mcs-2xs--line-height: 1.5;
     --text-mcs-xs: var(--mcs-font-size-xs);
@@ -102,10 +102,14 @@
     --text-mcs-lg--line-height: 1.4;
     --text-mcs-xl: var(--mcs-font-size-xl);
     --text-mcs-xl--line-height: 1.3;
+    --text-mcs-access: var(--mcs-font-size-access);
+    --text-mcs-access--line-height: 1.25;
+    --text-mcs-brand: var(--mcs-font-size-brand);
+    --text-mcs-brand--line-height: 1.15;
     --text-mcs-display: var(--mcs-font-size-display);
-    --duration-mcs-fast: var(--mcs-motion-fast);
-    --duration-mcs-base: var(--mcs-motion-base);
-    --duration-mcs-slow: var(--mcs-motion-slow);
+    --transition-duration-mcs-fast: var(--mcs-motion-fast);
+    --transition-duration-mcs-base: var(--mcs-motion-base);
+    --transition-duration-mcs-slow: var(--mcs-motion-slow);
     --ease-mcs-snappy: var(--mcs-ease-snappy);
     --ease-mcs-out: var(--mcs-ease-out);
     --ease-mcs-spring: var(--mcs-ease-spring);
@@ -236,7 +240,7 @@ input[type="password"]::-ms-clear {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
-    /* delay 不归零时，mcs-delay-6(360ms) + both 仍先隐藏 360ms（审计 S29） */
+    /* 只缩短时长时，带 both 填充的元素在延迟期间仍不可见。 */
     animation-delay: 0.01ms !important;
     transition-delay: 0.01ms !important;
   }

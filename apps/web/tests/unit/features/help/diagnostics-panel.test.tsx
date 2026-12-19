@@ -24,6 +24,7 @@ import {
 } from '@tests/support/handlers'
 import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
+import { useUiStore } from '@/stores/ui'
 import { HelpPage } from '@/features/help/help-page'
 import { LastOutputDialog } from '@/components/mcs/last-output-dialog'
 import {
@@ -331,7 +332,7 @@ describe('buildChecks：判据', () => {
       state: '尚未满 24 小时',
       nowMs: CRASH_24H_LATER - 1,
       consecutiveCrashes: 0,
-      tone: 'warn',
+      tone: 'history',
       verdict: '最近 24 小时内有崩溃报告（共 2 份）',
       basis: '最新一份：23小时前',
     },
@@ -339,7 +340,7 @@ describe('buildChecks：判据', () => {
       state: '刚好满 24 小时',
       nowMs: CRASH_24H_LATER,
       consecutiveCrashes: 0,
-      tone: 'ok',
+      tone: 'history',
       verdict: '有历史崩溃报告（共 2 份）',
       basis: '最新一份：1天前',
     },
@@ -347,7 +348,7 @@ describe('buildChecks：判据', () => {
       state: '保护计数非零但报告已过去 51 天',
       nowMs: CRASH_51D_LATER,
       consecutiveCrashes: 4,
-      tone: 'ok',
+      tone: 'history',
       verdict: '有历史崩溃报告（共 2 份）',
       basis: '最新一份：51天前',
     },
@@ -412,7 +413,7 @@ describe('buildChecks：判据', () => {
 
   it('面板有错误时给出条数与最近一条的首行（多行消息只取首行，结论行必须单行）', () => {
     const check = checkOf(buildChecks({ instanceId: 'inst-1', errors: mockPanelErrors }), 'panel')
-    expect(check.tone).toBe('warn')
+    expect(check.tone).toBe('history')
     expect(check.verdict).toBe('记录 2 条')
     expect(check.basis).toContain('升级服务器失败')
     expect(check.basis).not.toContain('\n')
@@ -550,6 +551,44 @@ describe('DiagnosticsPanel：走真实 mock 端点', () => {
     if (!el) throw new Error(`没有锚点容器：${id}`)
     return el
   }
+
+  it('问题入口带着深链目标打开取样和备份，命令入口直达历史', async () => {
+    const user = userEvent.setup()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}>
+          <DiagnosticsPanel targetInstanceId="beta" />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    await user.click(screen.getByRole('button', { name: '服务器卡顿' }))
+    await user.click(screen.getByRole('button', { name: '打开性能诊断' }))
+    expect(useUiStore.getState().perfSheetInstanceId).toBe('beta')
+    useUiStore.getState().setPerfSheetInstanceId(null)
+    await user.click(screen.getByRole('button', { name: '备份异常' }))
+    expect(screen.getByRole('link', { name: '查看备份记录' })).toHaveAttribute(
+      'href',
+      '/backups?instance=beta',
+    )
+    await user.click(screen.getByRole('button', { name: '命令没反应' }))
+    expect(screen.getByRole('link', { name: '核对命令历史' })).toHaveAttribute(
+      'href',
+      '/audit?tab=commands',
+    )
+  })
+
+  it('历史读取失败可就地重试，重试成功后展示真实记录', async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('*/api/v1/instances/:id/crash-reports', () => HttpResponse.error(), { once: true }),
+    )
+    renderPanel()
+    const section = within(card('crash-history'))
+    const retry = await section.findByRole('button', { name: '重试读取崩溃历史' })
+    await user.click(retry)
+    expect(await section.findByText(/Ticking entity/)).toBeVisible()
+  })
 
   it('归档日志搜索只在选定服务器后开放输入', () => {
     useServerStore.setState({ instanceId: null })

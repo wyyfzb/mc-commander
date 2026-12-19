@@ -108,6 +108,17 @@ describe('_parseOutput stdout 行解析（真实样本驱动）', () => {
     expect(inst._mspt).toBe(6.5);
   });
 
+  it('原版控制台按平均耗时更新，目标和分位数不参与采样', () => {
+    const inst = makeBareInstance();
+    inst._parseOutput(
+      '[12:00:00] [Server thread/INFO]: Average time per tick: 0.5ms (Target: 50.0ms)',
+    );
+    inst._parseOutput(
+      '[12:00:00] [Server thread/INFO]: Percentiles: P50: 0.4ms P95: 0.6ms P99: 2.9ms. Sample: 100',
+    );
+    expect(inst._mspt).toBe(0.5);
+  });
+
   it('聊天/挑战/重生行触发 playerChat/achievement/playerRespawn 并记录玩家事件', () => {
     const inst = makeBareInstance();
     const chats = [];

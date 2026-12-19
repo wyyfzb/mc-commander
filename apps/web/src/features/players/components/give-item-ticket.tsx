@@ -5,12 +5,11 @@
  * 展开在该行下方。命令是结果不是内容：默认只留一条可见，其余折进「等 N 条」，不与清单
  * 争夺纵向空间。
  */
-import { useState } from 'react'
+import { useState, useId, type RefObject } from 'react'
 import {
   AlertTriangle,
   Check,
   ChevronDown,
-  Copy,
   FlaskConical,
   Minus,
   Package,
@@ -34,23 +33,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { COMMAND_PREVIEW_ACTION, CommandPreviewCopy } from '@/components/mcs/command-preview'
 import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
 import { copyText } from '@/lib/clipboard'
-import { getEnchantmentsForItem, isEnchantmentDisabledBy, toRoman } from '@/lib/mc-enchantments'
+import { getEnchantmentsForItem, areEnchantmentsConflicting, toRoman } from '@/lib/mc-enchantments'
 import {
   POTION_BOTTLE_TYPES,
   POTION_LEVEL_ROMAN,
   POTION_MAX_LEVEL,
   durationsForLevel,
 } from '@/lib/mc-potions'
-import {
-  giveEntryBlockReason,
-  summarizeGiveEntry,
-  tryBuildGiveCommand,
-  type GiveEntry,
-} from '@/lib/mc-give'
-import type { KitPreset } from '@/lib/mc-kits'
+import { summarizeGiveEntry, type GiveEntry, type GivePlan } from '@/lib/mc-give'
 import { ItemThumb, effectColorHex } from './give-item-catalog'
 import { EnchantToggle } from './give-item-enchant-toggle'
 
@@ -133,7 +128,42 @@ function CountStepper({
   )
 }
 
-/** 附魔配置（就地展开在该行下方） */
+function EnchantLevel({
+  name,
+  level,
+  max,
+  onChange,
+}: {
+  name: string
+  level: number
+  max: number
+  onChange: (level: number) => void
+}) {
+  const values = Array.from({ length: max }, (_, i) => i + 1)
+  const { groupProps, itemProps } = useRadioGroup({
+    label: name + ' 等级',
+    value: level,
+    values,
+    onChange,
+  })
+  return (
+    <div {...groupProps} className="flex flex-wrap gap-1">
+      {values.map((n, i) => (
+        <Button
+          key={n}
+          size="xs"
+          variant={level === n ? 'secondary' : 'ghost'}
+          className="min-w-6 px-1 font-mono"
+          {...itemProps(i)}
+          onClick={() => onChange(n)}
+        >
+          {toRoman(n)}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
 function EnchantBody({
   entry,
   onToggle,
@@ -144,7 +174,13 @@ function EnchantBody({
   onSetLevel: (enchId: string, level: number) => void
 }) {
   const available = getEnchantmentsForItem(entry.item)
-  const selectedIds = Object.keys(entry.enchants)
+  const id = useId()
+  const selected = available.filter((e) => entry.enchants[e.id] !== undefined)
+  const choices = available.map((ench) => {
+    const conflict = selected.find((other) => areEnchantmentsConflicting(ench.id, other.id))
+    const group = entry.enchants[ench.id] !== undefined ? '已选' : conflict ? '互斥' : '可添加'
+    return { ench, group, conflict }
+  })
   return (
     <div className="rounded-mcs-sm border border-mcs-purple-border bg-mcs-purple-bg-subtle p-2">
       <div className="mb-1.5 flex items-center gap-1.5">
@@ -156,54 +192,62 @@ function EnchantBody({
           {available.length} 种可用
         </span>
       </div>
-      <div className="grid max-h-[168px] grid-cols-1 gap-x-1.5 gap-y-0.5 overflow-y-auto border-t border-mcs-purple-border pt-1 @[300px]:grid-cols-2">
-        {available.map((ench) => {
-          const isOn = entry.enchants[ench.id] !== undefined
-          const isDisabled = !isOn && isEnchantmentDisabledBy(ench.id, selectedIds)
-          return (
-            <div
-              key={ench.id}
-              className={cn(
-                'flex h-6 min-w-0 items-center gap-1.5 rounded-mcs-xs px-1',
-                isDisabled && 'opacity-35',
-              )}
-            >
-              <EnchantToggle
-                label={`${ench.name} 附魔开关`}
-                on={isOn}
-                disabled={isDisabled}
-                onToggle={() => onToggle(ench.id)}
-              />
-              <span
-                className={cn(
-                  'min-w-0 flex-1 truncate text-mcs-xs',
-                  isOn ? 'font-medium text-mcs-purple-fg' : 'text-mcs-text-default',
-                )}
-              >
-                {ench.name}
-              </span>
-              <span className="shrink-0 font-mono text-mcs-2xs text-mcs-text-muted">
-                I-{toRoman(ench.maxLevel)}
-              </span>
-              {isOn && ench.maxLevel > 1 ? (
-                <Select
-                  value={String(entry.enchants[ench.id] ?? 1)}
-                  onValueChange={(v) => onSetLevel(ench.id, Number(v))}
+      <div className="max-h-60 space-y-2 overflow-y-auto border-t border-mcs-purple-border pt-1">
+        {['已选', '可添加', '互斥'].flatMap((group) => {
+          const items = choices.filter((e) => e.group === group)
+          if (!items.length) return null
+          return [
+            <p key={group} className="mb-1 text-mcs-xs font-medium text-mcs-purple-fg">
+              {group} · {items.length}
+            </p>,
+            ...items.map(({ ench, conflict }) => {
+              const isOn = group === '已选'
+              const descriptionId = conflict ? id + '-' + ench.id : undefined
+              return (
+                <div
+                  key={ench.id}
+                  className={cn(
+                    'flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 rounded-mcs-xs px-1',
+                  )}
                 >
-                  <SelectTrigger size="xs" aria-label={`${ench.name} 等级`} className="w-14">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent className="min-w-14">
-                    {Array.from({ length: ench.maxLevel }, (_, i) => i + 1).map((lvl) => (
-                      <SelectItem key={lvl} value={String(lvl)}>
-                        {lvl}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : null}
-            </div>
-          )
+                  <EnchantToggle
+                    label={`${ench.name} 附魔开关`}
+                    on={isOn}
+                    disabled={!!conflict}
+                    descriptionId={descriptionId}
+                    onToggle={() => onToggle(ench.id)}
+                  />
+                  <span
+                    className={cn(
+                      'min-w-14 flex-1 truncate text-mcs-xs',
+                      isOn ? 'font-medium text-mcs-purple-fg' : 'text-mcs-text-default',
+                    )}
+                  >
+                    {ench.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-mcs-2xs text-mcs-text-muted">
+                    {conflict ? (
+                      <span id={descriptionId} className="text-mcs-xs">
+                        与{conflict.name}互斥
+                      </span>
+                    ) : ench.maxLevel === 1 ? (
+                      'I'
+                    ) : (
+                      'I-' + toRoman(ench.maxLevel)
+                    )}
+                  </span>
+                  {isOn && ench.maxLevel > 1 ? (
+                    <EnchantLevel
+                      name={ench.name}
+                      level={entry.enchants[ench.id] ?? 1}
+                      max={ench.maxLevel}
+                      onChange={(level) => onSetLevel(ench.id, level)}
+                    />
+                  ) : null}
+                </div>
+              )
+            }),
+          ]
         })}
       </div>
     </div>
@@ -359,7 +403,7 @@ function TicketRow({
           </span>
           <span
             className={cn(
-              'truncate text-mcs-2xs',
+              'truncate text-mcs-xs',
               Object.keys(entry.enchants).length > 0 ? 'text-mcs-purple-fg' : 'text-mcs-text-muted',
             )}
           >
@@ -425,18 +469,12 @@ function TicketRow({
 }
 
 export interface GiveTicketProps {
-  entries: GiveEntry[]
-  playerName: string
-  /** 批量模式（决定 CTA 文案：批量必须显式写人数，避免「以为是给一个人」） */
-  batchMode: boolean
-  /** 批量模式的人头数（单人为 1） */
-  targetCount: number
-  mcVersion: string
-  isRconConnected: boolean
+  plan: GivePlan
+  expired: boolean
+  submitRef: RefObject<HTMLButtonElement | null>
   running: boolean
   openPanelId: string | null
   openPanelKind: 'ench' | 'potion' | null
-  kits: KitPreset[]
   onTogglePanel: (id: string, kind: 'ench' | 'potion') => void
   onSetCount: (id: string, count: number) => void
   onToggleEnchant: (id: string, enchId: string) => void
@@ -444,24 +482,62 @@ export interface GiveTicketProps {
   onSetPotion: (id: string, potion: NonNullable<GiveEntry['potion']>) => void
   onRemove: (id: string) => void
   onClear: () => void
-  onApplyKit: (kit: KitPreset) => void
   onGive: () => void
   /** 窄容器下的底部抽屉关闭（宽容器不需要） */
   onCloseDrawer?: () => void
 }
 
-/** 清单：头 + 目标 + 行列表 + 底部（命令/告警/CTA） */
+function Recipients({ plan }: { plan: GivePlan }) {
+  return (
+    <div className="space-y-1 text-mcs-xs wrap-anywhere">
+      <p className="font-medium text-mcs-text-default">{plan.scope}</p>
+      {plan.batch && plan.recipients.length > 0 && (
+        <p>{plan.recipients.map((t) => t.name).join('、')}</p>
+      )}
+      {plan.offline.length > 0 && plan.batch && (
+        <p className="text-mcs-warning-fg">
+          离线跳过 {plan.offline.length} 人：{plan.offline.map((t) => t.name).join('、')}
+        </p>
+      )}
+      {plan.skipped.length > 0 && <p>不重复发放：{plan.skipped.map((t) => t.name).join('、')}</p>}
+    </div>
+  )
+}
+function Commands({ plan }: { plan: GivePlan }) {
+  return (
+    <pre
+      aria-label="全部发放命令"
+      className="max-h-32 overflow-auto rounded-mcs-xs bg-mcs-terminal-bg p-2 font-mono text-mcs-xs whitespace-pre-wrap break-all text-mcs-terminal-fg"
+    >
+      {plan.commands}
+    </pre>
+  )
+}
+export function GiveReview({ plan }: { plan: GivePlan }) {
+  return (
+    <div className="min-w-0 space-y-2 text-mcs-sm">
+      <Recipients plan={plan} />
+      <p>
+        {plan.recipients.length} 名在线玩家 · {plan.summary}
+      </p>
+      <ul>
+        {plan.entries.map((e) => (
+          <li key={e.item.id}>
+            {e.item.name} × {e.count} {summarizeGiveEntry(e)}
+          </li>
+        ))}
+      </ul>
+      <Commands plan={plan} />
+    </div>
+  )
+}
 export function GiveTicket({
-  entries,
-  playerName,
-  batchMode,
-  targetCount,
-  mcVersion,
-  isRconConnected,
+  plan,
+  expired,
+  submitRef,
   running,
   openPanelId,
   openPanelKind,
-  kits,
   onTogglePanel,
   onSetCount,
   onToggleEnchant,
@@ -469,215 +545,144 @@ export function GiveTicket({
   onSetPotion,
   onRemove,
   onClear,
-  onApplyKit,
   onGive,
   onCloseDrawer,
 }: GiveTicketProps) {
   const [showAllCommands, setShowAllCommands] = useState(false)
 
-  const commands = entries.map((e) =>
-    tryBuildGiveCommand({
-      playerName,
-      item: e.item,
-      count: e.count,
-      enchants: e.enchants,
-      potion: e.potion,
-      mcVersion,
-    }),
-  )
-  const blocked = entries
-    .map((e) => ({ entry: e, reason: giveEntryBlockReason(e, mcVersion) }))
-    .filter((b) => b.reason !== null)
-  const totalCount = entries.reduce((sum, e) => sum + e.count, 0)
-  const needsRcon = entries.some((e) => Object.keys(e.enchants).length > 0 || e.potion !== null)
-  const rconBlocked = !isRconConnected && needsRcon
-  const canGive = entries.length > 0 && blocked.length === 0 && !rconBlocked && !running
-
+  const { entries, receipts, lines, blocked, action, summary } = plan
+  const first = lines[0]
   const copyAll = async () => {
-    const text = commands.map((c) => (c.ok ? c.command : `# 无法生成：${c.error}`)).join('\n')
-    const ok = await copyText(text)
-    if (ok) toast.success('命令已复制', { duration: 1500 })
+    if (await copyText(plan.commands)) toast.success('命令已复制', { duration: 1500 })
     else toast.error('复制失败，请手动复制')
   }
-
-  const first = commands[0]
-  const targetLabel = batchMode
-    ? `${targetCount} 名玩家`
-    : playerName.length > 0
-      ? playerName
-      : '玩家'
-
   return (
     <aside
-      className="flex min-h-0 flex-col bg-mcs-bg-muted"
+      className="flex min-h-0 min-w-0 flex-col overflow-y-auto border-l border-mcs-border-muted bg-mcs-bg-muted"
       aria-label="发放清单"
       data-testid="give-ticket"
     >
-      {/* 头部 */}
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-mcs-border-muted px-2.5">
-        <span className="text-mcs-xs font-semibold text-mcs-text-default">发放清单</span>
-        <span className="font-mono text-mcs-2xs text-mcs-text-muted">{entries.length} 种</span>
-        {entries.length > 0 && (
-          <button
-            type="button"
-            onClick={onClear}
-            aria-label="清空已选物品"
-            className="ml-auto rounded-mcs-xs px-1.5 py-0.5 text-mcs-xs text-mcs-text-muted hover:bg-mcs-state-hover hover:text-mcs-error-fg"
-          >
-            清空
-          </button>
-        )}
-        {onCloseDrawer && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className={cn(entries.length === 0 && 'ml-auto', '@[760px]:hidden')}
-            onClick={onCloseDrawer}
-            aria-label="收起清单"
-          >
-            <X aria-hidden />
-          </Button>
-        )}
-      </div>
-
-      {/* 目标：换人时清单一并保留，这里显式写明发给谁 */}
-      <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-mcs-border-muted px-2.5 text-mcs-xs text-mcs-text-muted">
-        发放给 <strong className="font-semibold text-mcs-text-default">{targetLabel}</strong>
-        {batchMode && <span className="text-mcs-2xs">（在线目标跳过离线）</span>}
-        {!batchMode && (
-          <span className="ml-auto size-1.5 rounded-full bg-mcs-success-fg" aria-hidden />
-        )}
-      </div>
-
-      {/* 清单 */}
-      {entries.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center">
-          <span className="flex size-11 items-center justify-center rounded-full border border-dashed border-mcs-border-default text-mcs-text-muted">
-            <Package className="size-5" aria-hidden />
-          </span>
-          <p className="max-w-[208px] text-mcs-xs text-mcs-text-muted">
-            还没有物品。点选目录里的物品，或直接从礼包开始。
-          </p>
-          <div className="flex w-full flex-col gap-1">
-            {kits.slice(0, 2).map((kit) => (
-              <button
-                key={kit.name}
-                type="button"
-                onClick={() => onApplyKit(kit)}
-                className="flex items-center gap-1.5 rounded-mcs-xs border border-mcs-border-muted bg-mcs-bg-default px-2 py-1.5 text-left text-mcs-xs text-mcs-text-default hover:border-mcs-border-default hover:bg-mcs-bg-secondary"
-              >
-                <span>{kit.icon}</span>
-                <span className="truncate">{kit.name}</span>
-                <span className="ml-auto font-mono text-mcs-2xs text-mcs-text-muted">
-                  {kit.items.length} 件
-                </span>
-              </button>
-            ))}
-          </div>
+      <div className="flex min-h-10 shrink-0 items-center gap-2 px-3 text-mcs-sm">
+        <strong>发放清单</strong>
+        <span className="text-mcs-xs text-mcs-text-muted">{entries.length} 种</span>
+        <div className="ml-auto flex gap-1">
+          {(entries.length > 0 || plan.retry) && (
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={running}
+              onClick={onClear}
+              aria-label="清空已选物品"
+            >
+              {plan.retry ? '结束本次发放' : '清空'}
+            </Button>
+          )}
+          {onCloseDrawer && (
+            <Button variant="ghost" size="icon-sm" onClick={onCloseDrawer} aria-label="收起清单">
+              <X aria-hidden />
+            </Button>
+          )}
         </div>
-      ) : (
-        <ul className="min-h-0 flex-1 overflow-y-auto p-0">
-          {entries.map((entry) => (
-            <TicketRow
-              key={entry.item.id}
-              entry={entry}
-              openPanel={openPanelId === entry.item.id ? openPanelKind : null}
-              onTogglePanel={(kind) => onTogglePanel(entry.item.id, kind)}
-              onSetCount={(count) => onSetCount(entry.item.id, count)}
-              onToggleEnchant={(enchId) => onToggleEnchant(entry.item.id, enchId)}
-              onSetEnchantLevel={(enchId, level) => onSetEnchantLevel(entry.item.id, enchId, level)}
-              onSetPotion={(potion) => onSetPotion(entry.item.id, potion)}
-              onRemove={() => onRemove(entry.item.id)}
-            />
-          ))}
-        </ul>
-      )}
-
-      {/* 底部：命令 + 告警 + 汇总与 CTA（常驻不滚，空态也保留 CTA 位置） */}
-      <div className="flex shrink-0 flex-col gap-2 border-t border-mcs-border-muted px-2.5 pb-2.5 pt-2">
-        {entries.length > 0 && (
+      </div>
+      <div className="min-h-24 flex-1 overflow-y-auto text-mcs-text-muted">
+        <div className="border-b border-mcs-border-muted px-3 pb-2">
+          <Recipients plan={plan} />
+        </div>
+        {plan.retry && (
+          <div role="status" className="space-y-1 px-3 py-2 text-mcs-xs wrap-anywhere">
+            <p>
+              成功 {receipts.filter((r) => r.status === 'success').length} 条，失败{' '}
+              {receipts.filter((r) => r.status === 'failed').length} 条，未确认{' '}
+              {receipts.filter((r) => r.status === 'unconfirmed').length} 条
+            </p>
+            {receipts
+              .filter((r) => r.status !== 'success')
+              .map((r) => (
+                <p key={r.key}>
+                  {r.target.name} · {r.entry.item.name} × {r.entry.count}：
+                  {r.status === 'failed' ? '失败，可重试' : '未确认，请先在游戏中核对'} · {r.error}
+                </p>
+              ))}
+          </div>
+        )}
+        {!entries.length && !plan.retry && (
+          <div className="flex flex-col items-center gap-3 px-5 py-8 text-center text-mcs-sm">
+            <Package className="size-8" aria-hidden />
+            <p>还没有物品。点选目录里的物品，或直接从礼包开始。</p>
+          </div>
+        )}
+        <fieldset disabled={running || plan.retry} className="min-w-0">
+          <ul>
+            {entries.map((entry) => (
+              <TicketRow
+                key={entry.item.id}
+                entry={entry}
+                openPanel={openPanelId === entry.item.id ? openPanelKind : null}
+                onTogglePanel={(kind) => onTogglePanel(entry.item.id, kind)}
+                onSetCount={(count) => onSetCount(entry.item.id, count)}
+                onToggleEnchant={(enchId) => onToggleEnchant(entry.item.id, enchId)}
+                onSetEnchantLevel={(enchId, level) =>
+                  onSetEnchantLevel(entry.item.id, enchId, level)
+                }
+                onSetPotion={(potion) => onSetPotion(entry.item.id, potion)}
+                onRemove={() => onRemove(entry.item.id)}
+              />
+            ))}
+          </ul>
+        </fieldset>
+      </div>
+      <div className="flex shrink-0 flex-col gap-2 border-t border-mcs-border-muted p-3">
+        {expired && (
+          <p role="status" className="text-mcs-xs text-mcs-warning-fg">
+            发放范围、清单或服务器状态已变化，请重新核对。
+          </p>
+        )}
+        {blocked && (
+          <NoticeBanner variant="warning" icon={AlertTriangle}>
+            {blocked}
+          </NoticeBanner>
+        )}
+        {first && (
           <>
-            <div className="flex items-center gap-1.5 rounded-mcs-xs border border-mcs-border-muted bg-mcs-terminal-bg px-2 py-1.5">
-              <Terminal className="size-3 shrink-0 text-mcs-terminal-accent" aria-hidden />
+            <div className="flex items-center gap-2 rounded-mcs-sm bg-mcs-terminal-bg py-1.5 pr-1.5 pl-2.5">
+              <Terminal className="size-3.5 shrink-0 text-mcs-terminal-accent" aria-hidden />
               <code
-                className="min-w-0 flex-1 truncate font-mono text-mcs-2xs text-mcs-terminal-fg-bright"
-                title={first?.ok ? first.command : first?.error}
+                className="min-w-0 flex-1 truncate font-mono text-mcs-xs text-mcs-terminal-fg-bright"
+                title={first.command}
                 data-testid="give-command-preview"
               >
-                {first?.ok ? first.command : first?.error}
+                {first.command}
               </code>
-              {commands.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllCommands((v) => !v)}
-                  aria-expanded={showAllCommands}
-                  className="shrink-0 rounded-mcs-xs px-1 py-0.5 text-mcs-2xs text-mcs-terminal-subtle hover:bg-mcs-state-hover hover:text-mcs-text-default"
-                >
-                  {showAllCommands ? '收起' : `等 ${commands.length} 条`}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void copyAll()}
-                aria-label="复制命令"
-                className="shrink-0 rounded-mcs-xs p-0.5 text-mcs-terminal-subtle hover:bg-mcs-state-hover hover:text-mcs-text-default"
-              >
-                <Copy className="size-3" aria-hidden />
-              </button>
-            </div>
-            {showAllCommands && (
-              <div className="flex max-h-32 flex-col gap-0.5 overflow-y-auto rounded-mcs-xs border border-mcs-border-muted bg-mcs-terminal-bg p-1.5">
-                {commands.map((c, i) => (
-                  <code
-                    key={entries[i]!.item.id}
-                    className="break-all font-mono text-mcs-2xs text-mcs-terminal-fg"
-                  >
-                    {c.ok ? c.command : `# ${c.error}`}
-                  </code>
-                ))}
-              </div>
-            )}
-
-            {blocked.length > 0 && (
-              <NoticeBanner variant="warning" icon={AlertTriangle}>
-                {blocked.length} 件物品在 MC {mcVersion} 不存在，发送会失败，请先移除。
-              </NoticeBanner>
-            )}
-            {rconBlocked && (
-              <NoticeBanner variant="warning" icon={AlertTriangle}>
-                附魔与药水命令需要 RCON。请到服务器设置 → RCON 开启后重试。
-                <strong className="font-semibold">（当前已断开）</strong>
-              </NoticeBanner>
-            )}
-
-            <div className="flex items-center gap-2">
-              <span className="min-w-0 text-mcs-xs text-mcs-text-muted" data-testid="give-summary">
-                共 <strong className="font-semibold text-mcs-text-default">{totalCount}</strong> 个
-                · <strong className="font-semibold text-mcs-text-default">{entries.length}</strong>{' '}
-                条 give 命令
-              </span>
               <Button
-                size="sm"
-                className="ml-auto"
-                disabled={!canGive}
-                onClick={onGive}
-                aria-label={`给予 ${targetLabel}`}
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => setShowAllCommands((v) => !v)}
+                aria-expanded={showAllCommands}
+                className={COMMAND_PREVIEW_ACTION}
               >
-                <Check aria-hidden />
-                {running ? '执行中…' : `给予 ${targetLabel}`}
+                {showAllCommands
+                  ? '收起'
+                  : lines.length > 1
+                    ? '等 ' + lines.length + ' 条'
+                    : '展开'}
               </Button>
+              <CommandPreviewCopy onClick={() => void copyAll()} />
             </div>
+            {showAllCommands && <Commands plan={plan} />}
           </>
         )}
-        {entries.length === 0 && (
-          <div className="flex items-center gap-2">
-            <span className="min-w-0 text-mcs-xs text-mcs-text-muted">清单为空</span>
-            <Button size="sm" className="ml-auto" disabled aria-label={`给予 ${targetLabel}`}>
-              <Check aria-hidden />
-              给予 {targetLabel}
-            </Button>
-          </div>
-        )}
+        <p
+          data-testid="give-summary"
+          className="text-mcs-xs text-mcs-text-muted tabular-nums"
+          aria-live="polite"
+        >
+          {summary}
+        </p>
+        <Button ref={submitRef} disabled={!first || running} onClick={onGive} aria-label={action}>
+          <Check aria-hidden />
+          {running ? '执行中…' : action}
+        </Button>
       </div>
     </aside>
   )

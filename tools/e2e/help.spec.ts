@@ -114,6 +114,23 @@ test.describe('站内帮助·排障', () => {
     await expect(check.getByText('已就绪')).toBeVisible()
   })
 
+  test('手机从问题进入端口探测，定位后保留服务器深链', async ({ page }) => {
+    await setupConnection(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/help?instance=e2e-demo')
+    await page.getByRole('button', { name: '玩家进不去' }).click()
+    await page.getByRole('link', { name: '检查游戏端口' }).click()
+    await expect(page).toHaveURL(/\/help\?instance=e2e-demo#server-ping$/)
+    await expect(page.getByRole('button', { name: '探测服务器列表信息' })).toBeInViewport()
+  })
+
+  test('带分区的排障深链直接进入当前服的端口探测', async ({ page }) => {
+    await setupConnection(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/help?instance=e2e-demo#server-ping')
+    await expect(page.getByRole('button', { name: '探测服务器列表信息' })).toBeInViewport()
+  })
+
   test('免配置探测：SLP 点按后展示版本、在线数与 MOTD', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/help')

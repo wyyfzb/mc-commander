@@ -14,7 +14,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import userEvent from '@testing-library/user-event'
 import { TaskList, type TaskListProps } from '@/features/tasks/components/task-list'
 import { mockTasks } from '@tests/support/handlers'
-import { TASK_TYPE_LABELS, formatNextRunCountdown, formatTaskDate } from '@/lib/mc-deploy'
+import { TASK_TYPE_LABELS, formatTaskDate } from '@/lib/mc-deploy'
 import type { ScheduledTask } from '@/api/types'
 
 afterEach(() => {
@@ -54,7 +54,7 @@ describe('TaskList 渲染', () => {
 
     // 名称
     for (const t of mockTasks) {
-      expect(screen.getByText(t.name)).toBeInTheDocument()
+      expect(within(screen.getByRole('article', { name: t.name })).getByText(t.name)).toBeVisible()
     }
     // 类型 PillBadge（TASK_TYPE_LABELS 文案）
     for (const t of mockTasks) {
@@ -67,34 +67,21 @@ describe('TaskList 渲染', () => {
     // 命令（仅 command 类型任务显示）
     expect(screen.getByText('say 服务器每半小时自动公告')).toBeInTheDocument()
 
-    // 时间行「上次运行/下次运行」（formatTaskDate 格式化；null → 从未）
-    const timeRows = screen.getAllByText(
-      (_, el) => el?.textContent?.startsWith('上次运行:') ?? false,
-    )
-    expect(timeRows).toHaveLength(3)
-    expect(timeRows[0]?.textContent).toContain(
-      `上次运行: ${formatTaskDate(mockTasks[0]!.lastRunAt)}`,
-    )
-    expect(timeRows[0]?.textContent).toContain(
-      `下次运行: ${formatTaskDate(mockTasks[0]!.nextRunAt)}（`,
-    )
-    // 下次运行追加倒计时（2h 前生成：2h 0m 后；容差断言，精确格式由 formatNextRunCountdown 单测锁定）
-    expect(timeRows[0]?.textContent).toContain(
-      `（${formatNextRunCountdown(mockTasks[0]!.nextRunAt, Date.now())}）`,
-    )
-    // 从未兜底：任务 2 无上次运行、任务 3 无下次运行
-    expect(timeRows[1]?.textContent).toContain('上次运行: 从未')
-    expect(timeRows[2]?.textContent).toContain('下次运行: 从未')
+    const restart = within(screen.getByRole('article', { name: '每日自动重启' }))
+    expect(restart.getByText('上次运行')).toHaveTextContent(formatTaskDate(mockTasks[0]!.lastRunAt))
+    expect(restart.getByText('下次运行')).toHaveTextContent(formatTaskDate(mockTasks[0]!.nextRunAt))
+    const backup = within(screen.getByRole('article', { name: '每日备份' }))
+    expect(backup.getByText('上次运行')).toHaveTextContent('从未')
+    const command = within(screen.getByRole('article', { name: '每半小时自动公告' }))
+    expect(command.getByText('下次运行')).toHaveTextContent('已停用')
   })
 
   it('卡内摘要：启用计数、最早启用任务的下次执行、最近一次执行与结果', () => {
-    vi.useFakeTimers({ now: Date.now() })
+    vi.useFakeTimers({ now: Date.parse(mockTasks[0]!.nextRunAt!) - 2 * 3_600_000 })
     renderList()
     const summary = screen.getByTestId('task-summary')
     expect(within(summary).getByText('2/3')).toBeInTheDocument()
-    // 下次执行取最早（2h），不是最晚（8h）；倒计时与时间行同源
-    const nextCountdown = formatNextRunCountdown(mockTasks[0]!.nextRunAt, Date.now())!
-    expect(within(summary).getByText(nextCountdown)).toBeInTheDocument()
+    expect(within(summary).getByText('2小时后')).toBeInTheDocument()
     // 最近执行取最晚（任务 1 的 24h 前），并带结果标记
     expect(within(summary).getByText(formatTaskDate(mockTasks[0]!.lastRunAt))).toBeInTheDocument()
     expect(within(summary).getByText('成功')).toBeInTheDocument()
@@ -116,8 +103,14 @@ describe('TaskList 渲染', () => {
         { ...mockTasks[2]!, isEnabled: false, nextRunAt: '2026-11-27T12:01:00Z' },
       ],
     })
-    expect(within(screen.getByTestId('task-summary')).getByText('30m 后')).toBeInTheDocument()
-    expect(screen.getByText(/下次运行:.*已过期/)).toBeInTheDocument()
+    const summary = within(screen.getByTestId('task-summary'))
+    expect(summary.getByText('30分钟后')).toBeInTheDocument()
+    expect(summary.getByText('下次执行').parentElement).toHaveTextContent('每日备份')
+    expect(summary.getByText('最近执行').parentElement).toHaveTextContent('每日自动重启')
+    const next = screen.getAllByText('下次运行')
+    expect(next[0]).toHaveTextContent('已过期')
+    expect(next[1]).toHaveTextContent('30分钟后')
+    expect(next[2]).toHaveTextContent('已停用')
   })
 
   it('没有未来排期但有到期时间：摘要区别于未排期', () => {
@@ -166,24 +159,28 @@ describe('TaskList 上次运行结果标记', () => {
 
   it('success → 行内显示成功标记', () => {
     renderOneTask('success', new Date().toISOString())
-    expect(within(screen.getByText(/^上次运行:/)).getByText('成功')).toBeInTheDocument()
+    expect(within(screen.getByText('上次运行')).getByText('成功')).toBeInTheDocument()
   })
 
   it('failed → 行内显示失败标记', async () => {
     renderOneTask('failed', new Date().toISOString())
-    const timeRow = screen.getByText(/^上次运行:/)
-    expect(within(timeRow).getByText('失败')).toBeInTheDocument()
+    const timeRow = screen.getByText('上次运行')
+    expect(within(timeRow).getByRole('button', { name: '失败原因' })).toHaveTextContent(
+      'RCON 不可用',
+    )
 
     // 失败原因浮层内容 break-all：无空格长串（压缩 JSON/路径）不溢出浮层框。
     // 点按而非 hover——解释走 Popover，键盘/触屏与鼠标必须走同一条路
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '失败原因' }))
-    expect(await screen.findByText('RCON 不可用')).toHaveClass('break-all')
+    expect(
+      within(await screen.findByRole('dialog', { name: '失败原因' })).getByText('RCON 不可用'),
+    ).toHaveClass('break-all')
   })
 
   it('skipped → 行内显示跳过标记（warning 语义，备份互斥跳过）', () => {
     renderOneTask('skipped', new Date().toISOString())
-    expect(within(screen.getByText(/^上次运行:/)).getByText('跳过')).toBeInTheDocument()
+    expect(within(screen.getByText('上次运行')).getByText('跳过')).toBeInTheDocument()
   })
 
   it('never（未运行）→ 不显示结果标记', () => {
@@ -200,7 +197,7 @@ describe('TaskList 交互', () => {
     const { onToggle } = renderList()
     await user.click(screen.getByRole('switch', { name: '每日自动重启 启用开关' }))
     expect(onToggle).toHaveBeenCalledWith(mockTasks[0], false)
-    await user.click(screen.getByRole('switch', { name: '清理告示牌命令 启用开关' }))
+    await user.click(screen.getByRole('switch', { name: '每半小时自动公告 启用开关' }))
     expect(onToggle).toHaveBeenCalledWith(mockTasks[2], true)
   })
 
@@ -219,7 +216,7 @@ describe('TaskList 交互', () => {
     renderList({ runningTaskId: 1 })
     expect(screen.getByRole('button', { name: '每日自动重启 立即执行' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '每日备份 立即执行' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '清理告示牌命令 立即执行' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '每半小时自动公告 立即执行' })).toBeEnabled()
   })
 })
 

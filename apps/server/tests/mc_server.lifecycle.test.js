@@ -1224,15 +1224,12 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       const instance = createInstance();
       instance.isRunning = true;
       instance.properties = { 'enable-rcon': 'true', 'rcon.password': 'x' };
-      // Paper/Vanilla 1.20.3+ 的 tick query 输出：mean 字段直接给出 MSPT
       vi.spyOn(instance, '_rconSend').mockResolvedValue(
         'Server tick times (avg/min/max): 1.0/1.0/2.0 ms, mean: 15.25 ms, median: 15.0 ms',
       );
 
       await instance._collectMspt();
 
-      // 修复前：命令响应被丢弃（"在日志流中解析"但 RCON 输出不回显 stdout），
-      // _mspt 恒为 0
       expect(instance._mspt).toBeCloseTo(15.25, 2);
     });
 
@@ -1248,8 +1245,8 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
 
       expect(sendSpy).toHaveBeenNthCalledWith(1, 'tick query');
       expect(sendSpy).toHaveBeenNthCalledWith(2, 'tps');
-      // 10 TPS → 每 tick 100ms
-      expect(instance._mspt).toBeCloseTo(100, 1);
+      expect(instance.tps).toBe(10);
+      expect(instance._mspt).toBe(0);
     });
 
     it('does not crash when mspt commands unavailable (vanilla old)', async () => {

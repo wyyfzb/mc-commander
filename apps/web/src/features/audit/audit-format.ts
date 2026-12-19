@@ -2,11 +2,67 @@
  * 审计页格式化工具 —— 时间列/详情列的人性化收口（audit-tables 行渲染共用）
  */
 import { formatDateTime } from '@/lib/format'
+import { formatBackupSize } from '@/lib/mc-backup'
+import type { AuditLogItem } from '@/api/types'
 
-/** 时间列：合法 ISO 走统一收口格式（MM-dd HH:mm:ss）；非法输入原样返回（保留审计原始值兜底） */
+const TARGET_LABELS: Record<string, string> = {
+  player: '玩家',
+  backup: '备份',
+  instance: '服务器',
+  properties: '配置文件',
+  task: '任务',
+  panel: '面板',
+  file: '文件',
+  directory: '目录',
+  plugin: '插件',
+  mod: '模组',
+  admin: '管理员',
+  webhook: '推送通道',
+}
+
+export function formatTarget({ targetType, targetId }: AuditLogItem) {
+  const type = targetType && (TARGET_LABELS[targetType] ?? targetType)
+  return [type, targetId].filter(Boolean).join('：') || '-'
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  web: '网页面板',
+  api: 'API',
+  rcon: 'RCON',
+  cron: '定时任务',
+  scheduler: '定时任务',
+  replay: '历史重发',
+}
+
+export function formatSource(source: string) {
+  return SOURCE_LABELS[source] ?? source
+}
+
 export function formatCommandResult(success: boolean, response: string | null) {
   if (!success) return '失败'
   return response === null ? '仅投递（未确认执行）' : '游戏已响应'
+}
+
+// 服务端为避免回显敏感参数，可能只保存回执存在性：空串有回执，null 没有。
+export function commandReplyEvidence(response: string | null): string {
+  if (response === null) return '未记录回执，请先核对执行结果'
+  return response.trim().split(/[\r\n]/, 1)[0] || '收到了游戏回复，未记录正文'
+}
+
+export function auditSummary({ action, detail }: AuditLogItem): string {
+  if (
+    action === 'WEBHOOK_TEST' &&
+    detail &&
+    typeof detail === 'object' &&
+    'success' in detail &&
+    typeof detail.success === 'boolean'
+  ) {
+    const result = detail.success ? '测试投递成功' : '测试投递失败'
+    return 'statusCode' in detail && typeof detail.statusCode === 'number' && detail.statusCode > 0
+      ? `${result} · HTTP ${detail.statusCode}`
+      : `${result} · 未记录 HTTP 状态码`
+  }
+  return formatAuditDetail(detail)
 }
 
 export function formatTime(iso: string): string {
@@ -44,14 +100,16 @@ export function formatAuditDetail(detail: unknown): string {
   if (entries.length === 0) return '-'
   const get = (k: string) => detailValue((detail as Record<string, unknown>)[k])
   const parts: string[] = []
-  if (get('from') !== '' && get('to') !== '') {
+  const isChange = get('from') !== '' && get('to') !== ''
+  if (isChange) {
     const key = get('key')
     parts.push(key ? `${key}: ${get('from')} → ${get('to')}` : `${get('from')} → ${get('to')}`)
   }
   for (const [k, v] of entries) {
-    if (k === 'from' || k === 'to' || (k === 'key' && get('from') !== '')) continue
+    if (isChange && (k === 'from' || k === 'to' || k === 'key')) continue
     const label = DETAIL_KEY_LABELS[k] ?? k
-    const value = detailValue(v)
+    const value =
+      k === 'sizeBytes' && typeof v === 'number' ? formatBackupSize(v) || `${v} B` : detailValue(v)
     if (value) parts.push(`${label}: ${value}`)
   }
   return parts.join(' · ')

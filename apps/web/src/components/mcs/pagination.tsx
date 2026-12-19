@@ -7,6 +7,8 @@
 import { useMemo } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { FIELD_CONTROL } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 import { IconButton } from '@/components/mcs/icon-button'
 
 const DEFAULT_PAGE_SIZES = [10, 20, 50] as const
@@ -84,7 +86,7 @@ export function Pagination({
               value={String(pageSize)}
               onChange={(e) => onPageSizeChange?.(Number(e.target.value))}
               disabled={disabled}
-              className="rounded-mcs-xs border border-mcs-border-default bg-mcs-bg-muted px-1.5 py-0.5 text-mcs-xs text-mcs-text-default"
+              className={cn(FIELD_CONTROL, 'h-7 px-2 text-mcs-xs')}
               aria-label="每页行数"
             >
               {pageSizeOptions.map((s) => (
@@ -128,7 +130,7 @@ export function Pagination({
               ) : (
                 <Button
                   key={n}
-                  variant={safePage === n ? 'default' : 'ghost'}
+                  variant={safePage === n ? 'selected' : 'ghost'}
                   size="icon-sm"
                   disabled={disabled}
                   onClick={() => onPageChange(n)}

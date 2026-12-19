@@ -1,23 +1,21 @@
 /**
  * RecentBackupsCard —— 仪表盘右栏「最近备份」卡片
- * - 最近 3 条备份：状态图标（tone 浅底）+ 名称 + 时间·大小 + 状态徽章
+ * - 最近 3 条备份：名称 + 时间·大小 + 状态徽章
  * - 数据复用备份域 hooks：useBackups（30s 轮询）＋ 服务端事件驱动失效（WS 终态即时刷新）
  * - 「立即备份」在有在途备份（creating/restoring）时禁用，与备份页互斥状态机同口径
  * - 入口统一指向备份页（/backups，侧栏一级项）
  */
 import { useNavigate } from 'react-router'
-import { ArrowRight, CircleAlert, CloudUpload, HardDrive, Loader2 } from 'lucide-react'
+import { ArrowRight, CircleAlert, HardDrive, Loader2, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { getFriendlyErrorText } from '@/api/errors'
 import { queryPhase } from '@/lib/query-phase'
 import { StaleQueryNotice } from '@/components/mcs/data-states'
 import type { BackupItem } from '@/api/types'
-import { cn } from '@/lib/utils'
 import { useServerStore } from '@/stores/server'
 import { LoadingButton } from '@/components/mcs/loading-button'
 import { StatusPill } from '@/components/mcs/status-pill'
 import { Card, CardHeader, CardTitle } from '@/components/mcs/card'
-import { toneClasses } from '@/components/mcs/tone'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   backupStatusTone,
@@ -36,7 +34,7 @@ const MAX_ITEMS = 3
 /** 备份页（侧栏一级项） */
 const BACKUP_PAGE = '/backups'
 
-export function RecentBackupsCard({ embedded = false }: { embedded?: boolean }) {
+export function RecentBackupsCard() {
   const instanceId = useServerStore((s) => s.instanceId)
   const navigate = useNavigate()
   const backupsQuery = useBackups(instanceId)
@@ -49,7 +47,9 @@ export function RecentBackupsCard({ embedded = false }: { embedded?: boolean }) 
   /** 在途备份存在时禁止再发起（服务端互斥状态机会拒绝重复创建） */
   const hasInProgress = backups.some((b) => b.status === 'creating' || b.status === 'restoring')
 
+  const listReady = backupsPhase === 'ready' && !backupsQuery.isPaused && !backupsQuery.isFetching
   const handleCreate = async () => {
+    if (!listReady || hasInProgress || createMutation.isPending) return
     try {
       await createMutation.mutateAsync()
       toast.success('备份任务已启动')
@@ -59,21 +59,27 @@ export function RecentBackupsCard({ embedded = false }: { embedded?: boolean }) 
   }
 
   return (
-    <Card
-      size="default"
-      surface={embedded ? 'plain' : 'card'}
-      className={cn(
-        'animate-mcs-fade-up mcs-delay-6 relative flex shrink-0 flex-col gap-3',
-        !embedded && 'mcs-edge-top',
-      )}
-    >
-      <CardHeader className="justify-between gap-2">
+    <Card className="flex shrink-0 flex-col gap-2.5">
+      <CardHeader className="flex-wrap gap-2">
         <CardTitle>最近备份</CardTitle>
+        <LoadingButton
+          variant="secondary"
+          size="sm"
+          className="ml-auto"
+          loading={createMutation.isPending}
+          loadingText="备份中…"
+          disabled={!listReady || hasInProgress}
+          title={hasInProgress ? '已有备份或恢复在进行中，请稍候' : undefined}
+          onClick={() => void handleCreate()}
+        >
+          <Plus className="size-3.5" aria-hidden />
+          立即备份
+        </LoadingButton>
         <button
           type="button"
           onClick={() => navigate(BACKUP_PAGE)}
           aria-label="查看全部备份"
-          className="inline-flex items-center gap-0.5 text-mcs-xs font-medium text-mcs-info-fg hover:underline"
+          className="inline-flex h-6 items-center gap-1 rounded-mcs-xs text-mcs-xs font-medium text-mcs-text-muted hover:text-mcs-text-default hover:underline"
         >
           全部
           <ArrowRight className="size-3" aria-hidden />
@@ -87,7 +93,7 @@ export function RecentBackupsCard({ embedded = false }: { embedded?: boolean }) 
           onRetry={() => void backupsQuery.refetch()}
         />
       )}
-      {backupsQuery.isLoading ? (
+      {backupsPhase === 'loading' ? (
         <div className="space-y-2" aria-label="加载备份中" role="status">
           {Array.from({ length: 3 }, (_, i) => (
             <div key={i} className="flex items-center gap-2">
@@ -132,23 +138,6 @@ export function RecentBackupsCard({ embedded = false }: { embedded?: boolean }) 
           ))}
         </div>
       )}
-
-      <div className="border-t border-mcs-border-muted pt-3">
-        <LoadingButton
-          variant="outline"
-          size="sm"
-          className="w-full"
-          loading={createMutation.isPending}
-          loadingText="备份中..."
-          disabled={hasInProgress}
-          // 禁用原因外显：无提示会让服主以为按钮坏了（与备份页同口径）
-          title={hasInProgress ? '已有备份或恢复在进行中，请稍候' : undefined}
-          onClick={() => void handleCreate()}
-        >
-          <CloudUpload className="size-3.5" aria-hidden />
-          立即备份
-        </LoadingButton>
-      </div>
     </Card>
   )
 }
@@ -163,38 +152,18 @@ function BackupMiniRow({ backup }: { backup: BackupItem }) {
     .join(' · ')
 
   return (
-    <div className="flex items-center gap-2 py-1.5">
-      <span
-        className={cn(
-          'flex size-6 shrink-0 items-center justify-center rounded-mcs-xs',
-          toneClasses(tone),
-        )}
-        aria-hidden
-      >
-        {isInProgress ? (
-          <Loader2 className="size-3 animate-spin" />
-        ) : status === 'failed' ? (
-          <CircleAlert className="size-3" />
-        ) : (
-          <HardDrive className="size-3" />
-        )}
-      </span>
-
+    <div className="flex items-center gap-2 py-1">
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            className="truncate text-mcs-xs font-medium text-mcs-text-default"
-            title={backup.name}
-          >
-            {backup.name}
-          </span>
-        </div>
-        <p className="truncate text-mcs-2xs text-mcs-text-muted" title={metaLine}>
+        <p className="truncate text-mcs-sm font-medium" title={backup.name}>
+          {backup.name}
+        </p>
+        <p className="tnum truncate text-mcs-xs text-mcs-text-muted" title={metaLine}>
           {metaLine || '—'}
         </p>
       </div>
-
-      <StatusPill tone={tone} className="text-mcs-2xs">
+      <StatusPill tone={tone} variant="outline" className="gap-1">
+        {isInProgress && <Loader2 className="size-3 animate-spin" aria-hidden />}
+        {status === 'failed' && <CircleAlert className="size-3" aria-hidden />}
         {backupStatusLabel(status)}
       </StatusPill>
     </div>

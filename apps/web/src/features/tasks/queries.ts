@@ -82,8 +82,9 @@ export function useRunTaskNow(instanceId: string | null) {
     mutationFn: async (taskId: number) => {
       return apiRunTaskNow(config, taskId)
     },
-    onSuccess: () => {
+    onSuccess: (_, taskId) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.tasks(instanceId ?? '') })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.taskHistory(taskId) })
     },
   })
 }

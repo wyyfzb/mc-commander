@@ -1,28 +1,6 @@
-/**
- * InventoryTab —— 物品栏 Tab
- *
- * 【契约落实】
- * 1. 布局 41 格：装备 5（头盔/胸甲/护腿/靴子/副手，带标签横排）+ 主背包 27（9×3）+ 快捷栏 9（1 行）
- *    + 子 Tab：玩家物品栏 / 末影箱（27 格 9×3，紫色调边框）
- * 2. 格子渲染：随包 32px 物品贴图（ItemIcon，缺图回退首字）；数量角标（count>1 右下角）；hover tooltip
- *    显示 id/数量/耐久百分比/附魔标记/自定义名；附魔物品紫色边框+微光；底部耐久条（绿→黄→红）
- * 3. 空态三分支：封禁 → 锁图标「该玩家已被封禁，无法查看物品栏」；旁观模式 →「旁观模式无物品栏」；
- *    无数据（inventory=null）→ 在线「RCON 不可用」/ 离线「无存档数据」（附解释性 subtext）
- * 4. 快照提示条：source='snapshot' →「数据来自上次存档快照，可能非实时」（info 色）
- * 5. partial=true → 截断降级提示（warning 色）
- * 6. 选中槽位高亮 —— Web 简化：hover 边框高亮（不实现槽位详情弹层）
- * 7. 设计纪律：全部 --mcs-* 语义 token；格子实底；不硬编码色值/间距/圆角
- */
 import { useState, type KeyboardEvent } from 'react'
-import {
-  AlertTriangle,
-  CloudOff,
-  EyeOff,
-  History,
-  Hourglass,
-  Lock,
-  type LucideIcon,
-} from 'lucide-react'
+import { AlertTriangle, CloudOff, History, type LucideIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { fullItemId } from '@/lib/mc-items'
 import { ItemIcon } from '@/components/mcs/item-icon'
@@ -33,6 +11,7 @@ import { NoticeBanner } from '@/components/mcs/notice-banner'
 
 export interface InventoryTabProps {
   player: Player
+  onRetry?: () => void
 }
 
 /** 子 Tab：玩家物品栏 / 末影箱 */
@@ -43,8 +22,7 @@ const SUB_TABS: Array<{ value: SubTab; label: string }> = [
   { value: 'ender', label: '末影箱' },
 ]
 
-/** 格子尺寸（契约建议 32-36px，取 32 适配 420px 面板 9 列紧凑网格） */
-const SLOT_SIZE = 32
+const SLOT_SIZE = 44
 
 /**
  * 格子网的漫游焦点（roving tabindex）：整张表只占**一个** Tab 停靠点，格间用方向键走。
@@ -109,35 +87,52 @@ function isFirstOccupied(items: (InventoryItem | null)[], index: number) {
   return items.findIndex((it) => it != null) === index
 }
 
-export function InventoryTab({ player }: InventoryTabProps) {
+export function InventoryTab({ player, onRetry }: InventoryTabProps) {
   const [subTab, setSubTab] = useState<SubTab>('player')
   const inventory = player.inventory
 
   // ── 空态三分支（契约第 3 条）──
-  if (player.isBanned) {
-    return <EmptyState icon={Lock} message="该玩家已被封禁，无法查看物品栏" />
-  }
-  if (player.gameMode === 'spectator') {
-    return <EmptyState icon={EyeOff} message="旁观模式无物品栏" />
-  }
+  const issue =
+    player.inventoryIssue &&
+    {
+      failed: '物品栏读取失败',
+      truncated: '物品栏响应被截断',
+      incomplete: '物品栏读取不完整',
+    }[player.inventoryIssue]
+  const retry = onRetry && (
+    <Button size="sm" variant="outline" onClick={onRetry}>
+      重试
+    </Button>
+  )
   if (!inventory) {
-    return player.isOnline ? (
-      <EmptyState
-        icon={Hourglass}
-        message="RCON 不可用"
-        subtext="请确认服务器已开启 RCON，或玩家存在 playerdata 存档文件"
-      />
-    ) : (
-      <EmptyState
-        icon={CloudOff}
-        message="无存档数据"
-        subtext="该玩家无 playerdata 存档文件，无法查看背包快照"
-      />
+    return (
+      <div className="flex flex-col items-center gap-3">
+        <EmptyState
+          icon={issue ? AlertTriangle : CloudOff}
+          message={issue ?? (player.isOnline ? '未取得物品栏数据' : '未取得存档快照')}
+          subtext="目前无法判断是否为空。"
+        />
+        <details className="text-mcs-sm text-mcs-text-muted">
+          <summary className="cursor-pointer">查看读取条件</summary>
+          <p className="mt-2">在线读取需要 RCON 连接；离线查看需要服务器上可用的玩家存档。</p>
+        </details>
+        {retry}
+      </div>
     )
   }
-
   return (
-    <div className="flex flex-col gap-3">
+    <div className="mx-auto flex w-full max-w-xl flex-col gap-3">
+      {issue && (
+        <NoticeBanner variant="warning" icon={AlertTriangle}>
+          <div className="flex flex-wrap items-center gap-2">
+            {issue}
+            {retry}
+          </div>
+        </NoticeBanner>
+      )}
+      {inventory.source === 'realtime' && (
+        <span className="text-mcs-xs text-mcs-text-muted">实时读取</span>
+      )}
       {/* ── 子 Tab 切换器 ──
           走 ui/tabs 基座：aria-controls、roving tabindex（整条只占一个 Tab 停靠点）与
           方向键切换都由 Radix 提供。手写 tablist 曾缺 aria-controls 且每个 tab 都是
@@ -173,7 +168,7 @@ export function InventoryTab({ player }: InventoryTabProps) {
       {/* ── partial 截断降级提示（契约第 5 条）── */}
       {inventory.partial && (
         <NoticeBanner variant="warning" icon={AlertTriangle}>
-          物品栏数据不完整（响应过长被截断），仅显示已获取部分
+          物品栏数据不完整，仅显示已获取部分，未显示的槽位状态未知。
         </NoticeBanner>
       )}
 
@@ -201,10 +196,10 @@ function PlayerInventoryPanel({ inventory }: { inventory: PlayerInventory }) {
   const equipmentLabels = ['头盔', '胸甲', '护腿', '靴子', '副手']
 
   return (
-    <div className="flex flex-col items-center gap-2 rounded-mcs-sm border border-mcs-border-muted bg-mcs-bg-default p-3">
+    <div className="flex flex-col items-center gap-2 rounded-mcs-sm border border-mcs-border-muted bg-mcs-bg-default p-1 @md:p-3">
       {/* 装备 5 格（带标签：头盔/胸甲/护腿/靴子 + 副手） */}
       <div
-        className="flex items-end gap-2"
+        className="grid w-full max-w-[244px] grid-cols-5 gap-1.5"
         onKeyDown={(e) => rovingGridKeys(e, 5, equipmentItems.length)}
       >
         {equipmentItems.map((item, i) => (
@@ -214,13 +209,16 @@ function PlayerInventoryPanel({ inventory }: { inventory: PlayerInventory }) {
               focusable={isFirstOccupied(equipmentItems, i)}
               slotIndex={i}
             />
-            <span className="text-mcs-2xs text-mcs-text-muted">{equipmentLabels[i]}</span>
+            <span className="text-mcs-xs text-mcs-text-muted">{equipmentLabels[i]}</span>
           </div>
         ))}
       </div>
 
       {/* 主背包 27 格 9×3 */}
-      <div className="grid grid-cols-9 gap-1" onKeyDown={(e) => rovingGridKeys(e, 9, main.length)}>
+      <div
+        className="grid w-full max-w-[428px] grid-cols-9 gap-0.5 @md:gap-1"
+        onKeyDown={(e) => rovingGridKeys(e, 9, main.length)}
+      >
         {main.map((item, i) => (
           <InventorySlot
             key={`main-${i}`}
@@ -233,7 +231,7 @@ function PlayerInventoryPanel({ inventory }: { inventory: PlayerInventory }) {
 
       {/* 快捷栏 9 格 1 行 */}
       <div
-        className="grid grid-cols-9 gap-1"
+        className="grid w-full max-w-[428px] grid-cols-9 gap-0.5 @md:gap-1"
         onKeyDown={(e) => rovingGridKeys(e, 9, quickbar.length)}
       >
         {quickbar.map((item, i) => (
@@ -247,11 +245,13 @@ function PlayerInventoryPanel({ inventory }: { inventory: PlayerInventory }) {
       </div>
 
       {/* 统计行 */}
-      <div className="flex gap-3 pt-0.5">
-        <SlotStat label="快捷栏" value={`${countUsed(quickbar)}/9`} />
-        <SlotStat label="背包" value={`${countUsed(main)}/27`} />
-        <SlotStat label="装备" value={`${countUsed(equipmentItems)}/5`} />
-      </div>
+      {!inventory.partial && (
+        <div className="flex flex-wrap justify-center gap-3 pt-0.5">
+          <SlotStat label="快捷栏" value={`${countUsed(quickbar)}/9`} />
+          <SlotStat label="背包" value={`${countUsed(main)}/27`} />
+          <SlotStat label="装备" value={`${countUsed(equipmentItems)}/5`} />
+        </div>
+      )}
     </div>
   )
 }
@@ -262,8 +262,11 @@ function EnderChestPanel({ inventory }: { inventory: PlayerInventory }) {
   const used = countUsed(ender)
 
   return (
-    <div className="flex flex-col items-center gap-2 rounded-mcs-sm border border-mcs-purple-border bg-mcs-bg-default p-3">
-      <div className="grid grid-cols-9 gap-1" onKeyDown={(e) => rovingGridKeys(e, 9, ender.length)}>
+    <div className="flex flex-col items-center gap-2 rounded-mcs-sm border border-mcs-purple-border bg-mcs-bg-default p-1 @md:p-3">
+      <div
+        className="grid w-full max-w-[428px] grid-cols-9 gap-0.5 @md:gap-1"
+        onKeyDown={(e) => rovingGridKeys(e, 9, ender.length)}
+      >
         {ender.map((item, i) => (
           <InventorySlot
             key={`ender-${i}`}
@@ -275,14 +278,15 @@ function EnderChestPanel({ inventory }: { inventory: PlayerInventory }) {
         ))}
       </div>
 
-      <div className="flex gap-3 pt-0.5">
-        <SlotStat label="末影箱" value={`${used}/27`} />
-        <SlotStat label="空位" value={`${27 - used}`} accent />
-      </div>
-
-      <p className="text-mcs-xs text-mcs-text-muted">
-        末影箱数据来自玩家存档（playerdata EnderItems）
-      </p>
+      {!inventory.partial && (
+        <div className="flex flex-wrap justify-center gap-3 pt-0.5">
+          <SlotStat label="末影箱" value={`${used}/27`} />
+          <SlotStat label="空位" value={`${27 - used}`} accent />
+        </div>
+      )}
+      {!inventory.partial && used === 0 && (
+        <p className="text-mcs-sm text-mcs-text-muted">末影箱为空</p>
+      )}
     </div>
   )
 }
@@ -301,7 +305,7 @@ function InventorySlot({
   /** 槽位号：方向键按网格几何算步进要用它（不是渲染序号） */
   slotIndex: number
 }) {
-  const slotStyle = { width: SLOT_SIZE, height: SLOT_SIZE }
+  const slotStyle = { width: '100%', aspectRatio: '1' }
 
   // 空槽（实底弱边框，无交互）
   if (!item) {
@@ -391,7 +395,7 @@ function InventorySlot({
 function SlotIcon({ item }: { item: InventoryItem }) {
   return (
     <span className="absolute inset-0 flex items-center justify-center">
-      <ItemIcon id={item.id} alt={item.id} size={SLOT_SIZE - 4} />
+      <ItemIcon id={item.id} alt={item.id} size={SLOT_SIZE - 4} className="max-h-full max-w-full" />
     </span>
   )
 }

@@ -10,45 +10,39 @@ import { LastOutputDialog } from '@/components/mcs/last-output-dialog'
 import { PerfSheet } from '@/features/diagnostics/perf-sheet'
 import { useUiStore } from '@/stores/ui'
 import { useServerStore } from '@/stores/server'
-import { useInstances } from '@/api/queries'
+import { useInstances, useInstanceStatus } from '@/api/queries'
 import { useNotificationToasts } from '@/hooks/use-notification-toasts'
 import { useServerSocket } from '@/hooks/use-server-socket'
 import { usePanelPreferencesHydrate } from '@/hooks/use-panel-preferences-hydrate'
 
-/**
- * AppShell —— 主布局壳
- * ┌────────────────────────────────────────────────────┐
- * │ 顶栏：服务器 ▸ 搜索(Cmd+K) ▸ 状态点 ▸ 铃铛 ▸ 主题切换 │
- * ├──────┬─────────────────────────────────────────────┤
- * │ 侧栏 │ Outlet（页面内容）                            │
- * └──────┴─────────────────────────────────────────────┘
- * 主题同步在根级 main.tsx（ThemeClassSync），覆盖 AppShell 外的登录/引导路由
- */
+/** 全站共享详情基线；切页和 WS 局部更新不应触发缓存回写。 */
+export function InstanceStatusSync() {
+  const instanceId = useServerStore((s) => s.instanceId)
+  const setStatus = useServerStore((s) => s.setStatus)
+  const { data } = useInstanceStatus(instanceId)
+  useEffect(() => {
+    if (data) setStatus(data)
+  }, [data, setStatus])
+  return null
+}
+
+/** 侧栏与顶栏常驻，页面内容在 main 内独立滚动。 */
 export function AppShell() {
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed)
   const mobileNavOpen = useUiStore((s) => s.mobileNavOpen)
   const setMobileNavOpen = useUiStore((s) => s.setMobileNavOpen)
   const instanceId = useServerStore((s) => s.instanceId)
+  const pendingInstanceId = useServerStore((s) => s.pendingInstanceId)
   const setInstanceId = useServerStore((s) => s.setInstanceId)
+  const { data: instances, isSuccess, isFetching } = useInstances()
 
-  // 默认服务器选择：列表就绪后
-  // - 未选择过 → 取第一个（单服务器场景；列表按创建时间倒序，即最近创建的）
-  // - 已选择（含从 localStorage 读回的）→ 只有当它**仍在列表里**才保留；
-  //   不在了（服务器被删、或换了另一个面板）则回落到第一个。
-  // 不能无条件保留：陈旧 id 会让所有 per-instance 查询 404，界面停在
-  // 「加载失败」，而用户看着顶栏一个根本不存在的服务器名。
-  const instancesQuery = useInstances()
   useEffect(() => {
-    const list = instancesQuery.data
-    if (!list || list.length === 0) return
-    if (!instanceId) {
-      setInstanceId(list[0]!.id)
-      return
-    }
-    if (!list.some((i) => i.id === instanceId)) {
-      setInstanceId(list[0]!.id)
-    }
-  }, [instancesQuery.data, instanceId, setInstanceId])
+    // 部署完成后刷新列表期间，缓存里还没有刚选中的服务器。
+    if (!isSuccess || isFetching) return
+    const preferred = instanceId ?? pendingInstanceId
+    const next = instances.find((item) => item.id === preferred)?.id ?? instances[0]?.id ?? null
+    if (pendingInstanceId || next !== instanceId) setInstanceId(next)
+  }, [instances, isSuccess, isFetching, instanceId, pendingInstanceId, setInstanceId])
 
   // 面板偏好（跨设备一致的配置）：全站唯一拉取点，之后各消费方同步读内存
   usePanelPreferencesHydrate()
@@ -58,7 +52,7 @@ export function AppShell() {
   useNotificationToasts()
 
   return (
-    <div className="mcs-shell-bg mcs-grain flex h-dvh overflow-hidden text-mcs-text-default">
+    <div className="mcs-shell-bg relative flex h-dvh overflow-hidden text-mcs-text-default">
       {/* 无障碍（P5）：键盘 Tab 首站跳过侧栏/顶栏直达内容区，平时移出屏外 */}
       <a
         href="#main-content"
@@ -66,6 +60,7 @@ export function AppShell() {
       >
         跳到主要内容
       </a>
+      <InstanceStatusSync />
       <AppSidebar
         collapsed={sidebarCollapsed}
         mobileNavOpen={mobileNavOpen}

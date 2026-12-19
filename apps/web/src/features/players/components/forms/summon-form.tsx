@@ -16,6 +16,7 @@ import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
 import { TONE_SELECTED_CLASSES } from '@/components/mcs/tone'
 import { searchEntities, type McEntity } from '@/lib/mc-entities'
+import { notifyPlayerActionError } from '../../mutations'
 import type { ActionFormProps } from './types'
 import { OfflineBanner } from './offline-banner'
 
@@ -64,6 +65,8 @@ export function SummonForm({ isRconConnected, onAction }: ActionFormProps) {
     try {
       await onAction({ kind: 'command', command: buildCommand() })
       toast.success(`已召唤：${selectedEntity.name}`)
+    } catch (error) {
+      notifyPlayerActionError(`召唤${selectedEntity.name}`, error)
     } finally {
       setLoading(false)
     }

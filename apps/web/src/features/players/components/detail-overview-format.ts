@@ -1,6 +1,4 @@
-/**
- * OverviewTab 概览格式化工具与标签常量（常量表与纯函数单一职责收口）
- */
+import type { Player } from '@/api/types'
 
 export const GAME_MODE_LABELS: Record<string, string> = {
   survival: '生存',
@@ -15,13 +13,29 @@ export const DIMENSION_LABELS: Record<string, string> = {
   end: '末地',
 }
 
-/** 等级罗马数字（II/III…） */
+/** 详情回退只保证身份字段，动态读数可能缺席。 */
+export function reading(value: number | null | undefined) {
+  return value != null && Number.isFinite(value) ? value : null
+}
+
+/** 名单、概览和治疗入口必须使用同一条半血边界，不假设原版上限。 */
+export function vitality(player: Pick<Player, 'health' | 'maxHealth' | 'armor'>) {
+  const health = reading(player.health)
+  const limit = reading(player.maxHealth)
+  const maxHealth = limit !== null && limit > 0 ? limit : null
+  return {
+    health,
+    maxHealth,
+    armor: reading(player.armor),
+    low: health !== null && maxHealth !== null && health < maxHealth / 2,
+  }
+}
+
 export function toRomanLabel(level: number): string {
   const romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X']
   return romans[level - 1] ?? String(level)
 }
 
-/** 药水剩余时长（秒 → m:ss 或 无限） */
 export function formatEffectDuration(seconds: number): string {
   if (seconds < 0) return '∞'
   const m = Math.floor(seconds / 60)
@@ -29,12 +43,10 @@ export function formatEffectDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-/** 时长格式（X天X小时/X小时X分/X分） */
-export function formatPlayTime(seconds: number): string {
-  const days = Math.floor(seconds / 86_400)
-  const hours = Math.floor((seconds % 86_400) / 3600)
+export function formatPlayTime(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—'
+  if (seconds < 60) return `${Math.floor(seconds)}s`
+  const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days}天${hours}小时`
-  if (hours > 0) return `${hours}小时${minutes}分`
-  return `${minutes}分`
+  return hours ? `${hours}h ${minutes}m` : `${minutes}m`
 }

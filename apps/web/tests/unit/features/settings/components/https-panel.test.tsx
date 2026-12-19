@@ -119,6 +119,15 @@ describe('HttpsPanel', () => {
     expect(screen.queryByText(/已信任，可以切到 https/)).not.toBeInTheDocument()
   })
 
+  it('读取失败不等于未启用，重试后可查看证书', async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    renderPanel()
+    expect(await screen.findByRole('alert')).toHaveTextContent('证书信息读取失败')
+    expect(screen.queryByText('面板未启用内置 HTTPS')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '重试读取证书' }))
+    expect(await screen.findByText(FINGERPRINT)).toBeVisible()
+  })
+
   it('服务端未启用时说明原因，而不是给出装不成功的引导', async () => {
     vi.stubGlobal(
       'fetch',
@@ -137,7 +146,7 @@ describe('HttpsPanel', () => {
       ),
     )
     renderPanel()
-    expect(await screen.findByText('本机未启用加密访问')).toBeInTheDocument()
+    expect(await screen.findByText('面板未启用内置 HTTPS')).toBeInTheDocument()
     expect(screen.getByText(/系统缺少 openssl 命令/)).toBeInTheDocument()
     expect(screen.queryByText('1. 下载并安装根证书')).not.toBeInTheDocument()
   })

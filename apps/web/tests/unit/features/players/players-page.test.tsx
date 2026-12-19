@@ -3,7 +3,7 @@
  * MSW 拦截（mockPlayers 结构占位数据，无真实服务器信息）
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll, beforeAll } from 'vitest'
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { HttpResponse, http } from 'msw'
@@ -11,7 +11,7 @@ import { setupServer } from 'msw/node'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { Toaster } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { handlers, mockPlayers } from '@tests/support/handlers'
+import { handlers, mockInstanceStatus, mockPlayers } from '@tests/support/handlers'
 import { PlayersPage } from '@/features/players/players-page'
 import { usePlayersUiStore } from '@/features/players/store'
 import { useGiveDraftStore } from '@/features/players/give-draft'
@@ -40,10 +40,12 @@ function renderPage(initialPath = '/players') {
           </QueryClientProvider>
         ),
       },
+      { path: '/other', element: <div>其他页面</div> },
     ],
     { initialEntries: [initialPath] },
   )
-  return render(<RouterProvider router={router} />)
+  const view = render(<RouterProvider router={router} />)
+  return { ...view, router }
 }
 
 beforeEach(() => {
@@ -64,7 +66,30 @@ beforeEach(() => {
 })
 
 describe('PlayersPage', () => {
-  it('列表加载失败：错误态替换整张表（不呈现为「暂无在线玩家」），可重试', async () => {
+  it('首轮查询未落定不报空或零条，成功返回空集合才显示暂无玩家数据', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    server.use(
+      http.get('*/api/v1/instances/:id/players', async () => {
+        await pending
+        return HttpResponse.json({
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          data: [],
+          timestamp: '',
+        })
+      }),
+    )
+    renderPage()
+    expect(screen.queryAllByText(/暂无玩家数据|共 0 条|0 \/ 0 名玩家/)).toHaveLength(0)
+    finish()
+    expect(await screen.findByText('暂无玩家数据')).toBeInTheDocument()
+  })
+
+  it('列表加载失败：错误态替换整张表，不误报为空，可重试', async () => {
     let calls = 0
     server.use(
       http.get('*/api/v1/instances/:id/players', () => {
@@ -88,14 +113,13 @@ describe('PlayersPage', () => {
 
     expect(await screen.findByText('加载失败')).toBeInTheDocument()
     expect(screen.getByText(/无法获取玩家列表/)).toBeInTheDocument()
-    // 错误不得被呈现为误导性空态（玩家表整体不渲染）
-    expect(screen.queryByText('暂无在线玩家')).not.toBeInTheDocument()
+    expect(screen.queryAllByText(/暂无玩家数据|共 0 条|0 \/ 0 名玩家/)).toHaveLength(0)
 
     await user.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByText('Steve')).toBeInTheDocument()
   })
 
-  it('无服务器：服务器门替换整页，不谎报「暂无在线玩家」', async () => {
+  it('无服务器：服务器门替换整页，不谎报「暂无玩家数据」', async () => {
     server.use(
       http.get('*/api/v1/instances', () =>
         HttpResponse.json({
@@ -111,8 +135,7 @@ describe('PlayersPage', () => {
     renderPage()
 
     expect(await screen.findByText('暂无服务器')).toBeInTheDocument()
-    // 无服务器时 usePlayers 被 disabled、isLoading=false → 表格会显示「暂无在线玩家」（真实病因是没有服务器）
-    expect(screen.queryByText('暂无在线玩家')).not.toBeInTheDocument()
+    expect(screen.queryByText('暂无玩家数据')).not.toBeInTheDocument()
   })
 
   it('渲染玩家表格（在线/离线/封禁/假人）', async () => {
@@ -148,6 +171,7 @@ describe('PlayersPage', () => {
       target: { value: 'zzz-not-exist' },
     })
     expect(await screen.findByText('没有匹配的玩家')).toBeInTheDocument()
+    expect(screen.getByText('0 / 5 名玩家')).toBeInTheDocument()
   })
 
   it('无匹配空态提供「清空筛选」CTA：点击恢复全量列表', async () => {
@@ -164,17 +188,17 @@ describe('PlayersPage', () => {
     expect(screen.queryByTestId('players-clear-filter')).not.toBeInTheDocument()
   })
 
-  it('点击行打开详情面板（概览 Tab：操作按钮组与基本信息）', async () => {
+  it('点击行打开详情面板（概览 Tab：操作按钮组与玩家档案）', async () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('Steve')
     await user.click(screen.getByText('Steve').closest('tr')!)
     // 详情面板出现（概览操作组；Steve 为 OP → 显示「取消 OP」）
-    expect(await screen.findByRole('button', { name: /取消 OP|设为 OP/ })).toBeInTheDocument()
-    expect(screen.getByText('基本信息')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '权限与处置' })).toBeInTheDocument()
+    expect(screen.getByText('玩家档案')).toBeInTheDocument()
     // 关闭按钮
     fireEvent.click(screen.getByRole('button', { name: '关闭详情面板' }))
-    expect(screen.queryByText('基本信息')).not.toBeInTheDocument()
+    expect(screen.queryByText('玩家档案')).not.toBeInTheDocument()
   })
 
   it('键盘 Enter 打开行详情（入口是玩家名按钮，行本身不再响应按键）', async () => {
@@ -185,11 +209,11 @@ describe('PlayersPage', () => {
     row.focus()
     // 行是 row 角色、不可聚焦于交互语义：回车落在行上不打开详情
     fireEvent.keyDown(row, { key: 'Enter' })
-    expect(screen.queryByText('基本信息')).not.toBeInTheDocument()
+    expect(screen.queryByText('玩家档案')).not.toBeInTheDocument()
     // 行内真控件才是键盘入口（原生 button：回车与空格都可激活）
     screen.getByRole('button', { name: '查看 Steve 详情' }).focus()
     await user.keyboard('{Enter}')
-    expect(await screen.findByRole('button', { name: /取消 OP|设为 OP/ })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '权限与处置' })).toBeInTheDocument()
   })
 
   it('行内溢出菜单：封禁入口打开封禁对话框', async () => {
@@ -206,7 +230,7 @@ describe('PlayersPage', () => {
     expect(screen.getByRole('radio', { name: '作弊' })).toBeInTheDocument()
   })
 
-  it('批量选择出现底部操作条（9 动作）', async () => {
+  it('批量选择出现批量操作条（9 动作）', async () => {
     renderPage()
     await screen.findByText('Steve')
     // 勾选两行（Steve + Alex）
@@ -219,7 +243,7 @@ describe('PlayersPage', () => {
     for (const label of [
       '传送',
       '给予物品',
-      '白名单',
+      '加入白名单',
       '移除白名单',
       '设为 OP',
       '取消 OP',
@@ -233,7 +257,20 @@ describe('PlayersPage', () => {
   it('深链接 ?player=Steve 打开详情弹窗', async () => {
     renderPage('/players?player=Steve')
     const dialog = await screen.findByRole('dialog', { name: /Steve 详情/ })
-    expect(within(dialog).getByText('基本信息')).toBeInTheDocument()
+    expect(within(dialog).getByText('玩家档案')).toBeInTheDocument()
+  })
+
+  it('离开深链页面切换实例后返回，不把旧详情 URL 应用到新实例', async () => {
+    const { router } = renderPage('/players?player=Steve')
+    await screen.findByRole('dialog', { name: /Steve 详情/ })
+    await act(async () => router.navigate('/other'))
+    await act(async () => {
+      useServerStore.getState().setInstanceId('other')
+      await router.navigate(-1)
+    })
+    await screen.findByText('Steve')
+    expect(screen.queryByRole('dialog', { name: /Steve 详情/ })).not.toBeInTheDocument()
+    expect(router.state.location.search).toBe('')
   })
 
   it('详情弹窗内 ‹ › 按表格顺序换人，保留当前 Tab', async () => {
@@ -301,11 +338,95 @@ describe('PlayersPage', () => {
     expect(useGiveDraftStore.getState().entries).toHaveLength(0)
   })
 
+  it.each([
+    ['已停服', false, 'stopped', false, false, '请先启动服务器'],
+    ['已停止但仍有就绪快照', false, 'ready', true, false, '请先启动服务器'],
+    ['仍在启动', true, 'starting', true, false, '请等待服务器就绪'],
+    ['未确认就绪', true, 'unknown', true, false, '请等待服务器就绪'],
+    ['无回执通道', true, 'ready', false, false, '需要 RCON 或 MSMP 请求通道'],
+    ['仅有推送', true, 'ready', false, true, '需要 RCON 或 MSMP 请求通道'],
+  ] as const)(
+    '%s：能查封禁历史，不允许解封或添加白名单',
+    async (_, isRunning, startupState, rcon, msmpPush, reason) => {
+      server.use(
+        http.get('*/api/v1/instances/:id', () =>
+          HttpResponse.json({
+            status: 'ok',
+            code: 0,
+            message: 'Success',
+            data: {
+              ...mockInstanceStatus,
+              isRunning,
+              startupState,
+              capabilities: { rcon, msmp: false, msmpPush },
+            },
+            timestamp: new Date().toISOString(),
+          }),
+        ),
+      )
+      renderPage()
+      await screen.findByText(`解封和添加白名单：${reason}`)
+      const add = screen.getByRole('button', { name: '添加白名单' })
+      expect(add).toBeDisabled()
+      expect(add).toHaveAttribute('aria-description', reason)
+      const records = screen.getByRole('button', { name: '封禁记录' })
+      expect(records).not.toHaveAttribute('title')
+      fireEvent.click(records)
+      const dialog = within(await screen.findByRole('dialog', { name: '封禁记录' }))
+      expect(await dialog.findByText('Ghost')).toBeInTheDocument()
+      expect(dialog.getByRole('button', { name: '解封' })).toBeDisabled()
+      expect(dialog.getByText(`暂不能解封：${reason}。`, { exact: false })).toBeInTheDocument()
+    },
+  )
+
+  it('状态未返回或读取失败时可查记录，不推断服务器已停服或允许写入', async () => {
+    let fail!: () => void
+    const pending = new Promise<void>((resolve) => {
+      fail = resolve
+    })
+    server.use(
+      http.get('*/api/v1/instances/:id', async () => {
+        await pending
+        return HttpResponse.error()
+      }),
+    )
+    renderPage()
+    await screen.findByText('Steve')
+    expect(screen.getByRole('button', { name: '添加白名单' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '封禁记录' }))
+    const pardon = await screen.findByRole('button', { name: '解封' })
+    expect(pardon).toBeDisabled()
+    expect(pardon).toHaveAttribute('aria-description', '正在确认服务器状态')
+    fail()
+    await screen.findByText(/暂不能解封：无法确认服务器状态/)
+    expect(pardon).toBeDisabled()
+  })
+
+  it.each(['rcon', 'msmp'] as const)('已就绪且只有 %s：可加白和解封', async (channel) => {
+    server.use(
+      http.get('*/api/v1/instances/:id', () =>
+        HttpResponse.json({
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          data: {
+            ...mockInstanceStatus,
+            capabilities: { rcon: channel === 'rcon', msmp: channel === 'msmp', msmpPush: false },
+          },
+          timestamp: new Date().toISOString(),
+        }),
+      ),
+    )
+    renderPage()
+    await waitFor(() => expect(screen.getByRole('button', { name: '添加白名单' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '封禁记录' }))
+    expect(await screen.findByRole('button', { name: '解封' })).toBeEnabled()
+  })
+
   it('封禁记录弹窗：全量列表 + 解封确认', async () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByText('Steve')
-    // 筛选栏入口打开弹窗
     await user.click(screen.getByRole('button', { name: '封禁记录' }))
     const dialog = await screen.findByRole('dialog')
     // 列表：Charlie（生效中剩 12 小时）+ Ghost（已解除）

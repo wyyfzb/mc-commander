@@ -27,21 +27,22 @@ async function setupConnection(page: Page) {
 test.describe('备份页', () => {
   test('页面标题 + 列表 + 立即备份 + 恢复确认取消', async ({ page }) => {
     await setupConnection(page)
+    await page.setExtraHTTPHeaders({ 'x-mock-instance-running': 'false' })
     await page.goto('/backups')
 
     // 页面级标题（h2）与列表区块标题（h3）各就其位，两者不同名
     await expect(page.getByRole('heading', { name: '备份', level: 2 })).toBeVisible()
     await expect(page.getByRole('heading', { name: '备份列表', level: 3 })).toBeVisible()
     // 首句用用户词交代「备份 = 某一刻的存档」
-    await expect(page.getByText(/备份就是这个服务器在某一刻的存档/)).toBeVisible()
+    await expect(page.getByText(/整份恢复会覆盖世界、插件和配置/)).toBeVisible()
 
     // 快照机制说明收进信息入口：正文不常驻，点开才读到
     await expect(
-      page.getByText('快照备份：未修改文件零拷贝增量传输，超出保留策略自动清理'),
+      page.getByText('支持增量复制时会复用未修改的文件，超出保留策略的快照会被自动清理'),
     ).toHaveCount(0)
     await page.getByRole('button', { name: '快照备份说明' }).click()
     await expect(page.getByRole('dialog', { name: '快照备份说明' })).toContainText(
-      '快照备份：未修改文件零拷贝增量传输，超出保留策略自动清理',
+      '支持增量复制时会复用未修改的文件，超出保留策略的快照会被自动清理',
     )
     await page.keyboard.press('Escape')
     // 列表行（mock 2 条：completed / failed）。名称都用精确匹配：
@@ -52,9 +53,9 @@ test.describe('备份页', () => {
     await page.getByRole('button', { name: '立即备份' }).click()
     await expect(page.getByText('备份任务已启动')).toBeVisible()
     // 恢复确认（B3 危险弹窗：红色警示 + 输入服务器名确认）
-    await page.getByRole('button', { name: '手动备份 恢复' }).click()
+    await page.getByRole('button', { name: /手动备份 恢复 #\d+/ }).click()
     await expect(page.getByRole('heading', { name: '恢复备份（危险操作）' })).toBeVisible()
-    await expect(page.getByText(/覆盖当前世界数据，且不可撤销/)).toBeVisible()
+    await expect(page.getByText(/整份恢复会覆盖世界、插件、模组、配置和白名单等数据/)).toBeVisible()
 
     // 取消路径：不输入名字时确认按钮禁用（服务器名确认是服务端强制的同一道闸门）
     await expect(page.getByRole('button', { name: '恢复到「手动备份」' })).toBeDisabled()
@@ -63,7 +64,7 @@ test.describe('备份页', () => {
 
     // 确认路径：输入服务器名 → 请求体必须带 confirmName（服务端按服务器名强制校验；
     // mock 与真实服务端同语义，缺名会回 400 40017）
-    await page.getByRole('button', { name: '手动备份 恢复' }).click()
+    await page.getByRole('button', { name: /手动备份 恢复 #\d+/ }).click()
     const restoreReq = page.waitForRequest(
       (r) => /\/api\/v1\/backups\/\d+\/restore$/.test(r.url()) && r.method() === 'POST',
     )
@@ -76,7 +77,77 @@ test.describe('备份页', () => {
     await maybeShot(page, 'backups-page-dark.png')
   })
 
+  test('同名备份：窄屏完整显示快照信息，核对编号后取消并返回原行', async ({ page }) => {
+    await setupConnection(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    const name = '手动备份'
+    const data = [71, 72].map((id) => ({
+      id,
+      instanceId: 'e2e-demo',
+      name,
+      status: 'completed',
+      type: 'manual',
+      worldName: 'world',
+      createdAt: '2026-10-12T10:21:00',
+      updatedAt: '2026-10-12T10:21:10',
+      size: 524_288_000,
+    }))
+    await page.route('**/api/v1/instances/e2e-demo/backups?*', (route) =>
+      route.fulfill({
+        json: { status: 'ok', code: 0, message: 'Success', data, timestamp: '' },
+      }),
+    )
+    await page.goto('/backups')
+    const row = page.getByRole('group', { name: '手动备份 #72' })
+    const meta = '2026-10-12 10:21 · 500.0 MB'
+    const detail = row.getByText(meta, { exact: true })
+    const remove = row.getByRole('button', { name: '手动备份 删除 #72' })
+    await expect(detail).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    for (const text of [page.getByText(`上次备份：${meta}`), detail, row]) {
+      expect(
+        await text.evaluate(
+          (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+        ),
+      ).toBe(true)
+    }
+    for (const button of await row.getByRole('button').all()) {
+      const box = await button.boundingBox()
+      expect(box?.width).toBeGreaterThanOrEqual(40)
+      expect(box?.height).toBeGreaterThanOrEqual(40)
+    }
+    await remove.click()
+    const dialog = page.getByRole('dialog', { name: '删除备份 #72？' })
+    await expect(dialog).toContainText(meta)
+    await expect(dialog.getByRole('button', { name: '删除备份 #72' })).toBeVisible()
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(remove).toBeFocused()
+
+    // 横排的最小容器宽 672px；视口需另计页面两侧内距及卡片边框。
+    for (const width of [671, 672]) {
+      const viewport = page.viewportSize()!
+      await page.setViewportSize({
+        width: viewport.width + width - (await row.evaluate((el) => el.clientWidth)),
+        height: viewport.height,
+      })
+      await expect.poll(() => row.evaluate((el) => el.clientWidth)).toBe(width)
+      const information = await detail.boundingBox()
+      const action = await remove.boundingBox()
+      expect(action!.y >= information!.y + information!.height).toBe(width < 672)
+    }
+  })
+
+  test('运行中的服务器不能回退世界元数据', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/backups')
+    const card = page.locator('#world-rollback')
+    await expect(card.getByText('上一代 level.dat_old', { exact: true })).toBeVisible()
+    await expect(card.getByRole('button', { name: '用上一代存档恢复' })).toHaveCount(0)
+    await expect(card).toContainText(/停服|停止服务器/)
+  })
+
   test('上一代存档回退：确认后覆盖并提示安全副本', async ({ page }) => {
+    await page.setExtraHTTPHeaders({ 'x-mock-instance-running': 'false' })
     await setupConnection(page)
     await page.goto('/backups')
 

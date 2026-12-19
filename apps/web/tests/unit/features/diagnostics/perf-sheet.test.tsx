@@ -295,6 +295,7 @@ describe('PerfSheet：态覆盖', () => {
     render(<PerfSheet />)
 
     expect(await screen.findByText(/读不到服务器运行状态/)).toBeInTheDocument()
+    expect(screen.getByText('诊断目标：demo')).toBeVisible()
     expect(screen.getByRole('button', { name: /取一次快照/ })).toBeEnabled()
     // 反向锚点：「已停止」是另一条事实，读失败时不得说成它
     expect(screen.queryByText(/服务器未在运行/)).not.toBeInTheDocument()

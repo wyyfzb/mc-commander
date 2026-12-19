@@ -196,14 +196,17 @@ export function InstanceCards({
             onCheckReachability ? () => onCheckReachability(instance.id) : undefined
           }
           checkingReachability={checkingReachabilityId === instance.id}
-          className={`animate-mcs-fade-up mcs-delay-${Math.min(index + 1, 6)}`}
+          className={cn(
+            `animate-mcs-fade-up mcs-delay-${Math.min(index + 1, 6)}`,
+            instances.length === 1 && '@5xl:col-span-2',
+          )}
         />
       ))}
       {instances.length === 1 && (
         <DeployGuideTile
           onDeploy={onDeploy}
           remainingText={remainingMemoryText}
-          className="animate-mcs-fade-up mcs-delay-2 @5xl:col-span-2"
+          className="animate-mcs-fade-up mcs-delay-2"
         />
       )}
     </div>
@@ -237,7 +240,7 @@ function InstanceCard({
   isCurrent: boolean
   detail: InstanceStatus | undefined
   detailLoading: boolean
-  /** 详情查询失败（无旧值可留——有旧值时仍按旧值渲染，不打扰用户） */
+  /** 详情查询失败时需标明读数是否过期 */
   detailFailed: boolean
   onRetryDetail: () => void
   isUninstalling: boolean
@@ -379,7 +382,7 @@ function InstanceCard({
             ready ? SEMANTIC_TONE_CLASSES.success.text : 'text-mcs-text-muted',
           )}
         >
-          {ready ? `${lifecycleLabel} · ${playerCount} 人在线` : lifecycleLabel}
+          {lifecycleLabel}
         </p>
         {restartPendingAt !== undefined && (
           <StatusPill
@@ -435,7 +438,7 @@ function InstanceCard({
               type="button"
               onClick={onCheckReachability}
               disabled={checkingReachability}
-              className="rounded-mcs-xs px-1 text-mcs-2xs text-mcs-text-muted transition-colors hover:bg-mcs-state-hover hover:text-mcs-text-default focus-visible:outline-2 focus-visible:outline-mcs-focus-ring focus-visible:outline-offset-1 disabled:opacity-50"
+              className="min-h-7 rounded-mcs-xs px-1 text-mcs-xs text-mcs-text-muted transition-colors hover:bg-mcs-state-hover hover:text-mcs-text-default focus-visible:outline-2 focus-visible:outline-mcs-focus-ring focus-visible:outline-offset-1 disabled:opacity-50"
             >
               {checkingReachability ? '正在检测外网连通…' : '检测玩家能否连进来'}
             </button>
@@ -497,12 +500,12 @@ function InstanceCard({
         <Metric label="世界" value={formatWorldSize(detail?.worldSize)} />
       </div>
 
-      {/* 详情失败行：指标区此时满屏「—」，不说明就等于宣称「这台机器没有 TPS/内存/世界大小」。
-          只在无旧值可留时出现——有旧值时旧数据仍在卡片上，加提示反而打断（同 lib/query-phase 口径） */}
-      {detailFailed && !detail && (
+      {detailFailed && (
         <NoticeBanner variant="warning" icon={TriangleAlert}>
           <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <span>运行详情获取失败，上方指标不可用</span>
+            <span>
+              {detail ? '运行详情更新失败，显示上次读数' : '运行详情获取失败，上方指标不可用'}
+            </span>
             <Button size="xs" variant="outline" onClick={onRetryDetail}>
               重试
             </Button>

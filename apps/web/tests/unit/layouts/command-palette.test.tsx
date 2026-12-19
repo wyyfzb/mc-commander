@@ -8,7 +8,7 @@
  * mock 数据为结构占位（演示服务器），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, beforeAll } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
@@ -16,7 +16,7 @@ import { setupServer } from 'msw/node'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { Toaster, toast } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { handlers, mockInstanceStatus } from '@tests/support/handlers'
+import { handlers, mockInstanceStatus, mockPlayers } from '@tests/support/handlers'
 import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
 import { useUiStore } from '@/stores/ui'
@@ -45,6 +45,7 @@ function renderPalette() {
           </QueryClientProvider>
         ),
       },
+      { path: '/players', element: <div>玩家页</div> },
       { path: '/settings', element: <div>设置页</div> },
       { path: '/settings/notifications', element: <div>通知设置页</div> },
     ],
@@ -90,11 +91,16 @@ describe('CommandPalette 服务器操作分组', () => {
     expect(screen.getByRole('option', { name: /停止服务器 · 演示服务器/ })).toBeInTheDocument()
   })
 
-  it('停止：先关面板弹二次确认，确认后发 POST stop', async () => {
+  it('停止：确认后发 POST stop，收到回执前保留在途弹窗', async () => {
     let stopCalled = false
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
     server.use(
-      http.post('*/api/v1/instances/:id/stop', () => {
+      http.post('*/api/v1/instances/:id/stop', async () => {
         stopCalled = true
+        await pending
         return HttpResponse.json({
           status: 'ok',
           code: 0,
@@ -109,12 +115,54 @@ describe('CommandPalette 服务器操作分组', () => {
 
     // 面板已关，确认弹窗独立弹出
     expect(await screen.findByText('停止服务器')).toBeInTheDocument()
-    expect(screen.getByText('确定要关闭服务器吗？')).toBeInTheDocument()
+    expect(screen.getByText('确定要停止「演示服务器」吗？')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '停止' }))
 
-    await waitFor(() => expect(stopCalled).toBe(true))
-    await waitFor(() => expect(screen.queryByText('确定要关闭服务器吗？')).not.toBeInTheDocument())
+    try {
+      await waitFor(() => expect(stopCalled).toBe(true))
+      expect(screen.getByRole('button', { name: '处理中…' })).toBeDisabled()
+    } finally {
+      finish()
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
+
+  it.each(['停止', '重启'])(
+    '%s 确认期间切换服务器：保留原目标，提示重选且不发送请求',
+    async (action) => {
+      const received: string[] = []
+      server.use(
+        http.post('*/api/v1/instances/:id/:action', ({ request }) => {
+          received.push(request.url)
+          return HttpResponse.json({
+            status: 'ok',
+            code: 0,
+            message: 'Success',
+            data: null,
+            timestamp: '',
+          })
+        }),
+      )
+      const user = await openPaletteAndFindGroup()
+      await user.click(screen.getByRole('option', { name: `${action}服务器 · 演示服务器` }))
+      const dialog = await screen.findByRole('dialog', { name: `${action}服务器` })
+      act(() => {
+        useServerStore.getState().setInstanceId('demo-two')
+        useServerStore
+          .getState()
+          .setStatus({ ...mockInstanceStatus, id: 'demo-two', name: '另一台服务器' })
+      })
+
+      expect(dialog).toHaveAccessibleDescription(new RegExp(`${action}「演示服务器」`))
+      expect(
+        within(dialog).getByText('当前服务器已切换，请取消后重新选择操作。'),
+      ).toBeInTheDocument()
+      const confirm = within(dialog).getByRole('button', { name: action })
+      expect(confirm).toBeDisabled()
+      await user.click(confirm)
+      expect(received).toEqual([])
+    },
+  )
 
   it('重启：二次确认后发 POST restart', async () => {
     let restartCalled = false
@@ -138,6 +186,41 @@ describe('CommandPalette 服务器操作分组', () => {
     await waitFor(() =>
       expect(screen.getByText('新进程已启动，游戏就绪状态待确认')).toBeInTheDocument(),
     )
+  })
+
+  it.each([
+    ['停止', 'stop', '操作失败'],
+    ['重启', 'restart', '重启失败'],
+  ])('%s 失败：等待回执、提示原因并结束确认', async (action, endpoint, message) => {
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    server.use(
+      http.post(`*/api/v1/instances/:id/${endpoint}`, async () => {
+        await pending
+        return HttpResponse.json(
+          { status: 'error', code: 40923, message: '停止未确认', details: null, timestamp: '' },
+          { status: 409 },
+        )
+      }),
+    )
+    const user = await openPaletteAndFindGroup()
+    await user.click(screen.getByRole('option', { name: new RegExp(`${action}服务器`) }))
+    const dialog = await screen.findByRole('dialog', { name: `${action}服务器` })
+    try {
+      await user.click(within(dialog).getByRole('button', { name: action }))
+      await user.keyboard('{Control>}k{/Control}')
+      expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      expect(screen.getByRole('button', { name: '处理中…' })).toBeDisabled()
+    } finally {
+      finish()
+    }
+    expect(
+      await screen.findByText(`${message}：未确认进程已退出，请检查服务器日志`),
+    ).toBeInTheDocument()
+    expect(dialog).not.toBeInTheDocument()
   })
 
   it('备份：无确认直接执行 POST backups', async () => {
@@ -203,6 +286,50 @@ describe('CommandPalette 操作辅助', () => {
       lastStatusEvent: null,
       phase: {},
     })
+  })
+
+  it('Ctrl+K 只展示 50 名玩家，搜索覆盖全名单，回车打开同前缀中的精确匹配', async () => {
+    const players = Array.from({ length: 51 }, (_, index) => ({
+      ...mockPlayers[1]!,
+      name: `Alex_${index}`,
+      uuid: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    players.push({ ...mockPlayers[2]!, name: 'Alex' })
+    server.use(
+      http.get('*/api/v1/instances/:id/players', () =>
+        HttpResponse.json({
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          data: players,
+          timestamp: '',
+        }),
+      ),
+    )
+    const router = renderPalette()
+    const user = userEvent.setup()
+    await user.keyboard('{Control>}k{/Control}')
+    const input = await screen.findByRole('combobox')
+    const group = await screen.findByRole('group', { name: '玩家（点选打开详情）' })
+    expect(within(group).getAllByRole('option')).toHaveLength(50)
+
+    await user.click(input)
+    await user.paste('alex_50')
+    expect(await screen.findByRole('option', { name: 'Alex_50' })).toBeInTheDocument()
+    await user.clear(input)
+    await user.type(input, 'alex')
+    expect(within(group).getAllByRole('option')).toHaveLength(50)
+    await user.keyboard('{Enter}')
+    expect(router.state.location).toMatchObject({ pathname: '/players', search: '?player=Alex' })
+  })
+
+  it('玩家状态也可检索，关闭后重新打开恢复完整候选', async () => {
+    const user = await openPaletteAndFindGroup()
+    const input = screen.getByRole('combobox')
+    await user.type(input, '已封禁')
+    expect(await screen.findByRole('option', { name: /Charlie.*已封禁/ })).toBeInTheDocument()
+    await user.keyboard('{Escape}{Control>}k{/Control}')
+    expect(await screen.findByRole('option', { name: 'Alex' })).toBeInTheDocument()
   })
 
   it('键盘指引 footer 常驻：↑↓ 选择 / ↵ 确认 / Esc 关闭', async () => {

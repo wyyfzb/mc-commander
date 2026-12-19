@@ -1,12 +1,6 @@
-/**
- * OverviewTab 组件测试（生产 bug 回归：真实服务端详情接口不返回
- * potionEffects/ipHistory 字段，类型却声明为必填数组 → 渲染 .length 崩溃）
- * - 真实服务端契约形态（缺字段）渲染不崩溃
- * - 提供字段时正常展示 IP 登录历史 / 药水效果
- * 数据全部为虚构占位
- */
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { Player } from '@/api/types'
 import type { QueryPhase } from '@/lib/query-phase'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -73,6 +67,8 @@ function renderOverview(player: Player, bansPhase: QueryPhase = 'ready', bans: B
         instanceId="demo"
         player={player}
         isRconConnected={false}
+        listWriteDisabledReason="需要通道"
+        commandWriteDisabledReason="需要 RCON 连接"
         bans={bans}
         bansPhase={bansPhase}
         bansError={bansPhase === 'failed' ? new Error('boom') : null}
@@ -84,7 +80,111 @@ function renderOverview(player: Player, bansPhase: QueryPhase = 'ready', bans: B
   )
 }
 
+describe('概览读数与处境', () => {
+  it.each([
+    [9.5, 20, false, true],
+    [10, 20, true, false],
+    [12, 20, false, false],
+    [5, 16, true, true],
+    [3, null, true, false],
+    [null, 20, true, false],
+  ] as const)('生命 %s/%s，燃烧 %s，低血 %s：两种提醒独立', (health, maxHealth, isBurning, low) => {
+    renderOverview(makePlayer({ isOnline: true, health, maxHealth, isBurning }))
+    expect(Boolean(screen.queryByText(/生命不足一半/))).toBe(low)
+    expect(Boolean(screen.queryByText(/治疗不会解除燃烧/))).toBe(isBurning)
+    expect(screen.getByRole('button', { name: '治疗' })).toHaveAttribute(
+      'data-variant',
+      low ? 'default' : 'secondary',
+    )
+  })
+
+  it('生命上限未知时保留当前值和独立零读数，只有已知量程才画刻度', () => {
+    renderOverview(makePlayer({ isOnline: true, health: 6, hunger: 0, armor: 15, xpLevel: 0 }))
+    expect(screen.getByText(/生命上限未知/)).toBeVisible()
+    expect(screen.getByText('生命').parentElement).toHaveTextContent('6 / —')
+    expect(screen.getByText('等级').parentElement).toHaveTextContent('0 级')
+    expect(screen.queryByRole('meter', { name: '生命' })).not.toBeInTheDocument()
+    expect(screen.getByRole('meter', { name: '饥饿' })).toHaveAttribute('aria-valuenow', '0')
+    expect(screen.getByRole('meter', { name: '护甲' })).toHaveAttribute('aria-valuenow', '15')
+    expect(screen.getByRole('meter', { name: '护甲' }).children[7]?.firstElementChild).toHaveStyle({
+      width: '50%',
+    })
+  })
+
+  it('自定义上限下，图形刻度不舍入原始生命值，也不把冻结当作燃烧', () => {
+    renderOverview(makePlayer({ isOnline: true, health: 0, maxHealth: 32, isFrozen: true }))
+    const meter = screen.getByRole('meter', { name: '生命' })
+    expect(meter).toHaveAttribute('aria-valuemax', '32')
+    expect(meter).toHaveAttribute('aria-valuenow', '0')
+    expect(meter.children).toHaveLength(10)
+    expect(screen.getByText('冻结中')).toBeVisible()
+    expect(screen.queryByText(/燃烧/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['overworld', '主世界'],
+    ['nether', '下界'],
+    ['end', '末地'],
+  ] as const)('位置合并 %s 和坐标', (dimension, label) => {
+    renderOverview(makePlayer({ isOnline: true, dimension, position: { x: -238, y: 67, z: 105 } }))
+    const where = screen.getByRole('group', { name: '当前位置' })
+    expect(where).toHaveTextContent(label)
+    expect(where.querySelector('[data-world]')).toHaveAttribute('data-world', dimension)
+    expect(where).toHaveTextContent(/X -238.*Y 67.*Z 105/)
+  })
+
+  it('已知坐标、未知维度，不显示主世界或默认插画', () => {
+    renderOverview(makePlayer({ isOnline: true, position: { x: 0, y: 64, z: 0 } }))
+    const where = screen.getByRole('group', { name: '当前位置' })
+    expect(where).toHaveTextContent('维度未知')
+    expect(where).toHaveTextContent(/X 0.*Y 64.*Z 0/)
+    expect(where).not.toHaveTextContent('主世界')
+  })
+
+  it('离线位置与生命均是历史，过往行为不参与当前告警；档案可展开', async () => {
+    const user = userEvent.setup()
+    renderOverview(
+      makePlayer({ dimension: 'end', health: 2, maxHealth: 20, isBurning: true, ip: '192.0.2.3' }),
+    )
+    expect(screen.getByRole('group', { name: '最后记录的位置' })).toHaveTextContent('末地')
+    expect(screen.getByText('最后在线')).toBeVisible()
+    expect(screen.getByText(/离线期间无法获取实时状态/)).toBeVisible()
+    expect(screen.queryByText(/燃烧|生命不足一半/)).not.toBeInTheDocument()
+    await user.click(screen.getByText('更多资料与封禁记录'))
+    expect(screen.getByText('192.0.2.3')).toBeVisible()
+    expect(screen.getByText('上次记录的生命').parentElement).toHaveTextContent('2 / 20')
+  })
+})
+
 describe('OverviewTab 生产契约回归', () => {
+  it.each(['loading', 'stale'] as const)('封禁记录 %s 时不能给出无记录的结论', (phase) => {
+    renderOverview(makePlayer({}), phase)
+    expect(screen.queryByText('无封禁记录')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(phase === 'loading' ? /封禁记录加载中/ : /封禁记录更新失败/),
+    ).toBeVisible()
+  })
+
+  it('已生效的 IP 封禁前置，名单不可写时不能解封', async () => {
+    const user = userEvent.setup()
+    renderOverview(makePlayer({ ip: '192.0.2.4' }), 'ready', [
+      {
+        targetType: 'ip',
+        target: '192.0.2.4',
+        isActive: true,
+        isPermanent: true,
+        reason: '测试',
+        createdAt: null,
+        expiresAt: null,
+        expired: false,
+      },
+    ])
+    expect(screen.getByText('IP 封禁中')).toBeVisible()
+    await user.click(screen.getByText('更多资料与封禁记录'))
+    const bans = screen.getByRole('group', { name: '封禁记录' })
+    expect(within(bans).getByRole('button', { name: '解封' })).toBeDisabled()
+  })
+
   it('封禁查询失败时不得渲染「无封禁记录」——请求故障不能伪装成「该玩家干净」的结论', () => {
     renderOverview(makePlayer({}), 'failed')
     expect(screen.queryByText('无封禁记录')).not.toBeInTheDocument()
@@ -100,7 +200,7 @@ describe('OverviewTab 生产契约回归', () => {
       ipHistory: undefined,
     } as unknown as Player
     renderOverview(minimal)
-    expect(screen.getByText('基本信息')).toBeInTheDocument()
+    expect(screen.getByText('玩家档案')).toBeInTheDocument()
     expect(screen.queryByText('IP 登录历史')).not.toBeInTheDocument()
   })
 
@@ -111,7 +211,7 @@ describe('OverviewTab 生产契约回归', () => {
       ipHistory: undefined,
     } as unknown as Player
     renderOverview(minimal)
-    expect(screen.getByText('基本信息')).toBeInTheDocument()
+    expect(screen.getByText('玩家档案')).toBeInTheDocument()
     expect(screen.queryByText('药水效果')).not.toBeInTheDocument()
   })
 

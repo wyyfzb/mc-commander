@@ -79,6 +79,7 @@ function ItemCell({
   selected,
   count,
   enchantCount,
+  locked,
   tabbable,
   onToggle,
   onFocus,
@@ -88,6 +89,7 @@ function ItemCell({
   selected: boolean
   count: number
   enchantCount: number
+  locked: boolean
   tabbable: boolean
   onToggle: (item: MinecraftItem) => void
   onFocus: () => void
@@ -95,6 +97,7 @@ function ItemCell({
   return (
     <button
       type="button"
+      disabled={locked}
       data-grid-index={index}
       data-testid={`item-cell-${item.id}`}
       onClick={() => onToggle(item)}
@@ -149,6 +152,7 @@ export function GiveCatalog({
   mcVersion,
   kits,
   recentIds,
+  locked,
   onManageKits,
   onApplyKit,
 }: {
@@ -156,6 +160,7 @@ export function GiveCatalog({
   kits: KitPreset[]
   /** 最近发放的物品 id（本机习惯，由面板在成功发放后更新） */
   recentIds: string[]
+  locked: boolean
   onManageKits: () => void
   onApplyKit: (kit: KitPreset) => void
 }) {
@@ -164,7 +169,7 @@ export function GiveCatalog({
   const entries = useGiveDraftStore((s) => s.entries)
   const setSearch = useGiveDraftStore((s) => s.setSearch)
   const setCategory = useGiveDraftStore((s) => s.setCategory)
-  const toggleItem = useGiveDraftStore((s) => s.toggleItem)
+  const removeItem = useGiveDraftStore((s) => s.removeItem)
   const addItem = useGiveDraftStore((s) => s.addItem)
 
   const searchRef = useRef<HTMLInputElement | null>(null)
@@ -302,9 +307,10 @@ export function GiveCatalog({
                 <button
                   key={item.id}
                   type="button"
+                  disabled={locked}
                   onClick={() => addItem(item)}
                   aria-label={`最近：${item.name}`}
-                  title={`再给一个 ${item.name}`}
+                  title={`添加 ${item.name} 到清单`}
                   className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-mcs-border-muted bg-mcs-bg-muted pl-1 pr-2 text-mcs-xs text-mcs-text-default hover:border-mcs-border-default hover:bg-mcs-bg-secondary"
                 >
                   <ItemThumb item={item} size={16} />
@@ -324,12 +330,13 @@ export function GiveCatalog({
               <button
                 key={kit.name}
                 type="button"
+                disabled={locked}
                 onClick={() => onApplyKit(kit)}
                 data-testid={`kit-chip-${kit.name}`}
                 title={kit.desc || `含 ${kit.items.length} 件物品`}
                 className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-mcs-xs border border-mcs-border-muted bg-mcs-bg-muted pl-1.5 pr-2 text-mcs-xs text-mcs-text-default hover:border-mcs-border-default hover:bg-mcs-bg-secondary"
               >
-                <span>{kit.icon}</span>
+                <ItemIcon id={kit.icon} size={18} />
                 {kit.name}
                 <span className="font-mono text-mcs-2xs text-mcs-text-muted">
                   {kit.items.length} 件
@@ -338,6 +345,7 @@ export function GiveCatalog({
             ))}
             <button
               type="button"
+              disabled={locked}
               onClick={onManageKits}
               className="inline-flex h-7 shrink-0 items-center gap-1 rounded-mcs-xs border border-dashed border-mcs-border-default px-2 text-mcs-xs text-mcs-text-muted hover:bg-mcs-state-hover hover:text-mcs-text-default"
             >
@@ -400,7 +408,8 @@ export function GiveCatalog({
                 count={entry?.count ?? 0}
                 enchantCount={entry ? Object.keys(entry.enchants).length : 0}
                 tabbable={index === tabbableIndex}
-                onToggle={toggleItem}
+                locked={locked}
+                onToggle={() => (entry ? removeItem(item.id) : addItem(item))}
                 onFocus={() => setActiveIndex(index)}
               />
             )

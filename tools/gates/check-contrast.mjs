@@ -3,7 +3,7 @@
  * 用法：node tools/gates/check-contrast.mjs（判定对象 apps/web）
  * 标准：正文 ≥4.5:1 / 边框与焦点 ≥3:1 / 图形 ≥3:1（WCAG 实测不取整）
  *       明暗主题独立验证；任一组合不达标 → exit 1（阻止合并）
- * 面口径（G3）：6 个语义底色
+ * 面口径：全部语义底色，含输入控件面
  *       内容面 tint（*-bg-subtle）必须不透明，否则有效色随宿主面漂移
  */
 import { readFileSync } from 'node:fs'
@@ -64,8 +64,9 @@ function parseColor(raw, vars, refVars) {
     const a = toOklch(parseColor(rawA, vars, refVars).color)
     const b = toOklch(parseColor(rawB, vars, refVars).color)
     const p = Number(pctA) / 100
-    const h1 = a.h ?? 0
-    const h2 = b.h ?? 0
+    // 无色相的中性色沿用另一端的色相，不把白色当成红色参与插值。
+    const h1 = a.h ?? b.h ?? 0
+    const h2 = b.h ?? h1
     const dh = ((h2 - h1 + 540) % 360) - 180 // 短弧插值
     return {
       color: {
@@ -107,10 +108,13 @@ const reference = readFileSync(join(root, 'src/styles/tokens/reference.css'), 'u
 const semantic = readFileSync(join(root, 'src/styles/tokens/semantic.css'), 'utf-8')
 
 const refVars = extractVars(reference)
-const semanticScopes = resolveScopes(semantic)
+const theme = readFileSync(join(root, 'src/styles/tokens/theme.css'), 'utf-8')
+const semanticScopes = resolveScopes(`${semantic}\n${theme}`)
 
 const STATUS_KEYS = ['success', 'warning', 'error', 'info', 'purple']
-const BG_KEYS = ['bg-inset', 'bg-default', 'bg-muted', 'bg-subtle', 'bg-emphasis', 'bg-secondary']
+const BG_KEYS = [...semanticScopes.root.keys()]
+  .filter((key) => key.startsWith('--mcs-bg-'))
+  .map((key) => key.slice('--mcs-'.length))
 
 let failures = 0
 let checks = 0
@@ -142,7 +146,7 @@ const scopeEntries = [
 for (const [scopeName, vars] of scopeEntries) {
   console.log(`\n════ ${scopeName}主题 ════`)
 
-  // 面集合：6 个语义底色（全站已无玻璃面）
+  // 从语义层枚举，新增字段面等角色时无需维护第二份清单。
   /** @type {Array<[string, any[]]>} */
   const surfaces = BG_KEYS.map((k) => [
     `${k}`,
@@ -191,6 +195,12 @@ for (const [scopeName, vars] of scopeEntries) {
     const muted = parseColor(vars.get('--mcs-text-muted'), vars, refVars)
     check(`text-muted on ${status}-bg-subtle`, wcagContrast(muted.color, bgSub.color), 4.5)
   }
+
+  check(
+    'scene-ink on scene-shade',
+    contrastVarPair('--mcs-scene-ink', '--mcs-scene-shade', vars),
+    4.5,
+  )
 
   // 4. on-accent × accent（CTA 按钮文字 ≥4.5）
   check('on-accent on accent', contrastVarPair('--mcs-on-accent', '--mcs-accent', vars), 4.5)
@@ -315,23 +325,15 @@ for (const [scopeName, vars] of scopeEntries) {
   // 10. theme 层 slot 对（shadcn 组件真实用法：ui/ 里的 text-destructive / muted-foreground / ring / input）
   {
     const pairs = [
-      ['error-fg on bg-default (text-destructive)', '--mcs-error-fg', '--mcs-bg-default', 4.5],
-      ['error-fg on bg-muted (text-destructive)', '--mcs-error-fg', '--mcs-bg-muted', 4.5],
-      ['error-fg on bg-emphasis (text-destructive)', '--mcs-error-fg', '--mcs-bg-emphasis', 4.5],
-      [
-        'text-muted on bg-emphasis (muted-foreground)',
-        '--mcs-text-muted',
-        '--mcs-bg-emphasis',
-        4.5,
-      ],
-      [
-        'text-default on bg-secondary (secondary-foreground)',
-        '--mcs-text-default',
-        '--mcs-bg-secondary',
-        4.5,
-      ],
-      ['focus-ring on bg-emphasis (ring)', '--mcs-focus-ring', '--mcs-bg-emphasis', 3.0],
-      ['border-default on bg-emphasis (input)', '--mcs-border-default', '--mcs-bg-emphasis', 3.0],
+      ['destructive / background', '--destructive', '--background', 4.5],
+      ['destructive / card', '--destructive', '--card', 4.5],
+      ['destructive / popover', '--destructive', '--popover', 4.5],
+      ['muted-foreground / popover', '--muted-foreground', '--popover', 4.5],
+      ['secondary-foreground / secondary', '--secondary-foreground', '--secondary', 4.5],
+      ['primary-foreground / primary', '--primary-foreground', '--primary', 4.5],
+      ['ring / popover', '--ring', '--popover', 3.0],
+      ['input / popover', '--input', '--popover', 3.0],
+      ['input / field', '--input', '--mcs-bg-field', 3.0],
     ]
     for (const [label, a, b, need] of pairs) check(label, contrastVarPair(a, b, vars), need)
   }

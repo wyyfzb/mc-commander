@@ -369,10 +369,10 @@ describe('CrashPointerNotice（折进终端工具条的崩溃指引）', () => {
       },
     })
     const { container } = renderPointer()
-    expect(screen.getByText(/崩过一次/)).toBeInTheDocument()
+    expect(screen.getByText(/前 · 崩溃报告/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '看诊断' })).toHaveAttribute('href', '/help')
     // 产物是挂载后异步取到的：不靠 NoticeBanner 的 live region，本组件必须自带播报
-    expect(screen.getByRole('status')).toHaveTextContent(/崩过一次/)
+    expect(screen.getByRole('status')).toHaveTextContent(/前 · 崩溃报告/)
     // 24 小时内＝警告色级别记号（取 tone.ts 的唯一声明源；文案本身不依赖颜色）
     expect(container.querySelector('svg')?.getAttribute('class')).toMatch(/text-mcs-warning/)
   })
@@ -386,12 +386,20 @@ describe('CrashPointerNotice（折进终端工具条的崩溃指引）', () => {
       },
     })
     const { container } = renderPointer()
-    expect(screen.getByText(/崩过一次/)).toBeInTheDocument()
+    expect(screen.getByText(/前 · 崩溃报告/)).toBeInTheDocument()
     expect(container.querySelector('svg')?.getAttribute('class')).toMatch(/text-mcs-text-muted/)
     expect(container.querySelector('svg')?.getAttribute('class')).not.toMatch(/text-mcs-warning/)
   })
 
-  it('从未崩溃过时不渲染（没崩过的服务器不该多一条提示）', () => {
+  it('读取失败时保留诊断来源的重试入口', async () => {
+    const refetch = vi.fn()
+    useCrashArtifact.mockReturnValue({ isError: true, refetch })
+    renderPointer()
+    await userEvent.setup().click(screen.getByRole('button', { name: '重试读取崩溃记录' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有崩溃产物时不渲染历史提示', () => {
     useCrashArtifact.mockReturnValue({ data: null })
     const { container } = renderPointer()
     expect(container).toBeEmptyDOMElement()

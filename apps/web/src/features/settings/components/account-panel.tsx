@@ -44,7 +44,7 @@ import { getFriendlyErrorText } from '@/api/errors'
 import { useUnsavedGuard } from '@/hooks/use-unsaved-guard'
 import { useAuthStore } from '@/stores/auth'
 import { useConnectionStore } from '@/stores/connection'
-import { sessionAppliesToPanel } from '@/lib/mc-connection'
+import { panelAddress, sessionAppliesToPanel } from '@/lib/mc-connection'
 import { formatRelativeTime, formatStartTime as formatDateTime } from '@/lib/format'
 import { clearLocalCredentials, logoutToastText } from '@/lib/logout'
 import {
@@ -198,7 +198,12 @@ export function AccountPanel() {
       <SectionCard
         icon={Fingerprint}
         title="当前身份"
-        description="浏览器访问面板所使用的认证通道与凭据状态"
+        description={
+          <>
+            当前面板：<span className="font-mono">{panelAddress(baseUrl)}</span>
+            。管理员密码和两步验证对所有设备生效。
+          </>
+        }
       >
         <div className="flex flex-wrap items-center gap-2.5">
           {sessionApplies ? (
@@ -233,7 +238,7 @@ export function AccountPanel() {
         title="修改管理员密码"
         description="修改成功后其他设备的会话将全部下线（当前浏览器保持登录）"
       >
-        <form onSubmit={handleChangePassword} className="grid gap-4 sm:grid-cols-3" noValidate>
+        <form onSubmit={handleChangePassword} className="grid gap-4 @xl:grid-cols-3" noValidate>
           <div className="space-y-2">
             <Label htmlFor="current-password" className="text-mcs-xs">
               当前密码
@@ -269,7 +274,7 @@ export function AccountPanel() {
           </div>
 
           {newPassword.length > 0 && (
-            <div className="sm:col-span-3">
+            <div className="@xl:col-span-3">
               <div className="flex gap-1" aria-hidden>
                 {[0, 1, 2, 3].map((i) => (
                   <div
@@ -290,12 +295,12 @@ export function AccountPanel() {
           )}
 
           {changeError && (
-            <NoticeBanner variant="error" role="alert" className="sm:col-span-3">
+            <NoticeBanner variant="error" role="alert" className="@xl:col-span-3">
               {changeError}
             </NoticeBanner>
           )}
 
-          <div className="sm:col-span-3">
+          <div className="@xl:col-span-3">
             <LoadingButton type="submit" loading={changing} disabled={!authed}>
               更新密码
             </LoadingButton>
@@ -344,25 +349,25 @@ export function AccountPanel() {
             hint={sessionApplies ? undefined : '退出登录后通过密码登录，即可在此管理设备会话'}
           />
         ) : (
-          <div className="max-h-96 overflow-y-auto rounded-mcs-md border border-mcs-border-muted">
-            <table className="w-full border-collapse text-left">
-              <thead>
+          <div className="max-h-96 overflow-y-auto rounded-mcs-sm border border-mcs-border-muted">
+            <table className="w-full border-collapse text-left @max-xl:block @max-xl:[&>tbody]:block @max-xl:[&>tbody>tr]:grid">
+              <thead className="@max-xl:sr-only">
                 <tr className="border-b border-mcs-border-muted bg-mcs-bg-muted/60">
-                  <th scope="col" className="h-9 px-2 text-mcs-2xs font-medium text-mcs-text-muted">
+                  <th scope="col" className="h-9 px-2 text-mcs-xs font-medium text-mcs-text-muted">
                     设备
                   </th>
-                  <th scope="col" className="h-9 px-2 text-mcs-2xs font-medium text-mcs-text-muted">
+                  <th scope="col" className="h-9 px-2 text-mcs-xs font-medium text-mcs-text-muted">
                     IP 地址
                   </th>
-                  <th scope="col" className="h-9 px-2 text-mcs-2xs font-medium text-mcs-text-muted">
+                  <th scope="col" className="h-9 px-2 text-mcs-xs font-medium text-mcs-text-muted">
                     最后活跃
                   </th>
-                  <th scope="col" className="h-9 px-2 text-mcs-2xs font-medium text-mcs-text-muted">
+                  <th scope="col" className="h-9 px-2 text-mcs-xs font-medium text-mcs-text-muted">
                     到期时间
                   </th>
                   <th
                     scope="col"
-                    className="h-9 w-10 px-2 text-right text-mcs-2xs font-medium text-mcs-text-muted"
+                    className="h-9 w-10 px-2 text-right text-mcs-xs font-medium text-mcs-text-muted"
                   >
                     <span className="sr-only">操作</span>
                   </th>
@@ -370,35 +375,41 @@ export function AccountPanel() {
               </thead>
               <tbody>
                 {sessions.map((s) => (
-                  <tr key={s.id} className="border-b border-mcs-border-subtle last:border-b-0">
+                  <tr
+                    key={s.id}
+                    className="border-b border-mcs-border-subtle last:border-b-0 @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:gap-y-1 @max-xl:py-2 @max-xl:[&>td]:py-0.5"
+                  >
                     <td className="px-2 py-2.5">
                       <div className="flex items-center gap-2">
                         <span className="text-mcs-xs font-medium text-mcs-text-default">
                           {describeUserAgent(s.userAgent)}
                         </span>
                         {s.current && (
-                          <StatusPill variant="outline" tone="accent" className="text-mcs-2xs">
+                          <StatusPill variant="outline" tone="accent" className="text-mcs-xs">
                             本机
                           </StatusPill>
                         )}
                       </div>
                       <p
-                        className="mt-0.5 max-w-52 truncate text-mcs-2xs text-mcs-text-muted"
+                        className="mt-0.5 max-w-52 truncate text-mcs-xs text-mcs-text-muted"
                         title={s.userAgent ?? undefined}
                       >
                         登录于 {formatDateTime(s.createdAt)}
                       </p>
                     </td>
-                    <td className="px-2 py-2.5 font-mono text-mcs-xs text-mcs-text-muted">
+                    <td className="col-span-full px-2 py-2.5 font-mono text-mcs-xs text-mcs-text-muted">
+                      <span className="mr-2 font-sans @xl:hidden">IP 地址</span>
                       {s.ip ?? '—'}
                     </td>
-                    <td className="px-2 py-2.5 text-mcs-xs text-mcs-text-muted">
+                    <td className="col-span-full px-2 py-2.5 text-mcs-xs text-mcs-text-muted">
+                      <span className="mr-2 @xl:hidden">最后活跃</span>
                       {formatRelativeTime(s.lastSeenAt)}
                     </td>
-                    <td className="px-2 py-2.5 text-mcs-xs text-mcs-text-muted">
+                    <td className="col-span-full px-2 py-2.5 text-mcs-xs text-mcs-text-muted">
+                      <span className="mr-2 @xl:hidden">到期时间</span>
                       {formatDateTime(s.expiresAt)}
                     </td>
-                    <td className="px-2 py-2.5 text-right">
+                    <td className="col-start-2 row-start-1 px-2 py-2.5 text-right">
                       <Button
                         variant="ghost"
                         size="icon-sm"

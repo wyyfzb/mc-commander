@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner'
 import { useMutation } from '@tanstack/react-query'
 import { IconButton } from '@/components/mcs/icon-button'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
@@ -21,18 +22,27 @@ import {
   commandResponseText,
   COMMAND_DELIVERED_WITHOUT_RESPONSE,
 } from '@/api/players'
-import { ApiError } from '@/api/client'
-import { getFriendlyErrorText } from '@/api/errors'
+import type { ConnectionConfig } from '@/api/client'
+import {
+  ErrorCode,
+  getFriendlyErrorMessage,
+  getFriendlyErrorText,
+  isCommandUnconfirmed,
+} from '@/api/errors'
 import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
 import { useTerminalStore } from '@/stores/terminal'
 import { useCommandBus } from '@/stores/command-bus'
 import { cn } from '@/lib/utils'
-import { usePanelPreferencesStore, writePreference } from '@/stores/panel-preferences'
+import {
+  preferenceSaveError,
+  usePanelPreferencesStore,
+  writePreference,
+} from '@/stores/panel-preferences'
 import { useCommandHistory } from '@/api/queries'
 import { completeCommands, iconForCommand, type CompletionItem } from '@/lib/mc-commands'
 import { DEFAULT_COMMAND_PRESETS } from '@/lib/mc-command-presets'
-import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
 import { Card } from '@/components/mcs/card'
 
@@ -54,10 +64,16 @@ import { Card } from '@/components/mcs/card'
 const HISTORY_LIMIT = 50
 
 /** 命令历史条目状态 */
-type CommandStatus = 'responded' | 'delivered' | 'failed'
+type CommandStatus = 'responded' | 'delivered' | 'failed' | 'unconfirmed'
 
-export function CommandInput() {
-  const config = useConnectionStore()
+export function CommandInput({
+  active = true,
+  compact = false,
+}: {
+  active?: boolean
+  compact?: boolean
+}) {
+  const [showPresets, setShowPresets] = useState(false)
   const instanceId = useServerStore((s) => s.instanceId)
   const status = useServerStore((s) => (s.status?.id === s.instanceId ? s.status : null))
   const isStarting = status?.startupState === 'starting'
@@ -70,8 +86,17 @@ export function CommandInput() {
   const presets = usePanelPreferencesStore(
     (s) => s.remote?.commandPresets ?? DEFAULT_COMMAND_PRESETS,
   )
+  const preferenceGeneration = usePanelPreferencesStore((s) => s.generation)
   const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const inputRevisionRef = useRef(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const [completionAccepted, setCompletionAccepted] = useState(false)
+  const updateValue = (next: string, acceptedCompletion = false) => {
+    inputRevisionRef.current += 1
+    setValue(next)
+    setCompletionAccepted(acceptedCompletion)
+  }
   /**
    * 命令历史：服务端 command_history 是唯一事实源（审计页读同一张表）。
    *
@@ -110,53 +135,101 @@ export function CommandInput() {
   const [editMode, setEditMode] = useState(false)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
+  type PresetChange = {
+    operation: 'save' | 'edit' | 'delete'
+    target: string
+    original?: string
+    generation: number
+  }
+  type PresetError = PresetChange & { message: string; retryable: boolean }
+  const [presetError, setPresetError] = useState<PresetError | null>(null)
+  const [savingPreset, setSavingPreset] = useState(false)
+  const savingPresetRef = useRef(false)
+  useEffect(() => {
+    setPresetError(null)
+    setDeleteTarget(null)
+    setEditingIndex(null)
+    setDraft('')
+    savingPresetRef.current = false
+    setSavingPreset(false)
+  }, [preferenceGeneration])
 
-  const completions: CompletionItem[] = value.startsWith('/') ? completeCommands(value) : []
+  const completions: CompletionItem[] =
+    value.startsWith('/') && !completionAccepted ? completeCommands(value) : []
   /** 补全列表的高亮项（键盘 ↑↓ 在列表内移动；-1 = 未选中） */
   const [activeCompletion, setActiveCompletion] = useState(-1)
   /** 补全项 id 前缀（aria-activedescendant 指向它） */
   const completionIdPrefix = useId()
 
-  // 注册命令总线 overlayRunner（Cmd+K 命令域执行入口；终端回显，优先级高于全局 baseRunner）
+  // 概况下终端不可见，命令面板由全局执行器反馈结果。
   const setOverlayRunner = useCommandBus((s) => s.setOverlayRunner)
   useEffect(() => {
+    if (!active) return
     setOverlayRunner((cmd) => send(cmd))
     return () => setOverlayRunner(null)
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- send 是组件内普通函数（非 useCallback），每次渲染新引用，加入会每帧重注册 runner
-  }, [instanceId, canSend, isStarting])
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- send 是组件内普通函数（非 useCallback），加入会每帧重注册 runner
+  }, [instanceId, canSend, isStarting, active])
+
+  interface CommandRequest {
+    instanceId: string
+    command: string
+    inputRevision: number | null
+    config: ConnectionConfig
+  }
 
   const mutation = useMutation({
-    mutationFn: async (command: string) => {
-      if (!instanceId) throw new ApiError(40401, 404, 'Instance not found', null)
-      return apiSendCommand(config, instanceId, command)
-    },
-    onSuccess: (response, command) => {
-      if (instanceId) {
-        const text = commandResponseText(response)
-        pushEntry(instanceId, text, 'stdout')
+    mutationFn: async ({ instanceId: targetId, command, config: requestConfig }: CommandRequest) =>
+      apiSendCommand(requestConfig, targetId, command),
+    onSuccess: (response, request) => {
+      if (useServerStore.getState().instanceId !== request.instanceId) return
+      pushEntry(request.instanceId, commandResponseText(response), 'stdout')
+      if (request.inputRevision !== null && inputRevisionRef.current === request.inputRevision) {
+        updateValue('')
+        setNavStatus(null)
+        navRef.current = null
+        inputRef.current?.focus()
       }
-      pushHistory(command, response === null ? 'delivered' : 'responded')
-      setValue('')
-      setNavStatus(null)
-      navRef.current = null
-      inputRef.current?.focus()
+      pushHistory(request.command, response === null ? 'delivered' : 'responded')
     },
-    onError: (err, command) => {
+    onError: (err, request) => {
+      if (useServerStore.getState().instanceId !== request.instanceId) return
       const friendly = getFriendlyErrorText(err)
-      pushHistory(command, 'failed', friendly)
-      toast.error(`命令发送失败：${friendly}`)
+      const unconfirmed = isCommandUnconfirmed(err)
+      pushHistory(request.command, unconfirmed ? 'unconfirmed' : 'failed', friendly)
+      if (unconfirmed) {
+        toast.warning(`未确认命令结果：${getFriendlyErrorMessage(ErrorCode.COMMAND_UNCONFIRMED)}`)
+      } else {
+        toast.error(`命令发送失败：${friendly}`)
+      }
+    },
+    onSettled: () => {
+      sendingRef.current = false
+      setSending(false)
     },
   })
 
-  const send = (command: string) => {
+  const send = (command: string, inputRevision: number | null = null) => {
     const trimmed = command.trim()
-    if (!trimmed) return
-    if (!canSend) {
-      if (isStarting) toast.info('服务器正在启动，就绪后可发送命令')
+    const target = useServerStore.getState()
+    const targetId = target.instanceId
+    const targetStatus = target.status
+    const targetCanSend =
+      targetStatus?.id === targetId &&
+      targetStatus.isRunning &&
+      targetStatus.startupState !== 'starting'
+    if (!trimmed || !targetId || sendingRef.current) return
+    if (!targetCanSend) {
+      if (targetStatus?.startupState === 'starting') toast.info('服务器正在启动，就绪后可发送命令')
       return
     }
+    sendingRef.current = true
     setSending(true)
-    mutation.mutate(trimmed, { onSettled: () => setSending(false) })
+    mutation.mutate({
+      instanceId: targetId,
+      command: trimmed,
+      inputRevision,
+      config: { ...useConnectionStore.getState() },
+    })
   }
 
   /** 入列历史（shell 语义：与最近一条相同则跳过；超出上限裁头）——落库由服务端在命令执行处完成 */
@@ -169,6 +242,98 @@ export function CommandInput() {
     statusMapRef.current[command] = { status, error }
   }
 
+  const finishPresetChange = (change: PresetChange) => {
+    if (change.generation !== usePanelPreferencesStore.getState().generation) return
+    setPresetError(null)
+    if (change.operation === 'delete') setDeleteTarget(null)
+    if (change.operation === 'edit') {
+      setEditingIndex(null)
+      setDraft('')
+    }
+  }
+
+  const commitPresetChange = async (change: PresetChange) => {
+    if (
+      savingPresetRef.current ||
+      change.generation !== usePanelPreferencesStore.getState().generation
+    ) {
+      return
+    }
+    const remote = usePanelPreferencesStore.getState().remote
+    if (!remote) {
+      const label =
+        change.operation === 'save' ? '保存' : change.operation === 'edit' ? '更新' : '删除'
+      setPresetError({
+        ...change,
+        message: `${label}快捷指令失败：面板偏好尚未加载。`,
+        retryable: true,
+      })
+      return
+    }
+    const current = remote.commandPresets ?? DEFAULT_COMMAND_PRESETS
+    let next: string[]
+    if (change.operation === 'save') {
+      if (current.includes(change.target)) {
+        finishPresetChange(change)
+        toast.info('该指令已保存')
+        return
+      }
+      next = [...current, change.target]
+    } else if (change.operation === 'delete') {
+      if (!current.includes(change.target)) {
+        finishPresetChange(change)
+        toast.success(`已删除快捷指令: ${change.target}`)
+        return
+      }
+      next = current.filter((preset) => preset !== change.target)
+    } else {
+      const index = current.indexOf(change.original ?? '')
+      if (index < 0) {
+        setPresetError({
+          ...change,
+          message: '原快捷指令已不存在，请核对最新列表。',
+          retryable: false,
+        })
+        return
+      }
+      if (current.some((preset, i) => i !== index && preset === change.target)) {
+        setPresetError({
+          ...change,
+          message: '该指令已存在，请修改后重试。',
+          retryable: false,
+        })
+        return
+      }
+      next = current.map((preset, i) => (i === index ? change.target : preset))
+    }
+
+    savingPresetRef.current = true
+    setSavingPreset(true)
+    setPresetError(null)
+    try {
+      await writePreference('commandPresets', next)
+      finishPresetChange(change)
+      if (change.operation === 'save') toast.success(`已保存快捷指令: ${change.target}`)
+      if (change.operation === 'edit') toast.success('已更新快捷指令')
+      if (change.operation === 'delete') toast.success(`已删除快捷指令: ${change.target}`)
+    } catch (error) {
+      if (change.generation === usePanelPreferencesStore.getState().generation) {
+        const label =
+          change.operation === 'save' ? '保存' : change.operation === 'edit' ? '更新' : '删除'
+        setPresetError({
+          ...change,
+          message: `${label}快捷指令失败：${preferenceSaveError(error)}`,
+          retryable: true,
+        })
+      }
+    } finally {
+      if (change.generation === usePanelPreferencesStore.getState().generation) {
+        savingPresetRef.current = false
+        setSavingPreset(false)
+      }
+    }
+  }
+
   /** ↑↓ 历史导航：↑ 上移，↓ 下移；↓ 越过最新恢复草稿；任何编辑退出导航 */
   const navigateHistory = (dir: 'up' | 'down') => {
     const h = historyRef.current
@@ -178,7 +343,7 @@ export function CommandInput() {
       else if (navRef.current.index > 0) navRef.current.index -= 1
       const nav = navRef.current
       const cmd = h[nav.index] ?? ''
-      setValue(cmd)
+      updateValue(cmd)
       setNavStatus(statusMapRef.current[cmd] ?? null)
     } else {
       const nav = navRef.current
@@ -186,39 +351,40 @@ export function CommandInput() {
       if (nav.index < h.length - 1) {
         nav.index += 1
         const cmd = h[nav.index] ?? ''
-        setValue(cmd)
+        updateValue(cmd)
         setNavStatus(statusMapRef.current[cmd] ?? null)
       } else {
-        setValue(nav.draft)
+        updateValue(nav.draft)
         navRef.current = null
         setNavStatus(null)
       }
     }
   }
 
-  const savePreset = () => {
-    const trimmed = value.trim().replace(/^\//, '')
-    if (!trimmed) {
+  const savePreset = (target = value.trim().replace(/^\//, '')) => {
+    if (!target) {
       toast.info('请先在输入框中输入要保存的命令')
       return
     }
-    if (presets.includes(trimmed)) {
+    const remote = usePanelPreferencesStore.getState().remote
+    if (remote && presets.includes(target)) {
       toast.info('该指令已保存')
       return
     }
-    const next = [...presets, trimmed]
-    void writePreference('commandPresets', next)
-      .then(() => toast.success(`已保存快捷指令: ${trimmed}`))
-      .catch(() => toast.error('保存快捷指令失败'))
+    void commitPresetChange({
+      operation: 'save',
+      target,
+      generation: preferenceGeneration,
+    })
   }
 
-  const removePreset = (preset: string) => {
-    void writePreference(
-      'commandPresets',
-      presets.filter((p) => p !== preset),
-    )
-      .catch(() => toast.error('删除快捷指令失败'))
-      .finally(() => setDeleteTarget(null))
+  const removePreset = () => {
+    if (deleteTarget === null) return
+    void commitPresetChange({
+      operation: 'delete',
+      target: deleteTarget,
+      generation: preferenceGeneration,
+    })
   }
 
   /** 改写第 index 条：整份覆盖（偏好只有整份写一种访问方式） */
@@ -228,18 +394,36 @@ export function CommandInput() {
       toast.info('命令不能为空')
       return
     }
-    if (presets.some((p, i) => i !== index && p === trimmed)) {
+    const original = presets[index]
+    if (!original) return
+    if (presets.some((preset, i) => i !== index && preset === trimmed)) {
       toast.info('该指令已存在')
       return
     }
-    const next = presets.map((p, i) => (i === index ? trimmed : p))
-    void writePreference('commandPresets', next)
-      .then(() => {
-        toast.success('已更新快捷指令')
-        setEditingIndex(null)
-        setDraft('')
+    void commitPresetChange({
+      operation: 'edit',
+      target: trimmed,
+      original,
+      generation: preferenceGeneration,
+    })
+  }
+
+  const retryPresetChange = async () => {
+    if (!presetError?.retryable || savingPresetRef.current) return
+    const { operation, target, original, generation } = presetError
+    if (generation !== usePanelPreferencesStore.getState().generation) return
+    if (usePanelPreferencesStore.getState().remote === null) {
+      await usePanelPreferencesStore.getState().hydrate()
+    }
+    if (usePanelPreferencesStore.getState().remote === null) {
+      setPresetError({
+        ...presetError,
+        message: '无法重新读取面板偏好，请检查连接后重试。',
+        retryable: true,
       })
-      .catch(() => toast.error('更新快捷指令失败'))
+      return
+    }
+    await commitPresetChange({ operation, target, original, generation })
   }
 
   /** 退出编辑态时丢弃未提交的改动 */
@@ -252,7 +436,9 @@ export function CommandInput() {
   return (
     <Card
       size="compact"
-      className="animate-mcs-fade-up mcs-delay-5 mcs-edge-top relative flex shrink-0 flex-col gap-2"
+      surface="plain"
+      aria-label="命令输入与快捷指令"
+      className="@container relative flex min-w-0 shrink-0 flex-col gap-2 border-t border-mcs-border-muted @3xl/dashboard:px-4"
     >
       {isStarting ? (
         <NoticeBanner variant="neutral" icon={Loader2} iconClassName="animate-spin">
@@ -263,6 +449,21 @@ export function CommandInput() {
           RCON 未启用，无法查看命令响应
         </NoticeBanner>
       ) : null}
+      {presetError && presetError.operation !== 'delete' && (
+        <NoticeBanner variant="error" role="alert">
+          <span>{presetError.message}</span>
+          {presetError.retryable && (
+            <NoticeBannerAction
+              type="button"
+              size="xs"
+              disabled={savingPreset}
+              onClick={retryPresetChange}
+            >
+              重试快捷指令「{presetError.target}」
+            </NoticeBannerAction>
+          )}
+        </NoticeBanner>
+      )}
       {/* 历史导航状态指示器 */}
       {navStatus && navRef.current != null && (
         <div
@@ -270,256 +471,278 @@ export function CommandInput() {
             'text-mcs-success-fg': navStatus.status === 'responded',
             'text-mcs-text-muted': navStatus.status === 'delivered',
             'text-mcs-error-fg': navStatus.status === 'failed',
+            'text-mcs-warning-fg': navStatus.status === 'unconfirmed',
           })}
         >
           {navStatus.status === 'responded' && <Check className="size-3" aria-hidden />}
-          {navStatus.status === 'failed' && <X className="size-3" aria-hidden />}
+          {(navStatus.status === 'failed' || navStatus.status === 'unconfirmed') && (
+            <X className="size-3" aria-hidden />
+          )}
           {navStatus.status === 'responded'
             ? '游戏已响应'
             : navStatus.status === 'delivered'
               ? COMMAND_DELIVERED_WITHOUT_RESPONSE
-              : `失败: ${navStatus.error ?? '未知'}`}
+              : navStatus.status === 'unconfirmed'
+                ? `结果未确认：${navStatus.error ?? '请检查服务器后再判断是否重试'}`
+                : `失败: ${navStatus.error ?? '未知'}`}
         </div>
       )}
 
       {/* 输入行 */}
-      <div className="relative flex items-center gap-2">
-        {/* 归 ui/input 基座；12px 需带 md: 同档——基座声明 md:text-sm，会盖掉未加变体的字号覆盖 */}
-        <Input
-          ref={inputRef}
-          value={value}
-          onChange={(e) => {
-            // 编辑即退出历史导航（shell 语义：导航态下输入中断恢复）
-            navRef.current = null
-            setNavStatus(null)
-            setValue(e.target.value)
-          }}
-          onKeyDown={(e) => {
-            // IME 组合期（中文候选）↑↓ 用于选词，不触发历史导航/补全移动
-            if (e.nativeEvent.isComposing) return
-            /* 补全下拉打开时 ↑↓/Enter 归下拉（ARIA combobox 口径）：
-               输入框是 listbox 的宿主，焦点始终留在输入框，靠 aria-activedescendant 播报高亮项 */
-            const completionOpen = completions.length > 0
-            if (completionOpen && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-              e.preventDefault()
-              const delta = e.key === 'ArrowDown' ? 1 : -1
-              setActiveCompletion((i) => {
-                const next = i + delta
-                if (next < 0) return completions.length - 1
-                if (next >= completions.length) return 0
-                return next
-              })
-              return
-            }
-            if (completionOpen && e.key === 'Enter' && activeCompletion >= 0) {
-              e.preventDefault()
-              const picked = completions[activeCompletion]
-              if (picked) setValue(picked.text)
-              return
-            }
-            if (e.key === 'Enter') send(value)
-            if (e.key === 'Escape') {
+      <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center">
+        <div className="relative flex min-w-0 flex-1 items-center gap-2">
+          <Input
+            ref={inputRef}
+            value={value}
+            onChange={(e) => {
+              // 编辑即退出历史导航（shell 语义：导航态下输入中断恢复）
               navRef.current = null
               setNavStatus(null)
-              setValue('')
+              updateValue(e.target.value)
+            }}
+            onKeyDown={(e) => {
+              // IME 组合期（中文候选）↑↓ 用于选词，不触发历史导航/补全移动
+              if (e.nativeEvent.isComposing) return
+              /* 补全下拉打开时 ↑↓/Enter 归下拉（ARIA combobox 口径）：
+               输入框是 listbox 的宿主，焦点始终留在输入框，靠 aria-activedescendant 播报高亮项 */
+              const completionOpen = completions.length > 0
+              if (completionOpen && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                e.preventDefault()
+                const delta = e.key === 'ArrowDown' ? 1 : -1
+                setActiveCompletion((i) => {
+                  const next = i + delta
+                  if (next < 0) return completions.length - 1
+                  if (next >= completions.length) return 0
+                  return next
+                })
+                return
+              }
+              if (completionOpen && e.key === 'Enter' && activeCompletion >= 0) {
+                e.preventDefault()
+                const picked = completions[activeCompletion]
+                if (picked) updateValue(picked.text, true)
+                return
+              }
+              if (e.key === 'Enter') send(value, inputRevisionRef.current)
+              if (e.key === 'Escape') {
+                navRef.current = null
+                setNavStatus(null)
+                updateValue('')
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                navigateHistory('up')
+              }
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                navigateHistory('down')
+              }
+            }}
+            placeholder="输入服务器命令…"
+            disabled={!canSend}
+            className="min-w-0 flex-1 pl-8 font-mono text-mcs-text-default"
+            aria-label="服务器命令输入"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={completions.length > 0}
+            aria-controls={completions.length > 0 ? `${completionIdPrefix}-listbox` : undefined}
+            aria-activedescendant={
+              completions.length > 0 && activeCompletion >= 0
+                ? `${completionIdPrefix}-option-${activeCompletion}`
+                : undefined
             }
-            if (e.key === 'ArrowUp') {
-              e.preventDefault()
-              navigateHistory('up')
-            }
-            if (e.key === 'ArrowDown') {
-              e.preventDefault()
-              navigateHistory('down')
-            }
-          }}
-          placeholder="输入服务器命令... (如 /say hello)"
-          disabled={!canSend}
-          className="min-w-0 flex-1 bg-mcs-bg-subtle pl-7 font-mono text-mcs-xs text-mcs-text-default md:text-mcs-xs"
-          aria-label="服务器命令输入"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={completions.length > 0}
-          aria-controls={completions.length > 0 ? `${completionIdPrefix}-listbox` : undefined}
-          aria-activedescendant={
-            completions.length > 0 && activeCompletion >= 0
-              ? `${completionIdPrefix}-option-${activeCompletion}`
-              : undefined
-          }
-        />
-        {/* shell 语义前缀：内嵌输入框内 */}
-        <span
-          className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 font-mono text-mcs-accent-fg"
-          aria-hidden
-        >
-          &gt;
-        </span>
-        {/* ghost（与终端工具栏其余五枚图标按钮同档）：它是实底「发送命令」旁的辅助图标动作，
-            用 outline 会在页面上多占一个次操作名额——同排五枚同类图标按钮都是 ghost，
-            只它一枚描边也读不出额外语义 */}
-        <IconButton
-          variant="ghost"
-          size="icon"
-          onClick={() => savePreset()}
-          aria-label="存为预设"
-          title="存为预设"
-        >
-          <Star className="size-4" aria-hidden />
-        </IconButton>
-        <IconButton
-          variant="default"
-          size="icon"
-          onClick={() => send(value)}
-          disabled={sending || !canSend}
-          aria-label="发送命令"
-        >
-          <Send className="size-4" aria-hidden />
-        </IconButton>
-
-        {/* 补全下拉 */}
-        {completions.length > 0 && (
-          <div
-            id={`${completionIdPrefix}-listbox`}
-            className="absolute bottom-full left-0 right-0 z-(--mcs-z-dropdown) mb-1 max-h-44 overflow-y-auto rounded-mcs-sm border border-mcs-border-default bg-mcs-bg-emphasis p-1 shadow-mcs-raised"
-            role="listbox"
-            aria-label="命令补全"
+          />
+          {/* shell 语义前缀：内嵌输入框内 */}
+          <span
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 font-mono text-mcs-accent-fg"
+            aria-hidden
           >
-            {completions.map((item, index) => {
-              const Icon = item.kind === 'command' ? iconForCommand(item.name) : ArrowRight
-              const active = index === activeCompletion
+            &gt;
+          </span>
+          <IconButton
+            variant="ghost"
+            size="icon"
+            onClick={() => savePreset()}
+            aria-label="存为预设"
+            title="存为预设"
+          >
+            <Star className="size-4" aria-hidden />
+          </IconButton>
+          <Button
+            onClick={() => send(value, inputRevisionRef.current)}
+            disabled={sending || !canSend}
+            aria-label="发送命令"
+            className="min-w-10 @lg:px-4"
+          >
+            <Send className="size-4" aria-hidden />
+            <span className="hidden @lg:inline">发送</span>
+          </Button>
+
+          {/* 补全下拉 */}
+          {completions.length > 0 && (
+            <div
+              id={`${completionIdPrefix}-listbox`}
+              className="absolute bottom-full left-0 right-0 z-(--mcs-z-dropdown) mb-1 max-h-44 overflow-y-auto rounded-mcs-sm border border-mcs-border-default bg-mcs-bg-emphasis p-1 shadow-mcs-raised"
+              role="listbox"
+              aria-label="命令补全"
+            >
+              {completions.map((item, index) => {
+                const Icon = item.kind === 'command' ? iconForCommand(item.name) : ArrowRight
+                const active = index === activeCompletion
+                return (
+                  <button
+                    key={`${item.kind}-${item.text}`}
+                    id={`${completionIdPrefix}-option-${index}`}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    tabIndex={-1}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-mcs-xs px-2 py-1 text-left text-mcs-xs',
+                      active ? 'bg-mcs-state-hover text-mcs-text-default' : 'text-mcs-text-default',
+                    )}
+                    onMouseEnter={() => setActiveCompletion(index)}
+                    onClick={() => {
+                      updateValue(item.text, true)
+                      inputRef.current?.focus()
+                    }}
+                  >
+                    <Icon className="size-3 text-mcs-accent-fg" aria-hidden />
+                    <span className="font-mono">{item.text}</span>
+                    {item.usage && (
+                      <span className="ml-auto truncate text-mcs-text-muted">{item.usage}</span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {compact && presets.length > 0 && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="self-start @lg:self-center"
+            aria-expanded={showPresets}
+            onClick={() => setShowPresets(!showPresets)}
+          >
+            {showPresets ? '收起快捷指令' : '快捷指令'} · {presets.length}
+          </Button>
+        )}
+      </div>
+      {/* 选择命令仅填入；立即执行与编辑各有独立热区。预设过多时局部滚动，避免挤掉日志。 */}
+      {presets.length > 0 && (!compact || showPresets) && (
+        <div className="flex items-start gap-2">
+          <span className="hidden h-7 shrink-0 items-center text-mcs-xs text-mcs-text-muted @lg:flex">
+            快捷指令
+          </span>
+          <div className="flex max-h-28 min-w-0 flex-1 flex-wrap items-center gap-1.5 overflow-y-auto p-0.5 @lg:max-h-20">
+            {presets.map((preset, index) => {
+              if (editingIndex === index) {
+                return (
+                  <span
+                    key={`edit-${index}`}
+                    className="inline-flex max-w-full items-center gap-1 rounded-mcs-sm border border-mcs-accent-border bg-mcs-bg-default px-1.5 py-0.5"
+                  >
+                    <Input
+                      autoFocus
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return
+                        if (e.key === 'Enter') updatePreset(index)
+                        if (e.key === 'Escape') {
+                          setEditingIndex(null)
+                          setDraft('')
+                        }
+                      }}
+                      aria-label={`编辑快捷指令 ${preset}`}
+                      className="h-7 w-64 font-mono md:text-mcs-xs"
+                    />
+                    <button
+                      type="button"
+                      aria-label="保存修改"
+                      className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-success-fg"
+                      onClick={() => updatePreset(index)}
+                    >
+                      <Check className="size-3" aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="取消修改"
+                      className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-error-fg"
+                      onClick={() => {
+                        setEditingIndex(null)
+                        setDraft('')
+                      }}
+                    >
+                      <X className="size-3" aria-hidden />
+                    </button>
+                  </span>
+                )
+              }
               return (
-                <button
-                  key={`${item.kind}-${item.text}`}
-                  id={`${completionIdPrefix}-option-${index}`}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  tabIndex={-1}
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-mcs-xs px-2 py-1 text-left text-mcs-xs',
-                    active ? 'bg-mcs-state-hover text-mcs-text-default' : 'text-mcs-text-default',
-                  )}
-                  onMouseEnter={() => setActiveCompletion(index)}
-                  onClick={() => {
-                    setValue(item.text)
-                    inputRef.current?.focus()
-                  }}
+                <span
+                  key={preset}
+                  className="inline-flex max-w-full items-center rounded-mcs-xs border border-mcs-border-muted bg-mcs-bg-secondary text-mcs-xs text-mcs-text-muted"
                 >
-                  <Icon className="size-3 text-mcs-accent-fg" aria-hidden />
-                  <span className="font-mono">{item.text}</span>
-                  {item.usage && (
-                    <span className="ml-auto truncate text-mcs-text-muted">{item.usage}</span>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        className="h-6 min-w-0 max-w-40 cursor-pointer truncate rounded-mcs-xs px-2 font-mono hover:bg-mcs-state-hover hover:text-mcs-text-default focus-visible:-outline-offset-2 @min-[50rem]:max-w-52"
+                        onClick={() => {
+                          updateValue(preset)
+                          setNavStatus(null)
+                          navRef.current = null
+                          inputRef.current?.focus()
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{preset}</TooltipContent>
+                  </Tooltip>
+                  {editMode ? (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={`编辑 ${preset}`}
+                        className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-accent-fg"
+                        onClick={() => {
+                          setEditingIndex(index)
+                          setDraft(preset)
+                        }}
+                      >
+                        <Pencil className="size-3" aria-hidden />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`删除 ${preset}`}
+                        className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-error-fg"
+                        onClick={() => setDeleteTarget(preset)}
+                      >
+                        <Trash2 className="size-3" aria-hidden />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`发送 ${preset}`}
+                      className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-mcs-xs border-l border-mcs-border-muted text-mcs-text-muted enabled:hover:bg-mcs-state-hover enabled:hover:text-mcs-accent-fg disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={!canSend}
+                      onClick={() =>
+                        send(preset, value.trim() === preset ? inputRevisionRef.current : null)
+                      }
+                    >
+                      <Play className="size-3" aria-hidden />
+                    </button>
                   )}
-                </button>
+                </span>
               )
             })}
           </div>
-        )}
-      </div>
-
-      {/* 快捷 chips：输入行下方（输入为主、快捷为辅的视觉层级）；播放/删除小图标以 -m-1/p-1
-          扩大命中区（12px 视觉 → 20px 热区），视觉密度不变。
-          编辑态整块切换：chip 主体已承担「填充到输入框」，再让它兼「进入编辑」就是一个控件
-          两种语义，故编辑走右上角一枚铅笔，与 properties-panel 的编辑模式同构 */}
-      {presets.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {presets.map((preset, index) => {
-            if (editingIndex === index) {
-              return (
-                <span
-                  key={`edit-${index}`}
-                  className="inline-flex items-center gap-1 rounded-mcs-sm border border-mcs-accent-border bg-mcs-bg-default px-1.5 py-0.5"
-                >
-                  <Input
-                    autoFocus
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return
-                      if (e.key === 'Enter') updatePreset(index)
-                      if (e.key === 'Escape') {
-                        setEditingIndex(null)
-                        setDraft('')
-                      }
-                    }}
-                    aria-label={`编辑快捷指令 ${preset}`}
-                    className="h-6 w-64 bg-mcs-bg-subtle font-mono text-mcs-xs text-mcs-text-default md:text-mcs-xs"
-                  />
-                  <button
-                    type="button"
-                    aria-label="保存修改"
-                    className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-success-fg"
-                    onClick={() => updatePreset(index)}
-                  >
-                    <Check className="size-3" aria-hidden />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="取消修改"
-                    className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-error-fg"
-                    onClick={() => {
-                      setEditingIndex(null)
-                      setDraft('')
-                    }}
-                  >
-                    <X className="size-3" aria-hidden />
-                  </button>
-                </span>
-              )
-            }
-            const display = preset.length > 26 ? `${preset.slice(0, 24)}...` : preset
-            return (
-              <span
-                key={preset}
-                className="inline-flex items-center gap-1 rounded-mcs-sm border border-mcs-border-default bg-mcs-bg-default px-2 py-1 text-mcs-xs text-mcs-text-muted transition-colors hover:bg-mcs-state-hover"
-              >
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      className="cursor-pointer font-mono hover:text-mcs-text-default"
-                      onClick={() => setValue(preset)}
-                    >
-                      {display}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">{preset}</TooltipContent>
-                </Tooltip>
-                {editMode ? (
-                  <>
-                    <button
-                      type="button"
-                      aria-label={`编辑 ${preset}`}
-                      className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-accent-fg"
-                      onClick={() => {
-                        setEditingIndex(index)
-                        setDraft(preset)
-                      }}
-                    >
-                      <Pencil className="size-3" aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`删除 ${preset}`}
-                      className="-m-1 cursor-pointer p-1 text-mcs-text-muted hover:text-mcs-error-fg"
-                      onClick={() => setDeleteTarget(preset)}
-                    >
-                      <Trash2 className="size-3" aria-hidden />
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    aria-label={`发送 ${preset}`}
-                    className="-m-1 cursor-pointer p-1 text-mcs-text-muted enabled:hover:text-mcs-success-fg disabled:cursor-not-allowed"
-                    disabled={!canSend}
-                    onClick={() => send(preset)}
-                  >
-                    <Play className="size-3" aria-hidden />
-                  </button>
-                )}
-              </span>
-            )
-          })}
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -527,7 +750,7 @@ export function CommandInput() {
                 aria-label={editMode ? '完成编辑' : '编辑快捷指令'}
                 aria-pressed={editMode}
                 className={
-                  '-m-1 cursor-pointer rounded-mcs-sm p-1.5 transition-colors ' +
+                  'grid size-7 shrink-0 cursor-pointer place-items-center rounded-mcs-sm transition-colors ' +
                   (editMode
                     ? 'bg-mcs-state-hover text-mcs-accent-fg'
                     : 'text-mcs-text-muted hover:text-mcs-text-default')
@@ -550,16 +773,34 @@ export function CommandInput() {
       <ConfirmDialog
         open={deleteTarget != null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
+          if (!open && !savingPreset) {
+            setDeleteTarget(null)
+            setPresetError(null)
+          }
         }}
         title="删除快捷指令"
         description={deleteTarget != null ? `确定删除「${deleteTarget}」？` : ''}
-        confirmText="删除"
+        confirmText={savingPreset ? '删除中…' : '删除'}
         danger
-        onConfirm={() => {
-          if (deleteTarget != null) removePreset(deleteTarget)
-        }}
-      />
+        loading={savingPreset}
+        onConfirm={removePreset}
+      >
+        {presetError?.operation === 'delete' && (
+          <NoticeBanner variant="error" role="alert">
+            <span>{presetError.message}</span>
+            {presetError.retryable && (
+              <NoticeBannerAction
+                type="button"
+                size="xs"
+                disabled={savingPreset}
+                onClick={retryPresetChange}
+              >
+                重试删除
+              </NoticeBannerAction>
+            )}
+          </NoticeBanner>
+        )}
+      </ConfirmDialog>
     </Card>
   )
 }

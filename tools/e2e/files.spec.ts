@@ -116,9 +116,37 @@ test.describe('文件页', () => {
     await page.keyboard.type('\n# e2e-edit-placeholder')
     await expect(page.getByText('未保存')).toBeVisible()
     // 保存 → server.properties 走文件编辑器通道 toast（与 PUT /properties 热改区分）
+    const outgoing = page.waitForRequest(
+      (r) => r.method() === 'PUT' && r.url().includes('/files/content'),
+    )
     await page.getByRole('button', { name: /保存/ }).click()
+    expect((await outgoing).postDataJSON().content).toContain('# e2e-edit-placeholder')
     await expect(page.getByText('文件已保存，部分属性需重启服务器后生效')).toBeVisible()
     await maybeShot(page, 'files-editor-dark.png')
+  })
+
+  test('未保存时切换目录：留下保留原目录与输入，放弃后只进入目标目录', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await setupConnection(page)
+    await page.goto('/files')
+    await page.getByRole('button', { name: '选择文件 server.properties' }).click()
+    const editor = page.locator('.view-lines').first()
+    await expect(editor).toContainText('motd=E2E 演示服务器')
+    await editor.click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.type('draft-check')
+    await expect(editor).toContainText('draft-check')
+    await expect(page.getByText('未保存')).toBeVisible()
+    const folder = page.getByRole('button', { name: '打开目录 world' })
+    await folder.click()
+    await page.getByRole('button', { name: '留下' }).click()
+    await expect(folder).toBeVisible()
+    await expect(editor).toContainText('draft-check')
+    await folder.click()
+    await page.getByRole('button', { name: '放弃修改并离开' }).click()
+    await expect(page).toHaveURL(/files[?]dir=%2Fworld$/)
+    await expect(page.getByText('level.dat')).toBeVisible()
+    await expect(editor).toHaveCount(0)
   })
 
   test('目录导航 + 面包屑 + 删除确认取消', async ({ page }) => {

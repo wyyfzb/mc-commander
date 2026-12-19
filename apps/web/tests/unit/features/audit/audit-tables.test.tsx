@@ -1,7 +1,6 @@
-import { describe, it, expect } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { describe, it, expect, vi } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { TooltipProvider } from '@/components/ui/tooltip'
 import type { AuditLogItem, CommandHistoryItem } from '@/api/types'
 import { AuditBody, CmdBody } from '@/features/audit/audit-tables'
 
@@ -49,7 +48,7 @@ describe('AuditBody（拆分后行为级测试）', () => {
       </table>,
     )
     expect(screen.getByText('白名单操作')).toBeInTheDocument()
-    expect(screen.getByText('player: Steve')).toBeInTheDocument()
+    expect(screen.getByText('玩家：Steve')).toBeInTheDocument()
     expect(screen.getByText('whitelist: false → true · 原因: 违规建筑')).toBeInTheDocument()
   })
 
@@ -79,45 +78,125 @@ describe('AuditBody（拆分后行为级测试）', () => {
     expect(screen.getByText('extra: {"a":1}')).toBeInTheDocument()
   })
 
-  it('详情单元格 title 保留原始 JSON（人性化文案截断时的悬停兜底）', () => {
-    const logs: AuditLogItem[] = [
-      makeLog({ action: 'CONFIG_CHANGE', detail: { key: 'view-distance', from: '10', to: '12' } }),
-    ]
+  it('详情可用键盘查阅服务器、来源与原始值，关闭后返回该行', async () => {
+    const user = userEvent.setup()
+    const log = makeLog({
+      action: 'BACKUP_CREATE',
+      instanceId: 'demo',
+      targetType: 'backup',
+      targetId: '周末备份',
+      detail: { sizeBytes: 1048576 },
+      source: 'scheduler',
+    })
     render(
       <table>
-        <AuditBody logs={logs} />
+        <AuditBody logs={[log]} serverNames={new Map([['demo', '生存服']])} />
       </table>,
     )
-    expect(screen.getByText('view-distance: 10 → 12')).toHaveAttribute(
-      'title',
-      '{"key":"view-distance","from":"10","to":"12"}',
+    const trigger = screen.getByRole('button', { name: /查看详情 创建备份 备份：周末备份/ })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    const dialog = within(screen.getByRole('dialog', { name: '创建备份' }))
+    expect(dialog.getByText('生存服')).toBeVisible()
+    expect(dialog.getByText(/来源：定时任务/)).toBeVisible()
+    expect(dialog.getByText('大小: 1.0 MB')).toBeVisible()
+    await user.click(dialog.getByText('原始数据'))
+    expect(dialog.getByText(/"sizeBytes": 1048576/)).toBeVisible()
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveFocus()
+  })
+
+  it('跨服事件在行内标明归属；测试推送失败保留状态码和原始数据', async () => {
+    const log = makeLog({
+      instanceId: 'demo',
+      action: 'WEBHOOK_TEST',
+      targetType: 'webhook',
+      targetId: '7',
+      detail: { success: false, statusCode: 503 },
+    })
+    render(
+      <table>
+        <AuditBody logs={[log]} serverNames={new Map([['demo', '生存服']])} />
+      </table>,
     )
+    expect(screen.getByText('生存服')).toBeVisible()
+    expect(screen.getByText(/测试投递失败.*HTTP 503/)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: /查看详情 测试外部推送/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    await userEvent.click(dialog.getByText('原始数据'))
+    expect(dialog.getByText(/"success": false/)).toBeVisible()
+  })
+
+  it('未提供目标类型或变更后值时，目标标识和单边详情仍可读', () => {
+    render(
+      <table>
+        <AuditBody
+          logs={[makeLog({ targetType: null, detail: { key: 'mode', from: 'survival' } })]}
+        />
+      </table>,
+    )
+    expect(screen.getByText('Steve')).toBeVisible()
+    expect(screen.getByText('配置项: mode · from: survival')).toBeVisible()
   })
 })
 
 describe('CmdBody（命令历史表体）', () => {
-  it('失败行取解释：response 内容 break-all 防长串溢出', async () => {
+  it('失败行直接给出首行原因，详情保留含换行的完整回复', async () => {
     const user = userEvent.setup()
+    const response = '未找到玩家\n请核对 Steve 是否在线'
     render(
-      <TooltipProvider>
-        <table>
-          <CmdBody cmds={[makeCmd({ success: false, response: 'ECONNREFUSED 1.2.3.4' })]} />
-        </table>
-      </TooltipProvider>,
+      <table>
+        <CmdBody cmds={[makeCmd({ success: false, response })]} />
+      </table>,
     )
-    // 点按而非 hover：解释走 Popover，键盘/触屏与鼠标必须走同一条路
-    await user.click(screen.getByRole('button', { name: '失败原因' }))
-    expect(await screen.findByText('ECONNREFUSED 1.2.3.4')).toHaveClass('break-all')
+    expect(screen.getByText('未找到玩家')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /查看详情 命令详情/ }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/请核对 Steve 是否在线/).textContent).toBe(response)
   })
 
-  it('成功行不渲染失败 tooltip', () => {
+  it.each([
+    [null, '未记录回执，请先核对执行结果'],
+    ['', '收到了游戏回复，未记录正文'],
+  ] as const)('失败且回复为 %s：明确记录边界，不猜测原因', (response, evidence) => {
     render(
-      <TooltipProvider>
-        <table>
-          <CmdBody cmds={[makeCmd({ success: true })]} />
-        </table>
-      </TooltipProvider>,
+      <table>
+        <CmdBody cmds={[makeCmd({ success: false, response })]} />
+      </table>,
     )
-    expect(screen.queryByText('失败原因')).not.toBeInTheDocument()
+    expect(screen.getByText(evidence)).toBeVisible()
+  })
+
+  it('命令详情包含服务器、命令、结果与耗时，重发仍是独立行内动作', async () => {
+    const user = userEvent.setup()
+    const onReplay = vi.fn()
+    const cmd = makeCmd({ command: 'say hello', response: '已发送' })
+    render(
+      <table>
+        <CmdBody cmds={[cmd]} serverNames={new Map([['demo', '生存服']])} onReplay={onReplay} />
+      </table>,
+    )
+
+    const detailsButton = screen.getByRole('button', { name: '查看详情 命令详情 say hello' })
+    await user.click(detailsButton)
+    const dialog = within(screen.getByRole('dialog', { name: '命令详情' }))
+    expect(dialog.getByText('生存服')).toBeVisible()
+    expect(dialog.getByText('say hello')).toBeVisible()
+    expect(dialog.getByText('游戏已响应')).toBeVisible()
+    expect(dialog.getByText('12ms')).toBeVisible()
+    expect(dialog.queryByRole('button', { name: '重发命令 say hello' })).not.toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: '重发命令 say hello' }))
+    expect(onReplay).toHaveBeenCalledWith(cmd)
+  })
+
+  it('无回执行只说明命令已投递，不确认执行', () => {
+    render(
+      <table>
+        <CmdBody cmds={[makeCmd({ success: true })]} />
+      </table>,
+    )
+    expect(screen.getByText('仅投递（未确认执行）')).toBeVisible()
   })
 })

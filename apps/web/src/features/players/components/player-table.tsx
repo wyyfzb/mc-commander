@@ -1,32 +1,27 @@
-/**
- * PlayerTable —— 玩家表格（10 列规格，TanStack Table）
- * - 默认排序 = 收敛规则（在线>离线 → OP → lastSeen → 总时长，applyPlayersFilter 预排）
- * - 列头点击启用单列排序（Web 增强）；分页 10/20/50/全部（「全部」档 react-virtual 虚拟滚动）
- * - 行内溢出菜单：详情/传送/给予物品/OP 切换/白名单切换/踢出/封禁
- * - 行内菜单交互口径：可逆（OP/白名单）直执 + 5s 撤销，踢出直执（无逆操作）
- * - 响应式：列数按**表格区实宽**切档（<1016px 裁到核心列免横向滚动）；<640px 整表转行式卡片
- * 单元拆分：列定义 player-table-columns / 行组件 player-table-row /
- * 行菜单 player-row-menu / 卡片态 player-card-list / 共享常量 player-table-config
- */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+/** 表格和卡片共享排序、分页和勾选集；仅「全部」档开启虚拟滚动。 */
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { flexRender, useTable, type ColumnDef, type SortingState } from '@tanstack/react-table'
 import { cn } from '@/lib/utils'
 import { DataTableShell } from '@/components/mcs/data-table-shell'
 import { EmptyStateVisual } from '@/components/mcs/data-states'
 import { Pagination } from '@/components/mcs/pagination'
+import { Card } from '@/components/mcs/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import { ArrowUpDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { BREAKPOINT_BELOW_SM, useMediaQuery } from '@/hooks/use-media-query'
 import { useContainerWidth } from '@/hooks/use-container-width'
 import type { Player } from '@/api/types'
-import { usePlayersUiStore, type PlayerDetailTab } from '../store'
+import { playerSelectionKey, usePlayersUiStore, type PlayerDetailTab } from '../store'
 import type { PlayerActionRequest } from '../mutations'
-import { toastWithUndo } from '../reversible-action'
+import { PlayerRowActions } from './player-row-menu'
+import { useSinglePlayerActions } from './overview-actions'
 import { paginatePlayerRows } from '../player-pagination'
-import { PAGE_SIZE_OPTIONS, ROW_HEIGHT, features } from './player-table-config'
+import { PAGE_SIZE_OPTIONS, ROW_HEIGHT, CARD_HEIGHT, features } from './player-table-config'
 import { buildPlayerColumns, SECONDARY_COLUMN_IDS } from './player-table-columns'
 import { PlayerRow } from './player-table-row'
-import { PlayerCardList, CARD_HEIGHT } from './player-card-list'
+import { PlayerCardList } from './player-card-list'
 
 interface PlayerTableProps {
   /** 已过滤+排序的玩家列表 */
@@ -36,16 +31,16 @@ interface PlayerTableProps {
   totalCount: number
   /** 无匹配空态的清空筛选回调（有筛选时展示 CTA） */
   onClearFilter?: () => void
-  isRconConnected: boolean
+  /** 延迟列是否可用由整服名单决定，筛选与换页不影响。 */
+  hasLatencyData: boolean
   onOpenDetail: (name: string, tab?: PlayerDetailTab) => void
   onOpenBan: (player: Player) => void
-  /** 行内菜单与批量共用的操作回调（OP/白名单/踢出等；错误 toast 由调用方处理） */
   onAction: (req: PlayerActionRequest) => Promise<void>
-  /** 踢出成功后的额外回调（toast 等） */
-  onKicked: () => void
+  listWriteDisabledReason: string | undefined
+  commandWriteDisabledReason: string | undefined
 }
 
-/** 10 列全展开约需 1016px（列宽口径见 player-table-columns）；装不下就裁到核心列 */
+// 含延迟列时给卡片边线、垂直滚动条和操作列留足空间。
 const FULL_COLUMNS_MIN_WIDTH = 1016
 
 export function PlayerTable({
@@ -53,12 +48,17 @@ export function PlayerTable({
   isLoading,
   totalCount,
   onClearFilter,
-  isRconConnected,
+  hasLatencyData,
   onOpenDetail,
   onOpenBan,
   onAction,
-  onKicked,
+  listWriteDisabledReason,
+  commandWriteDisabledReason,
 }: PlayerTableProps) {
+  const actions = useSinglePlayerActions(onAction, {
+    listWriteDisabledReason,
+    commandWriteDisabledReason,
+  })
   const selectedUuids = usePlayersUiStore((s) => s.selectedUuids)
   const toggleSelect = usePlayersUiStore((s) => s.toggleSelect)
   const toggleSelectPage = usePlayersUiStore((s) => s.toggleSelectPage)
@@ -69,78 +69,12 @@ export function PlayerTable({
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const selectedSet = useMemo(() => new Set(selectedUuids), [selectedUuids])
-  /** <640px：整表转卡片（列宽再怎么妥协也放不下 10 列） */
+  // 仅卡片形态按视口切换，表格裁列取侧栏伸缩后的实宽。
   const isCardLayout = useMediaQuery(BREAKPOINT_BELOW_SM)
-  /**
-   * 表格区实宽（而非视口）：同一视口下，侧栏折叠差 152px、详情面板内联再借走 420px，
-   * 视口断点会把「装得下 10 列」的宽度误判成裁列（折叠侧栏 1279 视口表格区已有 1191px）。
-   * null = 尚未测到（首帧前/jsdom）：按宽兜底给全列，与既有宽屏态用例一致
-   */
   const [tableRef, tableWidth] = useContainerWidth<HTMLDivElement>()
-  /** 10 列合计约 1016px（列宽口径见 player-table-columns），装不下 → 裁到核心列免横向滚动 */
   const isCompactColumns = tableWidth != null && tableWidth < FULL_COLUMNS_MIN_WIDTH
   /** 用户主动要回全部列（此时由横向滚动承担溢出，不再静默删列） */
   const [showAllColumns, setShowAllColumns] = useState(false)
-
-  /**
-   * 可逆操作（OP/白名单）：直执 + 5s 撤销。失败回执由页面层（handleAction）承担——
-   * 此处再 toast 会与页面层重复。
-   */
-  const runReversible = useCallback(
-    async (
-      req: PlayerActionRequest,
-      undoReq: PlayerActionRequest,
-      successText: string,
-      undoText: string,
-    ) => {
-      try {
-        await onAction(req)
-        toastWithUndo({ text: successText, undoText, undo: () => onAction(undoReq) })
-      } catch {
-        // 页面层已回执错误
-      }
-    },
-    [onAction],
-  )
-
-  const toggleOp = useCallback(
-    (p: Player) => {
-      const revoke = p.isOp
-      void runReversible(
-        { kind: revoke ? 'deop' : 'op', playerName: p.name },
-        { kind: revoke ? 'op' : 'deop', playerName: p.name },
-        revoke ? `已取消 ${p.name} 的 OP` : `已设置 ${p.name} 为 OP`,
-        revoke ? `已恢复 ${p.name} 的 OP` : `已取消 ${p.name} 的 OP`,
-      )
-    },
-    [runReversible],
-  )
-
-  const toggleWhitelist = useCallback(
-    (p: Player) => {
-      const remove = p.isWhitelisted
-      void runReversible(
-        { kind: remove ? 'whitelistRemove' : 'whitelistAdd', playerName: p.name },
-        { kind: remove ? 'whitelistAdd' : 'whitelistRemove', playerName: p.name },
-        remove ? `已移除 ${p.name} 的白名单` : `已添加 ${p.name} 至白名单`,
-        remove ? `已恢复 ${p.name} 的白名单` : `已移除 ${p.name} 的白名单`,
-      )
-    },
-    [runReversible],
-  )
-
-  /** 踢出：无逆操作（重新加入由玩家侧发起）——直执 + 普通回执 */
-  const kick = useCallback(
-    async (p: Player) => {
-      try {
-        await onAction({ kind: 'kick', playerName: p.name })
-        onKicked()
-      } catch {
-        // 页面层已回执错误
-      }
-    },
-    [onAction, onKicked],
-  )
 
   const columns = useMemo<ColumnDef<typeof features, Player>[]>(
     () =>
@@ -150,35 +84,28 @@ export function PlayerTable({
         onOpenBan,
         toggleSelect,
         toggleSelectPage,
-        toggleOp,
-        toggleWhitelist,
-        kick,
         pageSize,
         pageIndex,
-        compact: isCompactColumns && !showAllColumns,
       }),
-    // pageSize/pageIndex 参与表头全选范围计算，变更须重建列以刷新表头勾选态
-    [
-      selectedSet,
-      onOpenDetail,
-      onOpenBan,
-      toggleSelect,
-      toggleSelectPage,
-      toggleOp,
-      toggleWhitelist,
-      kick,
-      pageSize,
-      pageIndex,
-      isCompactColumns,
-      showAllColumns,
-    ],
+    [selectedSet, onOpenDetail, onOpenBan, toggleSelect, toggleSelectPage, pageSize, pageIndex],
   )
+
+  // 只隐藏列，不移除排序键；折叠侧栏或切卡片时详情换人顺序仍与行序一致。
+  const columnVisibility = useMemo(() => {
+    const compact = isCompactColumns && !showAllColumns
+    return Object.fromEntries(
+      [...SECONDARY_COLUMN_IDS].map((id) => [id, !compact && (id !== 'ping' || hasLatencyData)]),
+    )
+  }, [hasLatencyData, isCompactColumns, showAllColumns])
+  const secondaryCount = SECONDARY_COLUMN_IDS.size - (hasLatencyData ? 0 : 1)
 
   const table = useTable({
     features,
     data: players,
+    // 表格、卡片和全选共用 row.id；空 UUID 的玩家不能共用一个勾选位。
+    getRowId: playerSelectionKey,
     columns,
-    state: { sorting },
+    state: { sorting, columnVisibility },
     onSortingChange: setSorting,
   })
 
@@ -200,7 +127,9 @@ export function PlayerTable({
 
   // 表头全选范围（卡片态的全选入口复用同一口径：-1 档作用于全部筛选结果）
   const pageRowIds =
-    pageSize === -1 ? allRows.map((r) => r.original.uuid) : visibleRows.map((r) => r.original.uuid)
+    pageSize === -1
+      ? allRows.map((r) => playerSelectionKey(r.original))
+      : visibleRows.map((r) => playerSelectionKey(r.original))
   const allSelected = pageRowIds.length > 0 && pageRowIds.every((u) => selectedSet.has(u))
   const someSelected = pageRowIds.some((u) => selectedSet.has(u))
 
@@ -213,6 +142,11 @@ export function PlayerTable({
     overscan: 12,
   })
 
+  // estimateSize 变化不会清掉 TanStack Virtual 的行偏移缓存。
+  useLayoutEffect(() => {
+    rowVirtualizer.measure()
+  }, [rowVirtualizer, isCardLayout])
+
   const virtualItems = rowVirtualizer.getVirtualItems()
   const topPadding = virtualItems.length > 0 ? virtualItems[0]!.start : 0
   const bottomPadding =
@@ -223,7 +157,7 @@ export function PlayerTable({
   const rowsToRender = pageSize === -1 ? virtualItems.map((v) => allRows[v.index]) : visibleRows
 
   /** 空态文案与 CTA：卡片态与表格态（DataTableShell）共用同一份 */
-  const emptyText = totalCount === 0 ? '暂无在线玩家' : '没有匹配的玩家'
+  const emptyText = totalCount === 0 ? '暂无玩家数据' : '没有匹配的玩家'
   const emptyActions =
     totalCount > 0 && onClearFilter ? (
       <Button
@@ -237,159 +171,199 @@ export function PlayerTable({
     ) : undefined
 
   return (
-    <div ref={tableRef} className="flex min-h-0 flex-1 flex-col">
-      {/* 窄屏（<640px）表格必然横向溢出：勾选框/玩家名/操作入口都够不着 → 改行式卡片 */}
-      {isCardLayout ? (
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
-          {!isLoading && allRows.length === 0 ? (
-            <div className="flex h-40 items-center justify-center">
-              <EmptyStateVisual text={emptyText} actions={emptyActions} />
-            </div>
-          ) : (
-            <PlayerCardList
-              rows={rowsToRender.filter(Boolean) as typeof visibleRows}
-              isLoading={isLoading}
-              selectedSet={selectedSet}
-              selectAllLabel={pageSize === -1 ? '全选全部筛选结果' : '全选当前页'}
-              allSelected={allSelected}
-              someSelected={someSelected}
-              onToggleSelectAll={() => toggleSelectPage(pageRowIds)}
-              toggleSelect={toggleSelect}
-              onOpenDetail={onOpenDetail}
-              onOpenBan={onOpenBan}
-              toggleOp={toggleOp}
-              toggleWhitelist={toggleWhitelist}
-              kick={kick}
-              topPadding={pageSize === -1 ? topPadding : 0}
-              bottomPadding={pageSize === -1 ? bottomPadding : 0}
+    <div ref={tableRef} className="flex min-h-0 flex-1 flex-col" aria-busy={isLoading}>
+      <div className="mb-2 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-mcs-xs text-mcs-text-muted">
+        {isCardLayout && !isLoading && allRows.length > 0 && (
+          <label className="flex cursor-pointer items-center gap-2 pl-3">
+            <Checkbox
+              checked={allSelected ? true : someSelected ? 'indeterminate' : false}
+              onCheckedChange={() => toggleSelectPage(pageRowIds)}
+              aria-label={pageSize === -1 ? '全选全部筛选结果' : '全选当前页'}
             />
+            全选
+          </label>
+        )}
+        <div
+          role="status"
+          className={cn(
+            'flex flex-wrap items-center gap-x-3 tabular-nums',
+            isCardLayout && 'ml-auto',
           )}
-        </div>
-      ) : (
-        <DataTableShell
-          scrollRef={scrollRef}
-          columns={table.getHeaderGroups()[0]?.headers.length ?? 0}
-          isLoading={isLoading}
-          isEmpty={!isLoading && allRows.length === 0}
-          emptyText={emptyText}
-          emptyActions={emptyActions}
-          tableClassName="table-fixed text-left"
-          header={
-            <thead className="sticky top-0 z-(--mcs-z-local) bg-mcs-bg-muted">
-              {table.getHeaderGroups().map((headerGroup) => (
-                <tr key={headerGroup.id} className="border-b border-mcs-border-muted">
-                  {headerGroup.headers.map((header) => {
-                    // 数值列（延迟/在线时长/总时长）表头与 cell 同向右对齐
-                    const rightAlign = ['ping', 'onlineDuration', 'totalPlayTime'].includes(
-                      header.column.id,
-                    )
-                    const sorted = header.column.getIsSorted()
-                    const canSort = header.column.getCanSort()
-                    return (
-                      <th
-                        key={header.id}
-                        scope="col"
-                        style={{ width: header.getSize() }}
-                        // 排序态由 aria-sort 承担：箭头是 aria-hidden 的纯视觉提示，
-                        // 不能作为唯一信息源（读屏用户拿不到「当前按哪列排、什么方向」）
-                        aria-sort={
-                          !header.isPlaceholder && canSort
-                            ? sorted === 'asc'
-                              ? 'ascending'
-                              : sorted === 'desc'
-                                ? 'descending'
-                                : 'none'
-                            : undefined
-                        }
-                        className={cn(
-                          'h-9 px-2 text-mcs-xs font-medium text-mcs-text-muted',
-                          rightAlign && 'text-right',
-                        )}
-                      >
-                        {header.isPlaceholder ? null : canSort ? (
-                          <button
-                            type="button"
-                            className={cn(
-                              'flex cursor-pointer items-center gap-1 hover:text-mcs-text-muted',
-                              rightAlign && 'w-full justify-end',
-                            )}
-                            onClick={header.column.getToggleSortingHandler()}
-                          >
-                            {flexRender(header.column.columnDef.header, header.getContext())}
-                            {sorted === 'asc' && <span aria-hidden>↑</span>}
-                            {sorted === 'desc' && <span aria-hidden>↓</span>}
-                          </button>
-                        ) : (
-                          <span
-                            className={cn('flex items-center gap-1', rightAlign && 'justify-end')}
-                          >
-                            {flexRender(header.column.columnDef.header, header.getContext())}
-                          </span>
-                        )}
-                      </th>
-                    )
-                  })}
-                </tr>
-              ))}
-            </thead>
-          }
         >
-          <tbody>
-            {/* 虚拟滚动上下留白行（仅「全部」档）；children 仅在数据就绪时被壳渲染，
-                骨架/空态期不会出现悬空 padding */}
-            {pageSize === -1 && topPadding > 0 && <tr style={{ height: topPadding }} aria-hidden />}
-            {rowsToRender.map((row) =>
-              row ? (
-                <PlayerRow
-                  key={row.id}
-                  row={row}
-                  selected={selectedSet.has(row.original.uuid)}
-                  onOpenDetail={onOpenDetail}
-                />
-              ) : null,
-            )}
-            {pageSize === -1 && bottomPadding > 0 && (
-              <tr style={{ height: bottomPadding }} aria-hidden />
-            )}
-          </tbody>
-        </DataTableShell>
-      )}
-
-      {/* 窄容器下次要列被裁掉——静默删列会让用户以为「这表本来就只有这几列」，
-          而维度/坐标恰是监控时最想扫的信息。把折叠显式化并把选择权交还：
-          展开后由横向滚动承担溢出（这正是当初裁列想避免的，让它成为用户的主动取舍） */}
-      {isCompactColumns && !isCardLayout && (
-        <div className="flex justify-end">
+          {isLoading
+            ? '正在加载玩家…'
+            : totalCount > 0 && (
+                <>
+                  <span className="whitespace-nowrap font-medium text-mcs-text-default">
+                    {allRows.length} / {totalCount} 名玩家
+                  </span>
+                  {!hasLatencyData && players.some((p) => p.isOnline) && (
+                    <span>当前服务器未提供玩家延迟</span>
+                  )}
+                  {allRows.length > 0 && (
+                    <span className="whitespace-nowrap">
+                      其中 {players.filter((p) => p.isOnline).length} 人在线
+                    </span>
+                  )}
+                </>
+              )}
+        </div>
+        {isCompactColumns && !isCardLayout && (
           <Button
             type="button"
-            size="xs"
+            className="ml-auto"
+            size="sm"
             variant="ghost"
             onClick={() => setShowAllColumns((v) => !v)}
           >
-            {showAllColumns ? '收起次要列' : `显示全部列（已隐藏 ${SECONDARY_COLUMN_IDS.size} 列）`}
+            {showAllColumns ? '收起次要列' : `显示全部列（已隐藏 ${secondaryCount} 列）`}
           </Button>
+        )}
+      </div>
+      {/* 列表保留至少一行可操作空间；短屏由外壳 main 承接额外高度，分页跟随实际内容。 */}
+      <PlayerRowActions value={{ ...actions, listWriteDisabledReason, commandWriteDisabledReason }}>
+        {isCardLayout ? (
+          <Card
+            as="div"
+            size="flush"
+            ref={scrollRef}
+            className={cn('overflow-auto', allRows.length === 1 ? 'min-h-16' : 'min-h-40')}
+          >
+            {!isLoading && allRows.length === 0 ? (
+              <div className="flex h-40 items-center justify-center">
+                <EmptyStateVisual text={emptyText} actions={emptyActions} />
+              </div>
+            ) : (
+              <PlayerCardList
+                rows={rowsToRender.filter(Boolean) as typeof visibleRows}
+                isLoading={isLoading}
+                selectedSet={selectedSet}
+                toggleSelect={toggleSelect}
+                onOpenDetail={onOpenDetail}
+                onOpenBan={onOpenBan}
+                topPadding={pageSize === -1 ? topPadding : 0}
+                bottomPadding={pageSize === -1 ? bottomPadding : 0}
+              />
+            )}
+          </Card>
+        ) : (
+          <DataTableShell
+            className={cn('flex flex-col', allRows.length === 1 ? 'min-h-24' : 'min-h-36')}
+            skeletonWidths={columns.map(() => 'w-full')}
+            scrollRef={scrollRef}
+            columns={table.getHeaderGroups()[0]?.headers.length ?? 0}
+            isLoading={isLoading}
+            isEmpty={!isLoading && allRows.length === 0}
+            emptyText={emptyText}
+            emptyActions={emptyActions}
+            tableClassName="table-fixed text-left"
+            header={
+              <thead className="sticky top-0 z-(--mcs-z-local) bg-mcs-bg-secondary">
+                {table.getHeaderGroups().map((headerGroup) => (
+                  <tr key={headerGroup.id} className="border-b border-mcs-border-muted">
+                    {headerGroup.headers.map((header) => {
+                      // 数值列（延迟/在线时长/总时长）表头与 cell 同向右对齐
+                      const rightAlign = ['ping', 'onlineDuration', 'totalPlayTime'].includes(
+                        header.column.id,
+                      )
+                      const sorted = header.column.getIsSorted()
+                      const canSort = header.column.getCanSort()
+                      return (
+                        <th
+                          key={header.id}
+                          scope="col"
+                          style={{ width: header.getSize() }}
+                          // 排序态由 aria-sort 承担：箭头是 aria-hidden 的纯视觉提示，
+                          // 不能作为唯一信息源（读屏用户拿不到「当前按哪列排、什么方向」）
+                          aria-sort={
+                            !header.isPlaceholder && canSort
+                              ? sorted === 'asc'
+                                ? 'ascending'
+                                : sorted === 'desc'
+                                  ? 'descending'
+                                  : 'none'
+                              : undefined
+                          }
+                          className={cn(
+                            'h-10 px-2 text-mcs-xs font-medium text-mcs-text-muted first:pl-3',
+                            rightAlign && 'text-right',
+                          )}
+                        >
+                          {header.isPlaceholder ? null : canSort ? (
+                            <button
+                              type="button"
+                              className={cn(
+                                'flex min-h-7 cursor-pointer items-center gap-1 hover:text-mcs-text-default',
+                                sorted && 'text-mcs-text-default',
+                                rightAlign && 'w-full justify-end',
+                              )}
+                              onClick={header.column.getToggleSortingHandler()}
+                            >
+                              {flexRender(header.column.columnDef.header, header.getContext())}
+                              {!sorted && <ArrowUpDown className="size-3" aria-hidden />}
+                              {sorted === 'asc' && <span aria-hidden>↑</span>}
+                              {sorted === 'desc' && <span aria-hidden>↓</span>}
+                            </button>
+                          ) : (
+                            <span
+                              className={cn('flex items-center gap-1', rightAlign && 'justify-end')}
+                            >
+                              {flexRender(header.column.columnDef.header, header.getContext())}
+                            </span>
+                          )}
+                        </th>
+                      )
+                    })}
+                  </tr>
+                ))}
+              </thead>
+            }
+          >
+            <tbody>
+              {/* 虚拟滚动上下留白行（仅「全部」档）；children 仅在数据就绪时被壳渲染，
+                骨架/空态期不会出现悬空 padding */}
+              {pageSize === -1 && topPadding > 0 && (
+                <tr style={{ height: topPadding }} aria-hidden />
+              )}
+              {rowsToRender.map((row) =>
+                row ? (
+                  <PlayerRow
+                    key={row.id}
+                    row={row}
+                    selected={selectedSet.has(playerSelectionKey(row.original))}
+                    onOpenDetail={onOpenDetail}
+                  />
+                ) : null,
+              )}
+              {pageSize === -1 && bottomPadding > 0 && (
+                <tr style={{ height: bottomPadding }} aria-hidden />
+              )}
+            </tbody>
+          </DataTableShell>
+        )}
+      </PlayerRowActions>
+      {actions.confirmation}
+
+      {/* 「全部」档仍需保留每页行数入口。 */}
+      {!isLoading && allRows.length > 0 && (
+        <div className="shrink-0 [&>div]:border-0 [&>div]:px-1 [&>div]:py-3 [&>div>div]:flex-wrap">
+          <Pagination
+            page={safePageIndex + 1}
+            totalPages={totalPages}
+            totalItems={allRows.length}
+            onPageChange={(p) => setPageIndex(p - 1)}
+            variant="numbers"
+            pageSize={pageSize}
+            pageSizeOptions={[...PAGE_SIZE_OPTIONS.filter((s) => s !== -1)]}
+            onPageSizeChange={(size) => {
+              setPageSize(size as (typeof PAGE_SIZE_OPTIONS)[number])
+              setPageIndex(0)
+            }}
+            showAllOption
+            showPageSizeSelector
+          />
         </div>
       )}
-
-      {/* 分页器常驻（两模式共用，置于分支外）：切到「全部」档只换数据源（虚拟滚动）；
-          分页栏若一并消失，用户就没有选回其他每页条数的入口（只能刷新页面） */}
-      <Pagination
-        page={safePageIndex + 1}
-        totalPages={totalPages}
-        totalItems={allRows.length}
-        onPageChange={(p) => setPageIndex(p - 1)}
-        variant="numbers"
-        pageSize={pageSize}
-        pageSizeOptions={[...PAGE_SIZE_OPTIONS.filter((s) => s !== -1)]}
-        onPageSizeChange={(size) => {
-          setPageSize(size as (typeof PAGE_SIZE_OPTIONS)[number])
-          setPageIndex(0)
-        }}
-        showAllOption
-        showPageSizeSelector
-      />
-
-      <span className="sr-only">{isRconConnected ? 'rcon' : 'no-rcon'}</span>
     </div>
   )
 }

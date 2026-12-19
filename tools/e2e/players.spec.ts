@@ -27,7 +27,7 @@ test.describe('玩家页', () => {
     await setupConnection(page)
     await page.goto('/players')
     // 5 名占位玩家全部可见
-    for (const name of ['Steve', 'Alex', 'Bob', 'Charlie', 'Bot_farm1']) {
+    for (const name of ['Steve', 'Alex', 'Bob', 'Charlie', 'TestBot']) {
       await expect(page.getByText(name).first()).toBeVisible()
     }
     // 封禁徽章（Charlie 临时封禁剩 1 天）
@@ -38,6 +38,91 @@ test.describe('玩家页', () => {
     await expect(page.getByPlaceholder('搜索玩家名或 UUID…')).toBeVisible()
     await expect(page.getByText('5 / 5 名玩家')).toBeVisible()
     await maybeShot(page, 'players-table-dark.png')
+  })
+
+  test('页头动作同行，搜索与筛选按内容宽排布，短名单的分页紧随结果', async ({ page }) => {
+    await setupConnection(page)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/players')
+    await expect(page.getByRole('button', { name: '重置筛选' })).toHaveCount(0)
+    await page.getByRole('combobox', { name: '玩家状态' }).click()
+    await page.getByRole('option', { name: '白名单' }).click()
+    await expect(page.getByRole('button', { name: '重置筛选' })).toBeVisible()
+    const main = page.getByRole('main')
+    const last = main.getByRole('button', { name: '查看 Bob 详情' })
+    await last.waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    // 365 / 367 / 369：筛选区实宽跨过 336px；544 / 552：512 / 520px；1007 / 1008：767 / 768px。
+    for (const width of [320, 365, 367, 369, 390, 544, 552, 768, 1007, 1008, 1440]) {
+      await page.setViewportSize({ width, height: 844 })
+      await main.getByRole(width < 640 ? 'list' : 'table').waitFor()
+      const layout = await main.evaluate((el) => {
+        const actions = [...el.querySelectorAll('header button')]
+        const search = el.querySelector('input')!.getBoundingClientRect()
+        const filters = [...el.querySelectorAll('button[role="combobox"]')]
+        const controls = [search, ...filters.map((f) => f.getBoundingClientRect())]
+        const box = el.querySelector('table, ul')!.parentElement!.getBoundingClientRect()
+        const pager = el.querySelector('select')!.getBoundingClientRect()
+        return {
+          actions: actions.map((a) => a.getBoundingClientRect().height),
+          actionLines: new Set(actions.map((a) => a.getBoundingClientRect().top)).size,
+          filterLines: new Set(controls.map((r) => r.top)).size,
+          filterWidth: el.querySelector('[aria-label="筛选玩家"]')!.getBoundingClientRect().width,
+          searchWidth: search.width,
+          firstFilterSameRow: Math.abs(search.top - filters[0]!.getBoundingClientRect().top) < 1,
+          resetVisible: [...el.querySelectorAll('button[aria-label="重置筛选"]')].some(
+            (button) => button.getClientRects().length > 0,
+          ),
+          clipped: filters.some(
+            (f) => f.firstElementChild!.scrollWidth > f.firstElementChild!.clientWidth,
+          ),
+          overflow: el.scrollWidth - el.clientWidth,
+          footerGap: Math.round(pager.top - box.bottom),
+        }
+      })
+      expect.soft(layout, `${width}px`).toMatchObject({
+        actions: [28, 28, 28],
+        actionLines: 1,
+        clipped: false,
+        overflow: 0,
+      })
+      const expectedFilterLines = layout.filterWidth >= 768 ? 1 : layout.filterWidth >= 336 ? 2 : 3
+      expect
+        .soft(layout.filterLines, `${width}px 筛选区 ${layout.filterWidth}px`)
+        .toBe(expectedFilterLines)
+      expect
+        .soft(layout.searchWidth, `${width}px 搜索框宽度`)
+        .toBeGreaterThanOrEqual(layout.filterWidth < 336 ? 240 : 168)
+      const stateSharesSearchRow =
+        (layout.filterWidth >= 336 && layout.filterWidth < 520) || layout.filterWidth >= 768
+      expect
+        .soft(layout.firstFilterSameRow, `${width}px 搜索与状态筛选同行`)
+        .toBe(stateSharesSearchRow)
+      if ([320, 390, 544, 552, 768, 1007, 1008, 1440].includes(width)) {
+        expect.soft(layout.resetVisible, `${width}px 激活筛选时显示重置`).toBe(true)
+      }
+      expect.soft(layout.footerGap, `${width}px 分页间距`).toBeLessThanOrEqual(24)
+    }
+  })
+
+  test('短横屏和窄屏批量选择后仍可操作其他行、清除选择和翻页', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/players')
+    for (const [width, height] of [
+      [320, 568],
+      [667, 375],
+      [812, 375],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await page.getByRole('checkbox', { name: '选择 Steve' }).check()
+      await page.getByRole('checkbox', { name: '选择 Alex' }).check()
+      await page.getByRole('button', { name: '更多操作', exact: true }).click()
+      await page.getByRole('button', { name: '清空背包', exact: true }).click()
+      await page.getByRole('button', { name: '取消', exact: true }).click()
+      await page.getByRole('button', { name: '清除选择' }).click()
+      await page.getByLabel('每页行数').selectOption('10')
+      await expect(page.getByRole('checkbox', { name: '选择 Steve' })).not.toBeChecked()
+    }
   })
 
   test('搜索筛选：名字过滤 + 计数联动 + 无匹配空态', async ({ page }) => {
@@ -54,47 +139,56 @@ test.describe('玩家页', () => {
     await expect(page.getByText('5 / 5 名玩家')).toBeVisible()
   })
 
-  test('点击行打开详情弹窗：概览操作组 + 基本信息 + ‹ › 换人 + 关闭', async ({ page }) => {
+  test('空态清空筛选同时复位搜索、状态、游戏模式与维度', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/players?q=Alex&mode=online')
+    await page.getByRole('combobox', { name: '游戏模式' }).click()
+    await page.getByRole('option', { name: '创造' }).click()
+    await page.getByRole('combobox', { name: '维度' }).click()
+    await page.getByRole('option', { name: '下界' }).click()
+    await page.getByRole('button', { name: '清空筛选' }).click()
+    // Bob 离线、生存、主世界，四项中任一项未复位都不会出现在结果中。
+    await expect(page.getByRole('button', { name: '查看 Bob 详情' })).toBeVisible()
+  })
+
+  test('点击行打开详情弹窗：概览操作组 + 玩家档案 + ‹ › 换人 + 关闭', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/players')
     await page.getByText('Steve').first().click()
     const dialog = page.getByRole('dialog', { name: /Steve 详情/ })
     await expect(dialog).toBeVisible()
-    // 概览 Tab：OP 操作按钮（Steve 是 OP → 取消 OP）+ 基本信息
-    await expect(page.getByRole('button', { name: /取消 OP/ })).toBeVisible()
-    await expect(page.getByText('基本信息')).toBeVisible()
-    await expect(page.getByRole('heading', { name: '封禁记录' })).toBeVisible()
+    await expect(dialog.getByText('玩家档案', { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '治疗', exact: true })).toBeVisible()
+    await dialog.getByText('更多资料与封禁记录').click()
+    await expect(dialog.getByRole('heading', { name: '封禁记录' })).toBeVisible()
+    await dialog.getByRole('button', { name: '权限与处置' }).click()
+    await expect(dialog.getByRole('button', { name: /取消 OP/ })).toBeVisible()
     // ‹ › 换人：按表格排序换到下一位，仍是同一个弹窗
     await page.getByRole('button', { name: '下一个玩家' }).click()
     await expect(page.getByRole('dialog', { name: /Alex 详情/ })).toBeVisible()
     // 关闭面板
     await page.getByRole('button', { name: '关闭详情面板' }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    await expect(page.getByText('基本信息')).toBeHidden()
+    await expect(page.getByText('玩家档案', { exact: true })).toBeHidden()
     await maybeShot(page, 'detail-overview-dark.png')
   })
 
-  test('行内菜单：踢出直执（无逆操作 → 不弹确认，直接下发 + 回执）', async ({ page }) => {
-    await setupConnection(page)
-    await page.goto('/players')
-    await page.getByRole('button', { name: 'Steve 操作菜单' }).click()
-    await page.getByText('踢出').click()
-    // 口径：只有不可逆操作才走后果清单确认；踢出无逆操作 → 直执
-    await expect(page.getByRole('heading', { name: '确认踢出' })).toHaveCount(0)
-    await expect(page.getByText('已成功踢出 1 名玩家')).toBeVisible({ timeout: 10_000 })
-  })
-
-  test('行内菜单：OP 切换直执 + 5s 撤销（可逆操作不留确认弹窗）', async ({ page }) => {
-    await setupConnection(page)
-    await page.goto('/players')
-    await page.getByRole('button', { name: 'Alex 操作菜单' }).click()
-    await page.getByRole('menuitem', { name: '设为 OP' }).click()
-    await expect(page.getByRole('heading', { name: '确认设为 OP' })).toHaveCount(0)
-    await expect(page.getByText('已设置 Alex 为 OP')).toBeVisible({ timeout: 10_000 })
-    // 撤销入口在回执上（5s 窗口），点击后下发逆操作并回执
-    await page.getByRole('button', { name: '撤销' }).click()
-    await expect(page.getByText('已取消 Alex 的 OP')).toBeVisible({ timeout: 10_000 })
-  })
+  for (const [name, action, receipt] of [
+    ['Steve', '踢出', '已踢出 Steve'],
+    ['Alex', '设为 OP', '已设置 Alex 为 OP'],
+  ] as const) {
+    test(`行内菜单：${action}前核对玩家，完成后不提供反向命令`, async ({ page }) => {
+      await setupConnection(page)
+      await page.goto('/players')
+      await page.getByRole('button', { name: `${name} 操作菜单` }).click()
+      await page.getByRole('menuitem', { name: action }).click()
+      const confirm = page.getByRole('dialog', { name: `确认${action}` })
+      await expect(confirm).toContainText(name)
+      await confirm.getByRole('button', { name: action, exact: true }).click()
+      await expect(page.getByText(receipt)).toBeVisible()
+      await expect(page.getByRole('button', { name: '撤销' })).toHaveCount(0)
+    })
+  }
 
   /**
    * 目录按服务器 mcVersion（mock 为 1.21.4）过滤：26.x 物品不进货架，搜索也只给出版本原因。
@@ -145,12 +239,7 @@ test.describe('玩家页', () => {
     await maybeShot(page, 'give-dialog-dark.png')
   })
 
-  /**
-   * 给予工作台按**容器实宽**切形态（@container 在详情弹窗内容壳上）。
-   * jsdom 不评估容器查询，阈值只能在这里锁：≥760px 双栏（目录 + 清单），<760px 清单收成
-   * 底部抽屉 + 购物车条。两条各锁一头。
-   */
-  test('给予工作台按容器实宽切档：960 弹窗双栏、768 视口收成抽屉', async ({ page }) => {
+  test('给予工作台按容器实宽切档：实宽 760 双栏，759 收成抽屉', async ({ page }) => {
     await setupConnection(page)
 
     // 1440 视口 ⇒ 详情弹窗 960px ⇒ 双栏：目录栅格 6 列（每格 ≥88px）
@@ -172,11 +261,17 @@ test.describe('玩家页', () => {
     await expect(page.getByTestId('give-ticket')).toBeVisible()
     await expect(page.getByRole('button', { name: '查看清单' })).toHaveCount(0)
 
-    // 768 视口 ⇒ 弹窗 736px（两侧各留 1rem）⇒ 清单收成底部抽屉
-    await page.setViewportSize({ width: 768, height: 900 })
-    await expect(page.getByRole('dialog', { name: /Steve 详情/ })).toBeVisible()
-    await expect(page.getByTestId('give-ticket')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: '查看清单' })).toBeVisible()
+    const workbench = page.getByRole('region', { name: '物品工作台' })
+    for (const target of [761, 760, 759]) {
+      await page.setViewportSize({ width: target + 32, height: 900 })
+      const diff = target - (await workbench.evaluate((el) => el.clientWidth))
+      if (diff) await page.setViewportSize({ width: target + 32 + diff, height: 900 })
+      await expect.poll(() => workbench.evaluate((el) => el.clientWidth)).toBe(target)
+      await expect(page.getByTestId('give-ticket')).toHaveCount(target >= 760 ? 1 : 0)
+      await expect(page.getByRole('button', { name: '查看清单' })).toHaveCount(
+        target >= 760 ? 0 : 1,
+      )
+    }
     // 抽屉未打开时清单行不在 DOM；打开后可见
     await page.getByTestId('item-cell-diamond_sword').click()
     await page.getByRole('button', { name: '查看清单' }).click()
@@ -196,30 +291,71 @@ test.describe('玩家页', () => {
         const tabs = [...el.querySelectorAll('[role="tab"]')] as HTMLElement[]
         return {
           rows: new Set(tabs.map((t) => Math.round(t.getBoundingClientRect().top))).size,
-          container: el.getBoundingClientRect().width,
+          // 容器查询以布局宽度为准，不含弹窗入场缩放。
+          container: el.clientWidth,
         }
       })
 
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 440, height: 900 })
     await page.goto('/players')
     await page.getByText('Steve').first().click()
     await expect(page.getByRole('tablist')).toBeVisible()
 
-    const samples: Array<{ container: number; rows: number }> = []
-    for (const width of [440, 448, 452, 456, 480]) {
+    for (const target of [419, 420, 421]) {
+      const width = target + 20
       await page.setViewportSize({ width, height: 900 })
-      await page.waitForTimeout(120)
-      samples.push(await measure())
+      const diff = target - (await measure()).container
+      if (diff) await page.setViewportSize({ width: width + Math.round(diff), height: 900 })
+      await expect.poll(measure).toEqual({ container: target, rows: target < 420 ? 2 : 1 })
     }
-
-    expect(samples.filter((s) => s.container < 420).every((s) => s.rows === 2)).toBe(true)
-    expect(samples.filter((s) => s.container >= 420).every((s) => s.rows === 1)).toBe(true)
-    // 两侧都取到样本，否则这条测试什么也没锁住
-    expect(samples.some((s) => s.container < 420)).toBe(true)
-    expect(samples.some((s) => s.container >= 420)).toBe(true)
   })
 
-  test('批量选择：底部浮动操作条 + 批量传送走详情批量模式', async ({ page }) => {
+  test('批量操作：筛选不会缩小选中范围，执行前明确告知有多少人不在结果中', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await setupConnection(page)
+    await page.goto('/players')
+    await page.getByRole('checkbox', { name: '选择 Steve' }).check()
+    await page.getByRole('checkbox', { name: '选择 Alex' }).check()
+    await page.getByRole('textbox', { name: '搜索玩家' }).fill('Steve')
+    await expect(page.getByText('已选择 2 名玩家')).toBeVisible()
+    await expect(page.getByText('含 1 名筛选外玩家')).toBeVisible()
+    await page.getByRole('button', { name: '清空背包', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '批量清空背包' })
+    await expect(dialog).toContainText('含 1 名筛选外玩家')
+    await expect(dialog.getByRole('group', { name: '将处理' })).toContainText('Steve')
+    await expect(dialog.getByRole('group', { name: '将处理' })).toContainText('Alex')
+  })
+
+  test('全选五人后筛选：清单、完整预览与确认只发给三位在线玩家', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await setupConnection(page)
+    await page.goto('/players')
+    await expect(page.getByRole('checkbox', { name: '选择 TestBot' })).toBeVisible()
+    await page.getByRole('checkbox', { name: '全选当前页' }).check()
+    await page.getByRole('textbox', { name: '搜索玩家' }).fill('Steve')
+    await page.getByRole('button', { name: '给予物品', exact: true }).click()
+    await page.getByTestId('item-cell-diamond').click()
+    const ticket = page.getByTestId('give-ticket')
+    await expect(ticket).toContainText('已选 5 人 · 发给 3 人')
+    await expect(ticket).toContainText('离线跳过 2 人')
+    await expect(ticket.getByTestId('give-summary')).toHaveText(
+      /每人\s*1\s*个.*共\s*3\s*个.*3\s*条/,
+    )
+    await ticket.getByRole('button', { name: '等 3 条' }).click()
+    for (const name of ['Steve', 'Alex', 'TestBot']) {
+      await expect(ticket).toContainText(`give ${name} minecraft:diamond 1`)
+    }
+    await expect(ticket).not.toContainText(/give (Bob|Charlie) /)
+    await ticket.getByRole('button', { name: '给予 3 名玩家' }).click()
+    const confirm = page.getByRole('dialog', { name: '确认批量给予' })
+    await expect(confirm).toContainText(/3 名在线玩家/)
+    await expect(confirm).toContainText(/3 条命令/)
+    await confirm.getByRole('button', { name: '取消' }).click()
+    await expect(ticket.getByTestId('give-line-diamond')).toBeVisible()
+  })
+
+  test('批量选择：批量传送走详情批量模式', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/players')
     await page.getByRole('checkbox', { name: '选择 Steve' }).check()
@@ -234,11 +370,23 @@ test.describe('玩家页', () => {
     await maybeShot(page, 'batch-bar-dark.png')
   })
 
+  test('667×375 横屏首屏能完整看到坐标和治疗动作', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 667, height: 375 })
+    await setupConnection(page)
+    await page.goto('/players?player=Steve')
+    const dialog = page.getByRole('dialog', { name: /Steve 详情/ })
+    await expect(dialog.getByRole('group', { name: '当前位置' })).toBeInViewport({ ratio: 1 })
+    await expect(dialog.getByRole('button', { name: '治疗', exact: true })).toBeInViewport({
+      ratio: 1,
+    })
+  })
+
   test('深链接：?player=Steve 直达详情弹窗', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/players?player=Steve')
     await expect(page.getByRole('dialog', { name: /Steve 详情/ })).toBeVisible()
-    await expect(page.getByText('基本信息')).toBeVisible()
+    await expect(page.getByText('玩家档案', { exact: true })).toBeVisible()
     // URL 含 player 参数
     expect(page.url()).toContain('player=Steve')
   })
@@ -259,11 +407,17 @@ test.describe('玩家页', () => {
   })
 
   test('视觉截图：玩家页暗色/亮色/详情/给予', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 1440, height: 900 })
     await setupConnection(page)
     await page.goto('/players')
     await page.waitForLoadState('networkidle')
     await page.waitForTimeout(1000) // 等玩家数据渲染
+    const root = page.locator('html')
+    const darkCanvas = await root.evaluate((el) =>
+      getComputedStyle(el).getPropertyValue('--mcs-bg-default'),
+    )
+    expect(darkCanvas.trim()).not.toBe('')
     await maybeShot(page, 'players-full-dark.png')
 
     // 详情面板
@@ -279,7 +433,10 @@ test.describe('玩家页', () => {
     // 亮色主题（详情已改模态弹窗，背景 inert ⇒ 先关闭再切主题）
     await page.getByRole('button', { name: '关闭详情面板' }).click()
     await page.getByRole('button', { name: /切换到亮色主题/ }).click()
-    await expect(page.locator('html')).toHaveClass(/light/)
+    await expect(root).toHaveClass(/light/)
+    await expect
+      .poll(() => root.evaluate((el) => getComputedStyle(el).getPropertyValue('--mcs-bg-default')))
+      .not.toBe(darkCanvas)
     await maybeShot(page, 'players-full-light.png')
     await page.getByText('Steve').first().click()
     await page.waitForTimeout(300)

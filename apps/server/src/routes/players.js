@@ -187,13 +187,11 @@ export function createPlayerRoutes(serverManager) {
           armor: null,
           xpProgress: null,
           ping: null,
-          isSleeping: false,
+          isSleeping: onlineInfo._cachedDetails?.isSleeping === true,
           isAfk: false,
           isFlying: false,
           isSneaking: false,
           isSprinting: false,
-          isBurning: false,
-          isFrozen: false,
           inventory: null,
           // 世界出生点是世界级数据（从 level.dat 读取），对所有玩家统一返回
           spawnPoint: worldSpawn,
@@ -223,7 +221,7 @@ export function createPlayerRoutes(serverManager) {
       if (instance.isRunning && instance.isRconConnected && onlinePlayers.length > 0) {
         try {
           const detailPromises = onlinePlayers.map((p) =>
-            instance.getPlayerDetails(p.name).catch(() => null),
+            instance.getPlayerDetails(p.name, p.uuid).catch(() => ({ inventoryIssue: 'failed' })),
           );
           const details = await Promise.all(detailPromises);
           for (let i = 0; i < onlinePlayers.length; i++) {
@@ -317,8 +315,6 @@ export function createPlayerRoutes(serverManager) {
           isFlying: false,
           isSneaking: false,
           isSprinting: false,
-          isBurning: false,
-          isFrozen: false,
           ip: savedData.ip || '',
           // 世界出生点是世界级数据，统一用当前 level.dat 的出生点（离线玩家不查详情）
           spawnPoint: worldSpawn || savedData.spawnPoint || null,
@@ -478,7 +474,7 @@ export function createPlayerRoutes(serverManager) {
       };
 
       try {
-        const details = await instance.getPlayerDetails(playerName);
+        const details = await instance.getPlayerDetails(playerName, known.uuid);
         res.json(validatedSuccess(playerDetailsResponseSchema, { ...baseInfo, ...details }));
       } catch (e) {
         logger.error(`Failed to get player details for ${playerName}:`, e);
@@ -514,6 +510,7 @@ export function createPlayerRoutes(serverManager) {
               playerName,
             ),
             inventory: null,
+            inventoryIssue: 'failed',
           }),
         );
       }

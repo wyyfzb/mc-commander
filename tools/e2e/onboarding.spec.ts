@@ -2,7 +2,7 @@ import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
 
 /**
- * onboarding E2E（无配置时 /dashboard 重定向 /onboarding）
+ * 连接引导 E2E
  * 验收：重定向守卫 / 部署方式三选一（Docker 仅一行说明）/ 手动部署命令展示 / 连接成功后三步清单 / 连接表单保存 → 进入面板
  *      / 页面级唯一 h1
  */
@@ -42,10 +42,9 @@ test.describe('onboarding', () => {
     await clearConnection(page)
     await page.goto('/dashboard')
     await expect(page).toHaveURL(/\/login/)
-    // onboarding 变为部署引导页，可从登录页 footer 链接进入
-    await page.getByRole('link', { name: '前往连接引导' }).click()
+    await page.getByRole('link', { name: '使用 API Key 直连' }).click()
     await expect(page).toHaveURL(/\/onboarding/)
-    await expect(page.getByText('欢迎使用 MC Commander')).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: '使用 API Key 直连' })).toBeVisible()
   })
 
   test('已配置：/onboarding 重定向 /dashboard', async ({ page }) => {
@@ -54,21 +53,18 @@ test.describe('onboarding', () => {
     await expect(page).toHaveURL(/\/dashboard/)
   })
 
-  test('页面级唯一 h1：欢迎区是 h1，连接表单标题让位为 h2', async ({ page }) => {
+  test('页面唯一主标题指明连接方式，清单为子标题', async ({ page }) => {
     await clearConnection(page)
     await page.goto('/onboarding')
-    // 同屏两个 h1 会让页面失去唯一标题（屏幕阅读器按 h1 定位主内容）；
-    // 默认路径下欢迎区与连接表单同时渲染，二者必须分属不同层级
     await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('欢迎使用 MC Commander')
-    await expect(page.getByRole('heading', { level: 2, name: '连接你的服务器' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('使用 API Key 直连')
+    await expect(page.getByRole('heading', { level: 2, name: '连接成功后的三步' })).toBeVisible()
   })
 
   test('引导页不提供 API Key 轮换入口（与设置页可见形成对仗）', async ({ page }) => {
     await clearConnection(page)
     await page.goto('/onboarding')
-    // 该入口紧贴「粘贴部署输出的一次性 Key」的输入框，误触即让刚粘贴的 Key 当场作废；
-    // 轮换属凭据管理，归设置页（settings.spec 断言那里可见）
+    // 轮换会立即作废当前 Key，凭据管理只放在已连接的设置页。
     await expect(page.getByRole('textbox', { name: 'API Key' })).toBeVisible()
     await expect(page.getByRole('button', { name: '重新生成' })).toHaveCount(0)
   })
@@ -87,25 +83,21 @@ test.describe('onboarding', () => {
     await expect(page.getByRole('button', { name: 'Docker' })).toHaveCount(0)
     await expect(page.getByText(/Docker 不在支持范围内/)).toBeVisible()
     await page.getByRole('radio', { name: 'Windows 手动部署' }).click()
-    await expect(page.getByText('Windows 手动部署（Node 22+）')).toBeVisible()
-    // 前端产物构建是必需步骤（缺失时 :25566 只有接口没有界面）
-    await expect(page.getByText(/npm run build/)).toBeVisible()
+    const windows = page.getByRole('region', { name: 'Windows 手动部署命令' })
+    await expect(windows).toContainText('npm ci --ignore-scripts')
+    await expect(windows).toContainText('npm run build -w apps/schemas')
+    await expect(windows).toContainText('npm run build -w apps/web')
+    await expect(windows.getByRole('button', { name: '复制 Windows 部署命令' })).toBeVisible()
     await maybeShot(page, 'onboarding-windows-dark.png')
     // Linux 一键部署：命令与要点
     await page.getByRole('radio', { name: 'Linux 一键部署' }).click()
     await expect(page.getByText('Linux 一键部署命令')).toBeVisible()
-    await expect(page.getByText(/sudo su -c "curl -fsSL/)).toBeVisible()
-    await expect(
-      page.getByText('脚本会自动安装 Java 17/21/25 和 Node.js 22+，无需手动准备环境'),
-    ).toBeVisible()
-    await expect(
-      page.getByText('脚本结束时打印面板地址与一次性 SETUP_TOKEN，请妥善保存'),
-    ).toBeVisible()
-    await expect(
-      page.getByText('部署完成后终端会打印面板地址与 SETUP_TOKEN，打开它设密即可进面板。'),
-    ).toBeVisible()
-    // 部署命令与文档链接均指向现行 gitee 镜像（mc-commander / main 分支）
-    await expect(page.getByText(/gitee\.com\/wyyfzb\/mc-commander\/raw\/main\//)).toBeVisible()
+    const linux = page.getByRole('region', { name: 'Linux 一键部署命令' })
+    await expect(linux).toContainText('releases/latest')
+    await expect(linux).toContainText('bash -n "$installer"')
+    await expect(linux).toContainText('sudo VERSION="$tag" bash "$installer"')
+    await expect(page.getByText(/脚本会自动安装/)).toBeVisible()
+    await expect(page.getByText(/一次性 SETUP_TOKEN/)).toBeVisible()
     const docLink = page.getByRole('link', { name: '查看部署文档' })
     await expect(docLink).toHaveAttribute('href', 'https://gitee.com/wyyfzb/mc-commander')
     await expect(docLink).toHaveAttribute('target', '_blank')
@@ -148,7 +140,6 @@ test.describe('onboarding', () => {
     await expect(steps).toContainText('部署服务器')
     await expect(steps).toContainText('确认 RCON')
     await expect(steps).toContainText('加首位白名单')
-    // 原四步口径的「邀请」全仓 0 处承载 → 已砍，页面不得出现
     await expect(page.getByText(/邀请/)).toHaveCount(0)
     // 不做分步向导：默认路径（已有服务端）下连接表单与清单同屏，无步骤导航
     await expect(page.getByRole('button', { name: '连接并进入面板' })).toBeVisible()
@@ -156,35 +147,86 @@ test.describe('onboarding', () => {
     await maybeShot(page, 'onboarding-post-connect-dark.png')
   })
 
-  test('引导页内容超视口：顶部仍从滚动起点可见（不切顶），三步每条单行', async ({ page }) => {
+  test('表单内容宽跨过 320px 时，连接操作由堆叠变为同行', async ({ page }) => {
+    await clearConnection(page)
+    await page.setViewportSize({ width: 393, height: 844 })
+    await page.goto('/onboarding')
+    const testButton = page.getByRole('button', { name: '测试连接', exact: true })
+    const enter = page.getByRole('button', { name: '连接并进入面板' })
+    await expect(enter).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    // 非覆盖式滚动条会吃掉视口宽度，切档依据是按钮组的实宽。
+    const gutter = await page.evaluate(
+      () => window.innerWidth - document.documentElement.clientWidth,
+    )
+    for (const width of [393, 394]) {
+      await page.setViewportSize({ width: width + gutter, height: 844 })
+      const groupWidth = await enter.evaluate(
+        (el) => el.parentElement!.getBoundingClientRect().width,
+      )
+      const testBox = (await testButton.boundingBox())!
+      const enterBox = (await enter.boundingBox())!
+      if (width === 393) {
+        expect(groupWidth).toBeLessThan(320)
+        expect(enterBox.y).toBeGreaterThanOrEqual(testBox.y + testBox.height)
+      } else {
+        expect(groupWidth).toBeGreaterThanOrEqual(320)
+        expect(enterBox.y).toBe(testBox.y)
+      }
+    }
+  })
+
+  test('短屏引导：顶部完整，连接和返回入口可达，展开部署说明不横向溢出', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 480 })
     await clearConnection(page)
     await page.goto('/onboarding')
-    // 等 route chunk 与字体就位再量尺寸：早量会读到未完成布局（曾量出 720 的假值）
-    await page.waitForLoadState('networkidle')
+    const heading = page.getByRole('heading', { level: 1 })
+    await expect(heading).toBeVisible()
     await page.evaluate(() => document.fonts.ready)
-    // 720px 是 Playwright 默认视口高度；引导页内容实测 960px，确实超视口。
-    // 取高度用轮询而非一次性取值：networkidle + fonts.ready 之后，冷启动（并行负载下）
-    // 仍可能只量到视口高的假值——轮询到「确实超视口」再继续；量不到就是真回归（断言不放宽）
-    await expect
-      .poll(() => page.evaluate(() => document.documentElement.scrollHeight), { timeout: 10_000 })
-      .toBeGreaterThan(720)
-    const contentHeight = await page.evaluate(() => document.documentElement.scrollHeight)
-    expect(contentHeight).toBeGreaterThan(720)
-    // 不切顶：logo 与标题的 y ≥ 0。注意这条**今天不是靠 justify-center-safe 兜住的**——
-    // min-h-dvh 是「最小高度 + 高度 auto」，容器始终长到内容高，两种写法实测同为 y=24；
-    // safe 是防御：将来若把高度改成显式约束（h-dvh/max-h/父级限高），它会保证顶部仍可达。
-    const logoBox = await page.getByRole('img', { name: 'MC Commander Logo' }).boundingBox()
-    const titleBox = await page
-      .getByRole('heading', { name: '欢迎使用 MC Commander' })
-      .boundingBox()
-    expect(logoBox!.y).toBeGreaterThanOrEqual(0)
-    expect(titleBox!.y).toBeGreaterThanOrEqual(0)
-    // 三步每条 ≤1 行：12px 字 × 1.5 行高 = 18px，>20px 即折行（折行会把底部入口再推下去）
-    const stepHeights = await page
-      .getByRole('list', { name: '连接成功后的三步' })
-      .getByRole('listitem')
-      .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
-    for (const height of stepHeights) expect(height).toBeLessThanOrEqual(20)
+    await expect(page.getByRole('img', { name: 'MC Commander Logo' })).toBeInViewport({ ratio: 1 })
+    await expect(heading).toBeInViewport({ ratio: 1 })
+    await page.getByRole('button', { name: '连接并进入面板' }).click({ trial: true })
+    await expandDeploy(page)
+    await page.getByRole('radio', { name: 'Windows 手动部署' }).click()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+    await page.getByRole('link', { name: /返回登录页/ }).click()
+    await expect(page).toHaveURL(/\/login/)
+  })
+
+  test('直连测试不等于保存：浏览器拒绝写入时保留草稿，恢复后可重试进入面板', async ({ page }) => {
+    await clearConnection(page)
+    await page.goto('/onboarding')
+    const origin = new URL(page.url()).origin
+    const address = page.getByRole('textbox', { name: '面板地址' })
+    const key = page.getByRole('textbox', { name: 'API Key' })
+    const enter = page.getByRole('button', { name: '连接并进入面板' })
+    await address.fill(origin)
+    await key.fill('e2e-mock-key-0000000000')
+    await page.getByRole('button', { name: '测试连接', exact: true }).click()
+    await expect(page.getByText(/连接成功，尚未保存/)).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('mcs-connection'))).toBeNull()
+    await page.evaluate(() => {
+      const save = Storage.prototype.setItem
+      Storage.prototype.setItem = function (name, value) {
+        if (this === localStorage && name === 'mcs-connection') {
+          Storage.prototype.setItem = save
+          throw new DOMException('模拟存储空间不足', 'QuotaExceededError')
+        }
+        save.call(this, name, value)
+      }
+    })
+    await enter.click()
+    await expect(page.getByRole('alert')).toContainText(/未能保存到此浏览器.*连接并进入面板/)
+    await expect(page).toHaveURL(/\/onboarding/)
+    await expect(page.getByText('连接配置已保存')).toHaveCount(0)
+    await expect(address).toHaveValue(origin)
+    await expect(key).toHaveValue('e2e-mock-key-0000000000')
+    await enter.click()
+    await expect(page.getByText('连接配置已保存')).toHaveCount(1)
+    await expect(page).toHaveURL(/\/dashboard/)
+    expect(
+      await page.evaluate(() => JSON.parse(localStorage.getItem('mcs-connection')!).baseUrl),
+    ).toBe(origin)
   })
 
   test('保存连接：onboarding 表单 → 进入面板', async ({ page }) => {

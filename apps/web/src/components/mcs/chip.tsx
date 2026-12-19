@@ -78,12 +78,8 @@ export function Chip({
   ref,
 }: ChipProps) {
   const base =
-    'inline-flex h-6 max-w-full items-center justify-center gap-1 truncate rounded-mcs-sm border px-2 text-mcs-xs transition-colors'
+    'inline-flex h-6 max-w-full items-center justify-center gap-1 truncate rounded-mcs-xs border bg-clip-padding px-2 text-mcs-xs'
   const toneClass = selected ? TONE_SELECTED_CLASSES : TONE_CLASSES[tone]
-  const state =
-    onClick != null
-      ? 'cursor-pointer select-none hover:bg-mcs-state-hover active:bg-mcs-state-pressed disabled:cursor-not-allowed disabled:opacity-50'
-      : ''
 
   if (onClick != null) {
     return (
@@ -108,7 +104,15 @@ export function Chip({
         tabIndex={tabIndex}
         aria-label={ariaLabel}
         title={title}
-        className={cn(base, toneClass, state, className)}
+        className={cn(
+          base,
+          toneClass,
+          'min-w-6 cursor-pointer font-medium select-none transition-colors duration-mcs-fast ease-mcs-out disabled:cursor-not-allowed disabled:opacity-70',
+          selected
+            ? 'enabled:hover:border-mcs-accent-fg enabled:active:inset-ring enabled:active:inset-ring-mcs-accent-fg'
+            : 'border-mcs-border-default enabled:hover:bg-mcs-state-hover enabled:active:bg-mcs-state-pressed',
+          className,
+        )}
       >
         {children}
       </button>

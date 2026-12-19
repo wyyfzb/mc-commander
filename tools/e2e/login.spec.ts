@@ -110,13 +110,164 @@ test.describe('登录页', () => {
     await mockFreshBackend(page)
     await page.goto('/login')
     await expect(page.getByRole('heading', { name: '设置管理员密码' })).toBeVisible()
+    await maybeShot(page, 'login-setup.png')
     await page.getByLabel('管理员密码', { exact: true }).fill('e2e-correct-pass')
     // 输入非空后强度条渲染
     await expect(page.getByText(/密码强度/)).toBeVisible()
     await page.getByLabel('确认密码').fill('e2e-correct-pass')
     await page.getByRole('button', { name: /设置密码并登录/ }).click()
     await expect(page).toHaveURL(/\/dashboard/)
-    await maybeShot(page, 'login-setup.png')
+  })
+
+  test('入口分栏边界：岛体与任务错开，登录操作保持在首屏', async ({ page }) => {
+    await clearCredentials(page)
+    await page.setViewportSize({ width: 928, height: 800 })
+    await page.goto('/login')
+    const panel = page.getByRole('region', { name: '管理员登录' })
+    const submit = page.getByRole('button', { name: '登录', exact: true })
+    const scene = page.locator('main svg.access-scene')
+    await expect(panel).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    for (const width of [928, 927]) {
+      await page.setViewportSize({ width, height: 800 })
+      await expect(scene).toBeInViewport({ ratio: 1 })
+      await expect(submit).toBeInViewport({ ratio: 1 })
+      const island = (await scene.boundingBox())!
+      const task = (await panel.boundingBox())!
+      if (width === 928) expect(island.x + island.width).toBeLessThan(task.x)
+      else expect(island.y + island.height).toBeLessThan(task.y)
+    }
+  })
+
+  test('手机长地址完整换行，复制按实际结果反馈', async ({ page }) => {
+    const address = 'https://north-realm.example.test/Management/LongPanelNameWithoutSpaces'
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.addInitScript((baseUrl) => {
+      localStorage.setItem('mcs-connection', JSON.stringify({ baseUrl }))
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (value: string) => sessionStorage.setItem('copied', value) },
+      })
+    }, address)
+    await page.route('https://north-realm.example.test/**', (route) =>
+      route.fulfill({
+        headers: { 'access-control-allow-origin': '*' },
+        json: {
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          data: { hasPassword: true },
+          timestamp: new Date().toISOString(),
+        },
+      }),
+    )
+    await page.goto('/login')
+    const target = page.getByText(address, { exact: true })
+    await expect(target).toBeInViewport({ ratio: 1 })
+    await page.evaluate(() => document.fonts.ready)
+    expect(await target.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    const copy = page.getByRole('button', { name: '复制面板地址' })
+    await copy.click()
+    await expect(page.getByText('已复制', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toBe(address)
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined })
+      document.execCommand = () => false
+    })
+    await copy.click()
+    await expect(page.getByText('复制失败，请手动选择面板地址复制')).toBeVisible()
+    await expect(page.getByText('已复制', { exact: true })).toBeHidden()
+  })
+
+  test('首次设密需要部署令牌时优先聚焦，切换主题不清空表单', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await clearCredentials(page)
+    await page.route('**/api/v1/auth/status', (route) =>
+      route.fulfill({
+        json: {
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          data: { hasPassword: false, setupTokenRequired: true },
+          timestamp: new Date().toISOString(),
+        },
+      }),
+    )
+    await page.goto('/login')
+    const token = page.getByLabel(/SETUP_TOKEN/)
+    await expect(token).toBeFocused()
+    await token.fill('demo-setup')
+    await page.getByRole('button', { name: '显示部署令牌' }).click()
+    await expect(token).toHaveAttribute('type', 'text')
+    await page.getByRole('button', { name: '隐藏部署令牌' }).click()
+    await page.getByRole('button', { name: '切换到亮色主题' }).click()
+    await expect(page.getByRole('button', { name: '切换到暗色主题' })).toBeVisible()
+    await expect(token).toHaveValue('demo-setup')
+    await page.getByRole('button', { name: '设置密码并登录' }).click({ trial: true })
+  })
+
+  test('断连时标明失败目标，收起另址草稿后仍重试告警中的面板', async ({ page }) => {
+    await clearCredentials(page)
+    await page.setViewportSize({ width: 320, height: 568 })
+    const status = '**/api/v1/auth/status'
+    await page.route(status, (route) => route.abort())
+    await page.goto('/login')
+    const origin = new URL(page.url()).origin
+    const error = page.getByRole('alert')
+    await expect(error).toContainText(origin)
+    const toggle = page.getByRole('button', { name: '尝试连接其他面板地址' })
+    await toggle.click()
+    await page.getByLabel(/面板服务端地址/).fill('https://new-panel.example.test')
+    await toggle.click()
+    await expect(error).toContainText(origin)
+    const retry = page.waitForRequest(status)
+    await page.getByRole('button', { name: '重新探测' }).click()
+    expect((await retry).url()).toBe(`${origin}/api/v1/auth/status`)
+  })
+
+  test('断连后回车连接另址：省略协议时按 HTTPS 探测，保留面板路径的大小写', async ({ page }) => {
+    await clearCredentials(page)
+    const status = '**/api/v1/auth/status'
+    let offline = true
+    await page.route(status, (route) =>
+      offline
+        ? route.abort()
+        : route.fulfill({
+            headers: { 'access-control-allow-origin': '*' },
+            json: {
+              status: 'ok',
+              code: 0,
+              message: 'Success',
+              data: { hasPassword: true },
+              timestamp: new Date().toISOString(),
+            },
+          }),
+    )
+    await page.goto('/login')
+    await page.getByRole('button', { name: '尝试连接其他面板地址' }).click()
+    const address = page.getByLabel(/面板服务端地址/)
+    await address.fill('new-panel.example.test/MyRealm/')
+    offline = false
+    const next = page.waitForRequest(status)
+    await address.press('Enter')
+    const target = 'https://new-panel.example.test/MyRealm'
+    expect((await next).url()).toBe(`${target}/api/v1/auth/status`)
+    await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
+    await expect(page.getByText(target, { exact: true })).toBeVisible()
+  })
+
+  test('横屏仍显示登录目标，帮助可用键盘开关', async ({ page }) => {
+    await page.setViewportSize({ width: 667, height: 375 })
+    await clearCredentials(page)
+    await page.goto('/login')
+    await expect(page.getByRole('heading', { level: 1, name: '管理员登录' })).toBeVisible()
+    await expect(page.getByText(new URL(page.url()).origin, { exact: true })).toBeVisible()
+    const help = page.getByRole('button', { name: '忘记密码？' })
+    await help.press('Enter')
+    await expect(page.getByRole('dialog', { name: '忘记密码？' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(help).toBeFocused()
+    await page.getByRole('button', { name: '登录', exact: true }).click({ trial: true })
   })
 
   test('顶栏用户菜单：登出 → 回登录页（凭据清除）', async ({ page }) => {

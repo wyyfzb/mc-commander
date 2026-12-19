@@ -83,6 +83,24 @@ async function findConfirmDialog() {
   return confirm!
 }
 
+it('封禁前能核对目标服务器，只有按 IP 封禁才提示共用地址的影响', async () => {
+  const user = userEvent.setup()
+  render(
+    <BanDialog
+      open
+      onOpenChange={vi.fn()}
+      player={makePlayer()}
+      instanceName="松林生存服"
+      onConfirm={vi.fn()}
+    />,
+  )
+  const dialog = screen.getByRole('dialog')
+  expect.soft(dialog).toHaveAccessibleDescription(/松林生存服/)
+  expect.soft(dialog).not.toHaveAccessibleDescription(/共用/)
+  await user.click(screen.getByRole('radio', { name: 'IP 封禁' }))
+  expect.soft(dialog).toHaveAccessibleDescription(/松林生存服.*共用/)
+})
+
 describe('BanDialog 干净状态关闭', { timeout: 15000 }, () => {
   it('无自定义输入：取消直接关闭，不弹确认', async () => {
     const user = userEvent.setup()
