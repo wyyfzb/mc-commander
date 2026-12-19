@@ -288,12 +288,19 @@ describe('AppShell', () => {
     })
 
     it('已选中的最后一台服务器消失：收回操作和详情', async () => {
-      readyWith([mockInstanceStatus])
-      server.use(http.get('*/api/v1/instances/demo', () => instancesOk(mockInstanceStatus)))
+      // 空态挂载也会查询清单，每次请求都应看到同一份服务器列表。
+      const instances = [mockInstanceStatus]
+      readyWith(instances)
+      server.use(
+        http.get('*/api/v1/instances/demo', () => instancesOk(mockInstanceStatus)),
+        http.get('*/api/v1/instances/demo/players', () => instancesOk([])),
+      )
       const qc = renderShell('/players')
       await waitFor(() => expect(useServerStore.getState().status?.id).toBe('demo'))
-      server.use(http.get('*/api/v1/instances', () => instancesOk([])))
-      await act(() => qc.refetchQueries({ queryKey: queryKeys.instances(), exact: true }))
+      instances.length = 0
+      await act(() =>
+        qc.refetchQueries({ queryKey: queryKeys.instances(), exact: true }, { throwOnError: true }),
+      )
       const page = within(screen.getByRole('main'))
       expect(await page.findByRole('button', { name: '部署新服务器' })).toBeVisible()
       expect(useServerStore.getState().status).toBeNull()

@@ -22,18 +22,9 @@ import { PlayerDetailPanel } from '@/features/players/components/player-detail-p
 import { usePlayersUiStore } from '@/features/players/store'
 import { useConnectionStore } from '@/stores/connection'
 import type { Player } from '@/api/types'
+import { queryKeys } from '@/api/queries'
 
-const server = setupServer(
-  http.get('*/api/v1/instances/*/players/bans', () =>
-    HttpResponse.json({
-      status: 'ok',
-      code: 0,
-      message: 'Success',
-      data: [],
-      timestamp: new Date().toISOString(),
-    }),
-  ),
-)
+const server = setupServer()
 
 const DETAIL_URL = '*/api/v1/instances/*/players/:name/details'
 
@@ -97,6 +88,11 @@ function renderPanel(
 ) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 0, gcTime: 0 } },
+  })
+  // 徽章等同步用例会立即卸载面板，封禁记录使用已就绪的空清单，避免无关请求跨用例取消。
+  qc.setQueryDefaults([...queryKeys.players('e2e-demo'), 'bans'], {
+    initialData: [],
+    staleTime: Infinity,
   })
   const makePanel = (target: Player | null) => (
     <QueryClientProvider client={qc}>
@@ -259,7 +255,12 @@ describe('PlayerDetailPanel 回退详情端点失败', () => {
         ),
       ),
     )
-    await act(() => qc.invalidateQueries())
+    await act(() =>
+      qc.invalidateQueries({
+        queryKey: [...queryKeys.players('e2e-demo'), 'details', 'Steve'],
+        exact: true,
+      }),
+    )
     expect(await screen.findByRole('button', { name: '重试玩家详情' })).toBeEnabled()
     expect(screen.getByText('Steve')).toBeVisible()
     expect(screen.getByRole('button', { name: '治疗' })).toBeDisabled()
