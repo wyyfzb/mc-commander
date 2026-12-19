@@ -742,8 +742,7 @@ test.describe('手机横屏（短视口）', () => {
     ]) {
       await page.setViewportSize(vp)
       await page.goto('/players')
-      await page.waitForLoadState('networkidle')
-      await page.waitForTimeout(600)
+      await page.getByRole('button', { name: '查看 Steve 详情' }).waitFor()
 
       const toggle = page.getByRole('button', { name: /显示全部列|收起次要列/ })
       await expect(toggle, `${vp.width}x${vp.height} 未见列开关`).toBeVisible()

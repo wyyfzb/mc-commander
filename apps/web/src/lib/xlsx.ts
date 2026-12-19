@@ -1,9 +1,6 @@
 /**
  * XLSX 导出共用件：表头加粗 + 列宽 + 浏览器下载
- *
- * 库选 write-excel-file 而非 exceljs：三处导出实际只用到「表头加粗 + 列宽 + 写盘」，
- * 而 exceljs 约 900KB 且经 uuid 传递依赖带入一条与本仓不可达的告警；本库约 30KB，
- * 传递依赖只有 fflate。下载由库按文件名触发，调用点不再各拼一份 Blob + anchor。
+ * 使用浏览器入口，避免把 Node.js 归档工具带入页面。
  */
 import writeXlsxFile from 'write-excel-file/browser'
 

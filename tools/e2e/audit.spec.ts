@@ -22,6 +22,17 @@ async function setupConnection(page: Page) {
   })
 }
 
+// 轮询不保证网络空闲；表格测量需要真实记录和字体都已就绪。
+async function waitForAuditRows(page: Page) {
+  await page
+    .getByRole('button', { name: /^查看详情 / })
+    .first()
+    .waitFor()
+  await page.evaluate(async () => {
+    await document.fonts.ready
+  })
+}
+
 /** 本地日历日 yyyy-MM-dd（与服务端筛选口径无关，仅用于断言输入框回填） */
 function todayIso(): string {
   const d = new Date()
@@ -203,8 +214,7 @@ test.describe('审计页', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await setupConnection(page)
     await page.goto('/audit')
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(800)
+    await waitForAuditRows(page)
     await maybeShot(page, 'audit-filter-dark.png')
 
     const popover = page.locator('[data-slot="popover-content"]')
@@ -253,8 +263,7 @@ test.describe('审计页', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await setupConnection(page)
     await page.goto('/audit')
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(600)
+    await waitForAuditRows(page)
 
     const geometry = () =>
       page.evaluate(() => {
@@ -299,8 +308,7 @@ test.describe('审计页', () => {
       })
     })
     await page.reload()
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(800)
+    await waitForAuditRows(page)
 
     const many = await geometry()
     expect(many).not.toBeNull()
@@ -328,8 +336,7 @@ test.describe('审计页', () => {
     ]) {
       await page.setViewportSize(vp)
       await page.goto('/audit')
-      await page.waitForLoadState('networkidle')
-      await page.waitForTimeout(500)
+      await waitForAuditRows(page)
       const overflow = await page.evaluate(() => {
         const tbl = document.querySelector('main table')
         const card = tbl?.parentElement as HTMLElement | null

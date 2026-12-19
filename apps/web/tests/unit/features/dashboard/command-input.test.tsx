@@ -200,6 +200,20 @@ describe('CommandInput', () => {
     expect(usePanelPreferencesStore.getState().remote?.commandPresets).toBeUndefined()
   })
 
+  it('切换面板时不沿用上一台的命令草稿和快捷指令编辑态', () => {
+    renderInput()
+    const preset = DEFAULT_COMMAND_PRESETS[0]!
+    fireEvent.change(screen.getByLabelText('服务器命令输入'), { target: { value: 'say Steve' } })
+    fireEvent.click(screen.getByRole('button', { name: '编辑快捷指令' }))
+    fireEvent.click(screen.getByRole('button', { name: `编辑 ${preset}` }))
+    fireEvent.change(screen.getByLabelText(`编辑快捷指令 ${preset}`), {
+      target: { value: 'say Alex' },
+    })
+    act(() => usePanelPreferencesStore.getState().reset())
+    expect(screen.getByLabelText('服务器命令输入')).toHaveValue('')
+    expect(screen.getByRole('button', { name: `发送 ${preset}` })).toBeVisible()
+  })
+
   it('注册命令总线 runner（Cmd+K 命令域桥）', () => {
     renderInput()
     const runner = useCommandBus.getState().overlayRunner

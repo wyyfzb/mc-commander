@@ -29,8 +29,7 @@ import {
  */
 
 type PresetAction =
-  | { kind: 'add' }
-  | { kind: 'edit' | 'delete'; index: number; original: AnnouncementPreset }
+  { kind: 'add' } | { kind: 'edit' | 'delete'; index: number; original: AnnouncementPreset }
 
 const DEFAULT_PRESETS: AnnouncementPreset[] = [
   { name: '重启预告', content: '服务器将在 5 分钟后重启，请及时停靠' },

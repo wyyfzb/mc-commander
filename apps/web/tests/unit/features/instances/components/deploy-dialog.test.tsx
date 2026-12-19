@@ -24,6 +24,7 @@ import {
   eulaMock,
   overviewMock,
 } from '@tests/support/handlers'
+import { queryKeys } from '@/api/queries'
 import { DeployDialog } from '@/features/instances/components/deploy-dialog'
 import { useDeployStore } from '@/stores/deploy'
 import { useConnectionStore } from '@/stores/connection'
@@ -49,7 +50,7 @@ function renderDialog() {
       <DeployDialog open onOpenChange={onOpenChange} onDeployed={onDeployed} />
     </QueryClientProvider>,
   )
-  return { onDeployed, onOpenChange }
+  return { onDeployed, onOpenChange, qc }
 }
 
 /** 带 Toaster 的渲染（仅断言 toast 文案的用例需要；其余用例不挂以避免 toast 文本混入查询面） */
@@ -384,6 +385,17 @@ describe('DeployDialog', () => {
     await user.click(screen.getByRole('button', { name: '取消' }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(useDeployStore.getState().lastResult).toBeNull()
+  })
+
+  it('进入确认步骤后刷新版本清单，不替换已经核对的部署版本', async () => {
+    const { qc } = renderDialog()
+    const user = userEvent.setup()
+    await gotoStep3AndAgreeEula(user)
+    await act(async () => {
+      qc.setQueryData([...queryKeys.all, 'versions', 'vanilla'], { versions: ['26.3', '1.21.4'] })
+    })
+    await user.click(screen.getByRole('button', { name: '部署并启动' }))
+    await waitFor(() => expect(deployMock.lastBody?.mcVersion).toBe('1.21.4'))
   })
 
   it('上一步返回步骤①再前进：表单值保留（拆分后主流程回归，组件层状态提升验证）', async () => {

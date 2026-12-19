@@ -13,7 +13,7 @@
  * 4. 折叠状态为本地 state；切换玩家或会话数变化时重置（索引防错位）
  * 5. 设计纪律：全部 --mcs-* token；禁硬编码色值；时间线竖线用 --mcs-border-muted
  */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -136,6 +136,12 @@ function buildLogNodes(player: Player): LogNode[] {
 }
 
 export function LogTab({ player }: LogTabProps) {
+  // 折叠索引只属于当前玩家的会话树，事件刷新不重置展开项。
+  const treeKey = JSON.stringify([player.uuid, player.name, player.sessions?.length ?? 0])
+  return <SessionLog key={treeKey} player={player} />
+}
+
+function SessionLog({ player }: LogTabProps) {
   const nodes = buildLogNodes(player)
   // 全部会话节点的索引（节点数组倒序后按显示顺序编号）
   const sessionIndexes: number[] = []
@@ -143,14 +149,6 @@ export function LogTab({ player }: LogTabProps) {
     if (n.kind === 'session') sessionIndexes.push(i)
   })
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set(sessionIndexes))
-
-  // 切换玩家或会话数变化时重置折叠状态（索引防错位：
-  // 折叠索引按显示位置存储，不重置会套用到新会话树导致部分会话莫名折叠）
-  useEffect(() => {
-    setCollapsed(new Set(sessionIndexes))
-    // 契约：仅 player.name 与 sessions.length 变化时重置
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- sessionIndexes 由 buildLogNodes 每次渲染重新计算（新数组引用），加入会导致 effect 每帧执行
-  }, [player.name, player.sessions?.length ?? 0])
 
   // 空态：无会话（事件也无从归属）时整 Tab 提示
   if (nodes.length === 0) {

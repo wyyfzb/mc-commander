@@ -6,6 +6,7 @@ import type {
   CrashArtifact,
   BanRecord,
   CrashArtifactHistoryItem,
+  DeployRequest,
   ScheduledTask,
   FileContentResponse,
   FileListResponse,
@@ -608,7 +609,7 @@ export const deployMock: {
   started: boolean
   /** 服务端回报的收尾未完成项 */
   warnings: string[]
-  lastBody: { eula?: boolean; maxMemory?: string } | null
+  lastBody: Partial<DeployRequest> | null
 } = {
   shouldFail: false,
   cancelEcho: false,
@@ -1198,14 +1199,7 @@ export const handlers = [
         { status: 500 },
       )
     }
-    const body = (await request.json()) as {
-      type?: string
-      mcVersion?: string
-      instanceName?: string
-      maxMemory?: string
-      loaderVersion?: string
-      eula?: boolean
-    }
+    const body = (await request.json()) as Partial<DeployRequest>
     deployMock.lastBody = body
     return ok({
       id: 'inst-deploy-001',

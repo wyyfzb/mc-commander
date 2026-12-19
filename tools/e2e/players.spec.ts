@@ -411,8 +411,7 @@ test.describe('玩家页', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await setupConnection(page)
     await page.goto('/players')
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(1000) // 等玩家数据渲染
+    await page.getByRole('button', { name: '查看 Steve 详情' }).waitFor()
     const root = page.locator('html')
     const darkCanvas = await root.evaluate((el) =>
       getComputedStyle(el).getPropertyValue('--mcs-bg-default'),
