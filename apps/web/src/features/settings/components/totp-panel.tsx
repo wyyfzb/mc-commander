@@ -252,7 +252,7 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
           </NoticeBanner>
           <ul
             aria-label="两步验证恢复码"
-            className="grid grid-cols-1 gap-2 rounded-mcs-md border border-mcs-border-default bg-mcs-bg-default p-3 font-mono text-mcs-md sm:grid-cols-2"
+            className="grid grid-cols-1 gap-2 rounded-mcs-md border border-mcs-border-default bg-mcs-bg-default p-3 font-mono text-mcs-md @md:grid-cols-2"
           >
             {recoveryCodes.map((code) => (
               <li key={code} className="select-all tracking-wider text-mcs-text-default">
@@ -261,9 +261,7 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
             ))}
           </ul>
           <div className="flex flex-wrap gap-2">
-            {/* 「复制全部」与「下载 .txt」都是把同一份文本带走的**无后果辅助动作**，
-                不构成独立的次操作决策 → 两者都走 ghost（ghost 不计配额）。
-                本卡此状态下的实义动作只有「我已保存」（唯一的实底→已按页内口径降为 outline）。 */}
+            {/* 复制与下载都不代表已妥善保存，需要用户单独确认。 */}
             <Button
               type="button"
               variant="ghost"
@@ -275,8 +273,6 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
               <Copy className="size-3.5" aria-hidden />
               复制全部
             </Button>
-            {/* 「下载 .txt」是「复制全部」的等价出口（同一份文本的另一种带走方式），
-                不是独立次操作：合并为一个名额（同页的「重试」同理）。 */}
             <Button
               type="button"
               variant="ghost"
@@ -310,7 +306,7 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
             <li>2. 无法扫码时，手动输入下方密钥。</li>
             <li>3. 输入 App 中显示的 6 位验证码完成挂靠。</li>
           </ol>
-          <div className="flex flex-col gap-4 sm:flex-row">
+          <div className="flex flex-col gap-4 @xl:flex-row">
             <img
               src={enrollment.qrDataUrl}
               width={180}
@@ -337,7 +333,6 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
                   spellCheck={false}
                   className="font-mono"
                 />
-                {/* 复制是无后果的辅助动作 → ghost（与终端工具栏的复制、仪表盘「存为预设」同档） */}
                 <Button
                   type="button"
                   variant="ghost"
@@ -380,10 +375,6 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
             </NoticeBanner>
           )}
           <div className="flex flex-wrap gap-2">
-            {/* 挂靠过程是**本卡的临时状态**（取消即退回稳态），其动作按覆盖层口径判：
-                一个实底主操作 + ≤2 outline。故「复制」「取消」走 outline，
-                「完成挂靠」是唯一实底——但页内已有「更新密码」这个实底，
-                故它同样降为 outline，全页实底只留一个（见上「启用两步验证」处注释）。 */}
             <LoadingButton
               type="submit"
               variant="outline"
@@ -393,8 +384,6 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
               <ShieldCheck aria-hidden />
               完成挂靠
             </LoadingButton>
-            {/* 「取消」是无后果的退出口（退回稳态，不改任何服务端状态）→ ghost；
-                ghost/link 明确不计入配额）。 */}
             <Button
               type="button"
               variant="ghost"
@@ -463,10 +452,6 @@ export function TotpPanel({ baseUrl, apiKey, authed }: TotpPanelProps) {
           </NoticeBanner>
         )}
         <div className="flex items-center gap-2">
-          {/* outline 不是实底：本页的实底主操作是「更新密码」（表单提交，页内唯一）。
-              TOTP 状态机按钮是无后果的引导动作，若也用实底，本页同屏会出现两个发光绿按钮
-              （实测未启用态：更新密码 + 启用两步验证），主操作失去唯一性。
-              同页稳态（未启用/已启用）经此收口即回到「1 实底 + ≤2 outline」配额内。 */}
           <LoadingButton
             type="button"
             variant="outline"

@@ -50,7 +50,7 @@ export function collectCardSurfaceOffsets(code) {
 }
 
 /**
- * 第 27 条：原生 text-base（16px，体系外第 7 个字号）的现场。
+ * 第 27 条：原生 text-base（16px）仅用于避免移动端输入时触发聚焦放大。
  * 判定 = 字符串字面量按空白切词后的**整词**比对：变体前缀与拼写（`sm:text-base`）看不见，
  * 同一行的两处各计一次（额度按现场数而非行数）。
  * @returns {{ line: number }[]} 1 基行号，按出现顺序

@@ -373,7 +373,7 @@ const instance = {
   // 否则会出现「地址是公网、类型却标 private」的自相矛盾
   address: '1.2.3.4:25565',
   addressType: 'public',
-  players: [{ name: 'Steve' }, { name: 'Alex' }, { name: 'Bob' }],
+  players: [{ name: 'Steve' }, { name: 'Alex' }, { name: 'TestBot' }],
   playerCount: 3,
   maxPlayers: 20,
   mcVersion: '1.21.4',
@@ -401,7 +401,7 @@ const instance = {
   opNames: ['Steve'],
   sleepingPlayers: 1,
   sleepingPlayerNames: ['Alex'],
-  awakePlayerNames: ['Steve', 'Bob'],
+  awakePlayerNames: ['Steve', 'TestBot'],
   totalUptime: 172800,
   startTime: new Date(Date.now() - 7200_000).toISOString(),
   startCommand: null,
@@ -424,7 +424,17 @@ function instanceView(req) {
     return { ...instance, isRunning: true, startupState, tps: null, players: [], playerCount: 0 }
   }
   if (req?.headers?.['x-mock-instance-running'] === 'false') {
-    return { ...instance, isRunning: false, startupState: 'stopped' }
+    return {
+      ...instance,
+      isRunning: false,
+      startupState: 'stopped',
+      tps: null,
+      playerCount: 0,
+      players: [],
+      awakePlayerNames: [],
+      sleepingPlayerNames: [],
+      sleepingPlayers: 0,
+    }
   }
   return instance
 }
@@ -608,7 +618,7 @@ const mockTasks = [
   {
     id: 3,
     instanceId: 'e2e-demo',
-    name: '清理告示牌命令',
+    name: '每半小时自动公告',
     type: 'command',
     cronExpression: '*/30 * * * *',
     command: 'say 服务器每半小时自动公告',
@@ -820,7 +830,7 @@ const players = [
     lastSeen: new Date(Date.now() - 172800000).toISOString(),
   }),
   mockPlayer({
-    name: 'Bot_farm1',
+    name: 'TestBot',
     uuid: '00000000-0000-4000-8000-000000000005',
     isFakePlayer: true,
     dimension: 'nether',
@@ -1084,7 +1094,11 @@ const server = createServer((req, res) => {
       const fresh = (freshByQuery || freshByReferer) && !(passwordSetOverride ?? passwordSet)
       return res.end(ok({ hasPassword: !fresh }))
     }
-    if (path === '/api/v1/auth/capabilities') {
+    if (
+      (path === '/api/v1/https' && req.method === 'GET') ||
+      path === '/api/v1/auth/capabilities' ||
+      (path === '/api/v1/auth/totp/status' && req.method === 'GET')
+    ) {
       // 鉴权与真实服务端对齐：该端点不在 authMiddleware 的公开白名单内，**未认证一律 401**
       // （真实中间件无凭据分支回 40107「未提供访问凭据：请携带 X-API-Key 头或登录会话令牌」，
       // 与「凭据无效」的 40101 分开）。mock 无 Key 台账，故只要求「带了凭据」而不校验 Key 值；
@@ -1101,6 +1115,20 @@ const server = createServer((req, res) => {
             timestamp: now(),
           }),
         )
+      }
+      if (path === '/api/v1/https') {
+        return res.end(
+          ok({
+            enabled: false,
+            disabledReason: '本地演示使用 HTTP',
+            caFingerprint: null,
+            serverNames: [],
+            expiresAt: null,
+          }),
+        )
+      }
+      if (path === '/api/v1/auth/totp/status') {
+        return res.end(ok({ enabled: false, confirmedAt: null, recoveryCodesRemaining: 0 }))
       }
       // 部署能力探测（服务端 API_KEY_ENABLED）。默认开放——多数 spec 走 API Key 通道。
       //
@@ -1948,8 +1976,8 @@ const server = createServer((req, res) => {
               modifiedAt: '2026-12-02T07:00:00.000Z',
             },
             levelDatNew: { exists: false, sizeBytes: null, modifiedAt: null },
-            restorable: true,
-            reason: null,
+            restorable: !instanceView(req).isRunning,
+            reason: instanceView(req).isRunning ? 'server_running' : null,
           }),
         )
       }
@@ -1959,6 +1987,18 @@ const server = createServer((req, res) => {
           confirm = JSON.parse(body || '{}').confirm === true
         } catch {
           // 非法请求体按未确认处理
+        }
+        if (instanceView(req).isRunning) {
+          res.statusCode = 409
+          return res.end(
+            JSON.stringify({
+              status: 'error',
+              code: 40003,
+              message: '请先停止服务器，再回退上一代存档',
+              details: null,
+              timestamp: now(),
+            }),
+          )
         }
         if (confirm) {
           return res.end(

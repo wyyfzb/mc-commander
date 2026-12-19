@@ -66,10 +66,10 @@ describe('DevicePanel 两段都在', () => {
     expect(screen.getByRole('heading', { name: '界面外观' })).toBeInTheDocument()
   })
 
-  it('说明行讲清「只存在这台电脑上」——这是两段合并的依据', () => {
+  it('说明连接与外观的存储范围，区分服务端密钥轮换', () => {
     renderPanel()
-    expect(screen.getByText(/只存在这台电脑上，换设备要重新填/)).toBeInTheDocument()
-    expect(screen.getByText(/同样只存在这台电脑上/)).toBeInTheDocument()
+    expect(screen.getByText(/只保存在此浏览器.*重新生成.*旧 Key/)).toBeVisible()
+    expect(screen.getByText(/主题与终端.*此浏览器.*立即生效/)).toBeVisible()
   })
 
   it('区块标题统一是 h3（SettingsSectionCard 基座），同页不出现第二套区块头', () => {

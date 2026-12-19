@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -10,6 +11,19 @@ import pkg from './package.json' with { type: 'json' }
 // 服务端 CORS 默认仅同源（middleware/cors.js origin:false），
 // 开发期经 proxy 转发规避跨域；生产 M7 由 Express 同源托管
 const proxyTarget = process.env.VITE_PROXY_TARGET || 'http://localhost:25566'
+
+// 只打包公开说明中明确标记的安装命令，避免网页和 README 各维护一份可执行内容。
+const repoRoot = path.resolve(import.meta.dirname, '../..')
+const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8').replaceAll('\r\n', '\n')
+function installCommand(platform: 'linux' | 'windows', language: 'bash' | 'powershell') {
+  const marker = `<!-- mcs-install:${platform} -->\n` + '```' + language + '\n'
+  const parts = readme.split(marker)
+  const code = parts[1]?.match(/^([\s\S]+?)\n```(?:\n|$)/)?.[1]
+  if (parts.length !== 2 || !code || code.includes('```')) {
+    throw new Error(`README.md 必须有唯一且完整的 ${platform} 安装命令块`)
+  }
+  return code
+}
 
 // 纯逻辑用例（不碰 DOM/RTL，且**传递依赖**也不碰）：改跑 `node` 环境。
 // jsdom 项目的成本主要不是 DOM 本身（单个窗口建+关约 10ms），而是**每个文件的固定开销**：
@@ -236,6 +250,11 @@ export default defineConfig({
   define: {
     // 应用版本（package.json 同步；关于页展示，避免硬编码失真）
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __INSTALL_GUIDE__: JSON.stringify({
+      linux: installCommand('linux', 'bash'),
+      windows: installCommand('windows', 'powershell'),
+      node: readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8').trim(),
+    }),
   },
   build: {
     // 物品贴图（assets/items/*.png，197 张、其中 150 张小于默认内联阈值 4KB）必须**逐文件发**：

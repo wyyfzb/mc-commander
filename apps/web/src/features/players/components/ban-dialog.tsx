@@ -39,6 +39,7 @@ interface BanDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   player: Player
+  instanceName?: string
   /** 确认回调（页面提供：ban mutation + 可选 kick + toast） */
   onConfirm: (model: BanFormModel) => Promise<void>
 }
@@ -49,6 +50,7 @@ interface BanDialogProps {
  */
 function BanFormContent({
   player,
+  instanceName,
   onConfirm,
   onRequestClose,
   onOpenChange,
@@ -56,6 +58,7 @@ function BanFormContent({
   confirmRequestRef,
 }: {
   player: Player
+  instanceName?: string
   onConfirm: (model: BanFormModel) => Promise<void>
   /** 取消按钮路径：脏状态时由外层弹确认 */
   onRequestClose: () => void
@@ -136,9 +139,14 @@ function BanFormContent({
     <>
       <DialogHeader>
         <DialogTitle>封禁 {player.name}</DialogTitle>
-        <DialogDescription>
-          {player.isOnline ? '该玩家当前在线，可同时踢出。' : '该玩家当前离线。'}
-          临时封禁到期后服务端自动解封。
+        <DialogDescription className="wrap-anywhere" aria-live="polite">
+          {instanceName && <strong>{instanceName} · </strong>}
+          {targetType === 'ip'
+            ? '共用此 IP 的其他玩家也将无法连接。'
+            : player.isOnline
+              ? '该玩家当前在线，可同时踢出。'
+              : '该玩家当前离线。'}
+          {selectedDuration?.value != null && '临时封禁到期后服务端自动解封。'}
         </DialogDescription>
       </DialogHeader>
 
@@ -279,7 +287,7 @@ function BanFormContent({
   )
 }
 
-export function BanDialog({ open, onOpenChange, player, onConfirm }: BanDialogProps) {
+export function BanDialog({ open, onOpenChange, player, instanceName, onConfirm }: BanDialogProps) {
   const closeDirtyRef = useRef(false)
   /** 表单内容注册的「弹关闭确认」入口（open=false 时随卸载解绑） */
   const confirmRequestRef = useRef<() => void>(() => {})
@@ -307,6 +315,7 @@ export function BanDialog({ open, onOpenChange, player, onConfirm }: BanDialogPr
           <BanFormContent
             key={player.name}
             player={player}
+            instanceName={instanceName}
             onConfirm={onConfirm}
             onRequestClose={() => requestClose(false)}
             onOpenChange={onOpenChange}

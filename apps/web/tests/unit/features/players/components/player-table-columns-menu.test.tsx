@@ -65,11 +65,13 @@ function makeOfflinePlayer(): Player {
   }
 }
 
-function setup(player: Player) {
+function setup(
+  player: Player,
+  gates: { listWriteDisabledReason?: string; commandWriteDisabledReason?: string } = {},
+) {
   const onOpenDetail = vi.fn()
   const onOpenBan = vi.fn()
   const onAction = vi.fn()
-  const onKicked = vi.fn()
   render(
     <TooltipProvider>
       <PlayerTable
@@ -77,15 +79,16 @@ function setup(player: Player) {
         isLoading={false}
         totalCount={1}
         onClearFilter={vi.fn()}
-        isRconConnected
+        hasLatencyData={player.ping != null}
         onOpenDetail={onOpenDetail}
         onOpenBan={onOpenBan}
         onAction={onAction}
-        onKicked={onKicked}
+        listWriteDisabledReason={gates.listWriteDisabledReason}
+        commandWriteDisabledReason={gates.commandWriteDisabledReason}
       />
     </TooltipProvider>,
   )
-  return { onOpenDetail, onOpenBan, onAction, onKicked }
+  return { onOpenDetail, onOpenBan, onAction }
 }
 
 beforeEach(() => {
@@ -109,8 +112,46 @@ describe('行内操作菜单 · 需在线项的禁用门控', () => {
 
     expect(props.onOpenDetail).not.toHaveBeenCalled()
     expect(props.onAction).not.toHaveBeenCalled()
-    expect(props.onKicked).not.toHaveBeenCalled()
     expect(screen.queryByText('确认踢出')).not.toBeInTheDocument()
+  })
+
+  it('名单写入受阻时 OP、白名单、踢出和封禁禁用并说明原因，且直派点击不触发请求', async () => {
+    const user = userEvent.setup()
+    const props = setup(
+      { ...makeOfflinePlayer(), name: 'Steve', isOnline: true },
+      {
+        listWriteDisabledReason: '请等待服务器就绪',
+      },
+    )
+    await user.click(screen.getByRole('button', { name: 'Steve 操作菜单' }))
+
+    for (const name of ['设为 OP', '加入白名单', '踢出', '封禁…']) {
+      const item = await screen.findByRole('menuitem', { name })
+      expect(item).toHaveAttribute('aria-disabled', 'true')
+      expect(item).toHaveAttribute('aria-description', '请等待服务器就绪')
+      expect(item).toHaveAttribute('title', '请等待服务器就绪')
+      fireEvent.click(item)
+    }
+    expect(props.onAction).not.toHaveBeenCalled()
+    expect(props.onOpenBan).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('命令写入受阻时不禁用名单操作', async () => {
+    const user = userEvent.setup()
+    const props = setup(
+      { ...makeOfflinePlayer(), name: 'Steve', isOnline: true },
+      {
+        commandWriteDisabledReason: '命令通道不可用',
+      },
+    )
+    await user.click(screen.getByRole('button', { name: 'Steve 操作菜单' }))
+
+    const op = await screen.findByRole('menuitem', { name: '设为 OP' })
+    expect(op).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(op)
+    expect(await screen.findByRole('dialog', { name: '确认设为 OP' })).toBeVisible()
+    expect(props.onAction).not.toHaveBeenCalled()
   })
 
   it('在线玩家：同一批菜单项照常触发（门控不误伤可用路径）', async () => {

@@ -37,7 +37,7 @@ const editorCall = vi.hoisted(() => {
       path?: string
       language?: string
       theme?: string
-      value?: string
+      defaultValue?: string
       onChange?: (v: string) => void
       onMount?: (editor: unknown, monaco: unknown) => void
     },
@@ -65,7 +65,7 @@ vi.mock('@monaco-editor/react', async () => {
     loader: { config: editorCall.loaderConfig },
     // 函数名大写开头：满足 rules-of-hooks 的组件识别（mock 内使用 useEffect 模拟 onMount）
     default: function MockEditor(props: {
-      value?: string
+      defaultValue?: string
       onChange?: (v: string) => void
       onMount?: (editor: unknown, monaco: unknown) => void
     }) {
@@ -81,7 +81,7 @@ vi.mock('@monaco-editor/react', async () => {
       }, [])
       return React.createElement('textarea', {
         'data-testid': 'monaco-editor',
-        value: String(props.value ?? ''),
+        defaultValue: String(props.defaultValue ?? ''),
         onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => props.onChange?.(e.target.value),
       })
     },
@@ -320,13 +320,14 @@ describe('头部条', () => {
 
 // ── 编辑器 props（mock 捕获断言）──
 describe('编辑器（@monaco-editor/react mock）', () => {
-  it('暗色主题 → mcs-dark；语言按扩展名映射；value/path 透传', () => {
+  it('暗色主题 → mcs-dark；语言按扩展名映射；初始内容和路径透传，键入交给编辑器管理', () => {
     render(
       <MonacoEditorPane {...makeProps({ path: PATH_PROPERTIES, content: 'a=b', theme: 'dark' })} />,
     )
     expect(editorCall.props?.theme).toBe('mcs-dark')
     expect(editorCall.props?.language).toBe('properties')
-    expect(editorCall.props?.value).toBe('a=b')
+    expect(editorCall.props?.defaultValue).toBe('a=b')
+    expect(editorCall.props).not.toHaveProperty('value')
     expect(editorCall.props?.path).toBe(PATH_PROPERTIES)
   })
 

@@ -1,0 +1,67 @@
+/* 地貌的调色只作用于插画，前景文字与承托面由语义层定义。 */
+.mcs-landscape {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--mcs-scene-shade);
+  --sky: #3385c0;
+  --horizon: #8accdf;
+  --light: #fff6be;
+  --far: #72a4af;
+  --ridge: #407f87;
+  --near: #183844;
+  --leaf: #95c875;
+  --lake: #4599aa;
+  --window: #ffe598;
+  --timber: #bf8450;
+  --door: #573b36;
+  --roof: #21415a;
+  --slate: #4a738b;
+}
+.mcs-landscape[data-world='night'] {
+  --sky: #0e2231;
+  --horizon: #23536a;
+  --light: #ddf3ff;
+  --far: #335877;
+  --ridge: #234b65;
+  --near: #0e2035;
+  --leaf: #529183;
+  --lake: #295575;
+  --timber: #77523c;
+}
+.mcs-landscape[data-world='nether'] {
+  --sky: #291e2b;
+  --horizon: #752f3c;
+  --light: #ffcf68;
+  --far: #af3e38;
+  --ridge: #501e2d;
+  --near: #271625;
+  --lava: #ff6e32;
+}
+.mcs-landscape[data-world='end'] {
+  --sky: #131329;
+  --horizon: #494070;
+  --light: #cbb5fb;
+  --far: #756093;
+  --ridge: #42375d;
+  --near: #1c1935;
+  --stone: #938597;
+  --rim: #dbedab;
+}
+.mcs-landscape svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.mcs-landscape::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--mcs-scene-shade) 92%, transparent), color-mix(in srgb, var(--mcs-scene-shade) 70%, transparent) 40%, transparent 78%),
+    linear-gradient(0deg, color-mix(in srgb, var(--mcs-scene-shade) 65%, transparent), transparent 45%);
+}
+@media (forced-colors: active) {
+  .mcs-landscape { display: none; }
+}

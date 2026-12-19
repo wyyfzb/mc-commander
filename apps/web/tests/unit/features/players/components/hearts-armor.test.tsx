@@ -1,51 +1,47 @@
-/**
- * HeartsArmor 测试：
- * - 心/护甲数值渲染语义（满心/半心/离线占位）
- * - 防裁剪回归：完整渲染宽 ≤ 状态列可用宽
- * mock 均为结构占位数值，无真实玩家数据
- */
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { HeartsArmor, heartsArmorContentWidth } from '@/features/players/components/hearts-armor'
+import { HeartsArmor } from '@/features/players/components/hearts-armor'
 
 describe('HeartsArmor 渲染语义', () => {
   it('满血满甲：aria-label 含精确值 + 护甲数字角标', () => {
     render(<HeartsArmor health={20} maxHealth={20} armor={15} />)
     const img = screen.getByRole('img', { name: /生命 20\/20，护甲 15/ })
     expect(img).toBeInTheDocument()
-    // 护甲精确数值角标
     expect(img).toHaveTextContent('15')
-    // title 保留精确值（hover 提示）
     expect(img).toHaveAttribute('title', '生命 20/20，护甲 15')
   })
 
-  it('半心：奇数生命渲染半心结构', () => {
-    render(<HeartsArmor health={13} maxHealth={20} armor={4} />)
-    expect(screen.getByRole('img', { name: /生命 13\/20，护甲 4/ })).toBeInTheDocument()
+  it('非整数生命和自定义上限同时对读屏与可见文本保真', () => {
+    render(<HeartsArmor health={13.5} maxHealth={32} armor={4} />)
+    expect(screen.getByRole('img', { name: /生命 13.5\/32，护甲 4/ })).toHaveTextContent('13.5/32')
   })
 
-  it('离线（health 为 null）：显示占位 --', () => {
+  it('未采集生命值：显示占位 --', () => {
     const { container } = render(<HeartsArmor health={null} maxHealth={null} armor={null} />)
     expect(container.textContent).toBe('--')
   })
 
-  it('护甲为 null（在线但未采集）：数值角标显示 0', () => {
+  it.each([null, 0, -1, Number.NaN])('上限 %s 不可用时保留生命与护甲，不推定低血量', (max) => {
+    render(<HeartsArmor health={3.5} maxHealth={max} armor={0} />)
+    expect(screen.getByRole('img', { name: '生命 3.5，上限未知，护甲 0' })).toHaveTextContent(
+      '3.5/—0',
+    )
+  })
+
+  it('只有护甲读数时不吞掉护甲', () => {
+    render(<HeartsArmor health={null} maxHealth={null} armor={9} />)
+    expect(screen.getByRole('img', { name: '生命未采集，护甲 9' })).toHaveTextContent('9')
+  })
+
+  it('只在严格低于自定义上限一半时强调生命', () => {
+    const { rerender } = render(<HeartsArmor health={15.9} maxHealth={32} armor={4} />)
+    expect(screen.getByRole('img', { name: /生命不足一半/ })).toHaveTextContent('15.9/32')
+    rerender(<HeartsArmor health={16} maxHealth={32} armor={4} />)
+    expect(screen.getByRole('img', { name: '生命 16/32，护甲 4' })).toBeInTheDocument()
+  })
+
+  it('未采集护甲不报零', () => {
     render(<HeartsArmor health={20} maxHealth={20} armor={null} />)
-    expect(screen.getByRole('img', { name: /护甲 0/ })).toHaveTextContent('0')
-  })
-})
-
-describe('状态列防裁剪回归', () => {
-  it('最大数值（护甲两位数 20）完整渲染宽 ≤ 状态列可用宽', () => {
-    // 状态列 size:192，td px-2 左右各 16px → 内容可用 160px
-    const STATUS_CELL_AVAILABLE_PX = 192 - 32
-    expect(heartsArmorContentWidth(11, 2)).toBeLessThanOrEqual(STATUS_CELL_AVAILABLE_PX)
-  })
-
-  it('1-2 位护甲数值均不溢出（原版护甲上限 20）', () => {
-    const STATUS_CELL_AVAILABLE_PX = 192 - 32
-    for (const digits of [1, 2]) {
-      expect(heartsArmorContentWidth(11, digits)).toBeLessThanOrEqual(STATUS_CELL_AVAILABLE_PX)
-    }
+    expect(screen.getByRole('img', { name: /护甲未采集/ })).toHaveTextContent('--')
   })
 })

@@ -22,7 +22,7 @@ import type { AlertType } from '@/lib/notifications'
  */
 const ALERT_LABELS: Record<AlertType, string> = {
   lowTps: 'TPS 过低',
-  highCpu: 'CPU 使用率过高',
+  highCpu: '进程 CPU 使用率过高（单核）',
   /* highMemory 的口径是**整机**内存使用率（`systemStatsUpdate.memoryPercent`，
      读数与阈值同源来自服务端 config.memoryAlert）——不是 MC 进程内存，也不是 JVM 堆。
      「进程 RSS ÷ 整机 RAM」那种分子分母不同源的比值才是失真比例，本告警不用它。 */
@@ -46,7 +46,13 @@ const PERF_RELEVANT: ReadonlySet<AlertType> = new Set<AlertType>([
   'highMemory',
 ])
 
-export function AlertBanner({ alerts }: { alerts: ReadonlySet<AlertType> }) {
+export function AlertBanner({
+  alerts,
+  tpsUnknown = false,
+}: {
+  alerts: ReadonlySet<AlertType>
+  tpsUnknown?: boolean
+}) {
   const setPerfSheetInstanceId = useUiStore((s) => s.setPerfSheetInstanceId)
   // 告警由当前服务器的性能读数驱动，故诊断目标就是当前服务器；不用 lastOutputInstanceId
   // （那是末尾日志弹窗自己的开关，两者同时打开时会被一起改掉）
@@ -57,15 +63,16 @@ export function AlertBanner({ alerts }: { alerts: ReadonlySet<AlertType> }) {
 
   const perfRelevant = active.some((t) => PERF_RELEVANT.has(t))
 
-  /* 文案到「服务器正在异常」为止，不复述阈值与读数：读数在统计卡上是活的（30s 轮询 +
-     WS 推送），横幅里抄一份就会与卡上不一致（横幅只在跃迁时更新）。 */
+  const labels = active.map((type) =>
+    type === 'lowTps' && tpsUnknown ? '上次 TPS 过低，当前状态待确认' : ALERT_LABELS[type],
+  )
   return (
-    <NoticeBanner variant="warning" icon={AlertTriangle}>
+    <NoticeBanner variant="warning" icon={AlertTriangle} className="shrink-0">
       {/* 按钮靠右且不参与文本流：窄容器下文案折行时按钮独占一行，而不是挤在最后一个词
           右侧、把整句压成两三个字一行 */}
       <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="min-w-0">
-          {`服务器状态异常：${active.map((t) => ALERT_LABELS[t]).join('、')}（指标恢复正常后本条自动消失）`}
+          {`${alerts.has('lowTps') && tpsUnknown ? '服务器告警' : '服务器状态异常'}：${labels.join('、')}（指标恢复正常后本条自动消失）`}
         </span>
         {perfRelevant && (
           <NoticeBannerAction onClick={() => setPerfSheetInstanceId(instanceId)}>

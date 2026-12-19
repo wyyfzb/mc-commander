@@ -41,6 +41,7 @@ import {
   CmdBody,
   AUDIT_COLUMNS,
   CMD_COLUMNS,
+  RECORD_TABLE,
 } from './audit-tables'
 import { AuditFilterBar } from './audit-filter-bar'
 import { CmdFilterBar } from './cmd-filter-bar'
@@ -254,14 +255,15 @@ export function AuditPage() {
   const [replayingId, setReplayingId] = useState<number | null>(null)
   const replaying = replayingId !== null
 
-  // 目标服务器名：对话框显示 id 用户认不出是哪个服务器（命令史表里也没有服务器列）
+  // 全局记录可能属于已删除的服务器，查不到名称时保留该行的标识。
   const instancesQuery = useInstances()
-  const targetLabel = useMemo(() => {
-    const id = replayTarget?.instanceId
-    if (!id) return ''
-    const found = instancesQuery.data?.find((i) => i.id === id)
-    return found ? instanceLabel(found) : id
-  }, [replayTarget, instancesQuery.data])
+  const serverNames = useMemo(
+    () => new Map(instancesQuery.data?.map((server) => [server.id, instanceLabel(server)])),
+    [instancesQuery.data],
+  )
+  const targetLabel =
+    replayTarget?.instanceId &&
+    (serverNames.get(replayTarget.instanceId) ?? replayTarget.instanceId)
 
   const confirmReplay = async () => {
     const target = replayTarget
@@ -275,11 +277,11 @@ export function AuditPage() {
       const response = await apiSendCommand(config, target.instanceId, target.command, 'replay')
       if (response === null) toast.info(COMMAND_DELIVERED_WITHOUT_RESPONSE)
       else toast.success('命令已重发，游戏已响应')
-      // 新行由服务端落库，重取才看得到
-      void cmdQuery.refetch()
     } catch (err) {
       toast.error(`重发失败：${getFriendlyErrorText(err)}`)
     } finally {
+      // 服务端也会记录失败的命令，不能根据 HTTP 结果推断有没有新行。
+      void cmdQuery.refetch()
       setReplayingId(null)
       setReplayTarget(null)
     }
@@ -325,10 +327,10 @@ export function AuditPage() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 p-4">
+    <div className="@container flex h-full min-h-0 flex-col gap-4 p-4">
       <PageHeader
         title="操作记录"
-        description="操作日志与命令执行记录（涵盖面板与所有服务器）"
+        description="涵盖面板与所有服务器。重发前请核对服务器和游戏内的实际结果。"
         actions={
           <Button
             variant="outline"
@@ -361,7 +363,6 @@ export function AuditPage() {
             auditStart={auditStart}
             auditEnd={auditEnd}
             changeDate={changeDate}
-            hasTimeRange={hasTimeRange}
             clearTimeRange={clearTimeRange}
             auditOrder={auditOrder}
             setAuditOrder={setAuditOrder}
@@ -376,6 +377,8 @@ export function AuditPage() {
           )}
 
           <DataTableShell
+            className="flex min-h-56 flex-1 flex-col"
+            tableClassName={RECORD_TABLE}
             columns={AUDIT_COLUMNS}
             isLoading={auditQuery.isLoading}
             error={auditQuery.isError ? auditQuery.error : undefined}
@@ -411,21 +414,20 @@ export function AuditPage() {
                 : undefined
             }
           >
-            <AuditBody logs={auditQuery.data?.data ?? []} />
+            <AuditBody logs={auditQuery.data?.data ?? []} serverNames={serverNames} />
           </DataTableShell>
         </TabsContent>
 
         <TabsContent value="commands" className="min-h-0 flex-1 flex flex-col gap-3 mt-3">
           <CmdFilterBar
-            activeQuickCmd={activeQuickCmd}
-            applyQuickCmd={applyQuickCmd}
-            cmdStart={cmdStart}
-            cmdEnd={cmdEnd}
-            changeCmdDate={changeCmdDate}
-            cmdHasTimeRange={cmdHasTimeRange}
-            clearCmdTimeRange={clearCmdTimeRange}
-            cmdExporting={cmdExporting}
-            handleCmdExport={handleCmdExport}
+            activeQuick={activeQuickCmd}
+            applyQuick={applyQuickCmd}
+            start={cmdStart}
+            end={cmdEnd}
+            changeDate={changeCmdDate}
+            clearTimeRange={clearCmdTimeRange}
+            exporting={cmdExporting}
+            handleExport={handleCmdExport}
           />
 
           {cmdRangeInvalid && (
@@ -435,6 +437,8 @@ export function AuditPage() {
           )}
 
           <DataTableShell
+            className="flex min-h-56 flex-1 flex-col"
+            tableClassName={RECORD_TABLE}
             columns={CMD_COLUMNS}
             isLoading={cmdQuery.isLoading}
             error={cmdQuery.isError ? cmdQuery.error : undefined}
@@ -457,6 +461,7 @@ export function AuditPage() {
           >
             <CmdBody
               cmds={cmdQuery.data?.data ?? []}
+              serverNames={serverNames}
               onReplay={setReplayTarget}
               replayingId={replayingId}
             />

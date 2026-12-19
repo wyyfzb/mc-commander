@@ -1,12 +1,6 @@
-/**
- * FilterBar —— 玩家筛选栏
- * 搜索（名字/UUID）+ 状态/游戏模式/维度下拉 + 重置 + 页头操作区（封禁记录/导出 Excel/添加白名单）
- * 筛选值从 store 反推（store.filter 单一数据源防切页失同步）
- */
 import { useState } from 'react'
 import { Download, RotateCcw, ScrollText, UserPlus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { SearchInput } from '@/components/mcs/search-input'
 import { FilterSelect } from '@/components/mcs/filter-select'
 import {
@@ -18,40 +12,21 @@ import {
 import { exportPlayersToExcel } from '../player-export'
 import type { Player } from '@/api/types'
 
-interface FilterBarProps {
+interface PlayerActionsProps {
   players: Player[]
-  /** 总玩家数（未筛选，用于空态区分） */
-  totalCount: number
-  /** RCON 连接状态：封禁/白名单等写操作依赖 RCON 通道执行 */
-  isRconConnected: boolean
-  /** 打开页面级封禁记录弹窗 */
+  listWriteDisabledReason: string | undefined
   onOpenBanRecords: () => void
-  /** 打开添加白名单弹窗（页头主按钮；离线玩家同样生效） */
   onAddWhitelist: () => void
 }
 
-const GAME_MODE_VALUE: Record<string, string> = {
-  生存: 'survival',
-  创造: 'creative',
-  冒险: 'adventure',
-  旁观: 'spectator',
-}
-
-export function FilterBar({
+/** 导出范围是全部匹配项，不随翻页和勾选改变。 */
+export function PlayerActions({
   players,
-  totalCount,
-  isRconConnected,
+  listWriteDisabledReason,
   onOpenBanRecords,
   onAddWhitelist,
-}: FilterBarProps) {
-  const filter = usePlayersUiStore((s) => s.filter)
-  const setFilter = usePlayersUiStore((s) => s.setFilter)
-  const resetFilter = usePlayersUiStore((s) => s.resetFilter)
+}: PlayerActionsProps) {
   const [exporting, setExporting] = useState(false)
-
-  const gameModeValue = filter.gameMode
-    ? (GAME_MODE_OPTIONS.find((label) => GAME_MODE_VALUE[label] === filter.gameMode) ?? '')
-    : ''
 
   const handleExport = async () => {
     setExporting(true)
@@ -63,88 +38,113 @@ export function FilterBar({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-mcs-border-muted px-4 py-2.5">
+    <div className="flex flex-wrap items-center gap-1 @xs:gap-2">
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-mcs-text-muted @max-xs:px-1.5"
+        onClick={onOpenBanRecords}
+      >
+        <ScrollText aria-hidden className="hidden @sm:block" />
+        封禁记录
+      </Button>
+      <Button
+        variant="outline"
+        size="sm"
+        className="@max-xs:px-2"
+        onClick={handleExport}
+        disabled={exporting || players.length === 0}
+        aria-label={exporting ? '导出中…' : '导出 Excel'}
+        title="导出筛选结果为 Excel"
+      >
+        <Download aria-hidden className="hidden @sm:block" />
+        {exporting ? (
+          '导出中…'
+        ) : (
+          <>
+            导出<span className="hidden @xs:inline">Excel</span>
+          </>
+        )}
+      </Button>
+      <Button
+        size="sm"
+        onClick={onAddWhitelist}
+        disabled={Boolean(listWriteDisabledReason)}
+        aria-description={listWriteDisabledReason}
+        title={listWriteDisabledReason}
+      >
+        <UserPlus aria-hidden />
+        添加白名单
+      </Button>
+    </div>
+  )
+}
+
+const GAME_MODE_VALUE: Record<string, string> = {
+  生存: 'survival',
+  创造: 'creative',
+  冒险: 'adventure',
+  旁观: 'spectator',
+}
+
+// 最宽选项「玩家状态：白名单」加箭头及内距需 150px；双列不足时仅压缩选择器文字与留白。
+const SELECT_LAYOUT = 'w-full min-w-0 gap-1 px-2 @max-xs:px-1.5 @max-xs:gap-0.5 @max-xs:text-mcs-xs'
+
+export function FilterBar() {
+  const filter = usePlayersUiStore((s) => s.filter)
+  const setFilter = usePlayersUiStore((s) => s.setFilter)
+  const resetFilter = usePlayersUiStore((s) => s.resetFilter)
+  const hasActiveFilters =
+    filter.q !== '' || filter.mode !== 'all' || filter.gameMode !== '' || filter.dimension !== ''
+
+  return (
+    <div
+      role="search"
+      aria-label="筛选玩家"
+      // 内容宽 336px 时可同时容纳 160px 状态筛选与至少 168px 搜索框；更窄时搜索独占一行。
+      // 512px 内容宽会裁切「玩家状态：白名单」，520px 可完整容纳四项筛选。
+      className="grid shrink-0 grid-cols-2 items-center gap-2 @[21rem]:grid-cols-[minmax(0,1fr)_10rem] @[32.5rem]:grid-cols-[1.15fr_1.05fr_1fr_auto] @3xl:grid-cols-[minmax(0,1fr)_10rem_9.5rem_8rem_auto]"
+    >
       <SearchInput
         value={filter.q}
-        onValueChange={(v) => setFilter({ q: v })}
+        onValueChange={(q) => setFilter({ q })}
         placeholder="搜索玩家名或 UUID…"
         aria-label="搜索玩家"
-        className="w-72"
+        className="min-w-0 @max-[21rem]:col-span-full @[32.5rem]:col-span-full @3xl:col-span-1"
       />
-
       <FilterSelect
         label="玩家状态"
+        className={SELECT_LAYOUT}
         value={filter.mode}
         allValue="all"
-        options={FILTER_MODE_OPTIONS.map((option) => ({
-          value: option.value,
-          label: option.label,
-        }))}
-        onChange={(v) => setFilter({ mode: v as typeof filter.mode })}
+        options={FILTER_MODE_OPTIONS}
+        onChange={(mode) => setFilter({ mode: mode as typeof filter.mode })}
       />
-
       <FilterSelect
         label="游戏模式"
-        value={gameModeValue}
-        options={GAME_MODE_OPTIONS.map((label) => ({ value: label, label }))}
-        onChange={(v) => setFilter({ gameMode: v === '' ? '' : (GAME_MODE_VALUE[v] ?? '') })}
+        className={SELECT_LAYOUT}
+        value={filter.gameMode}
+        options={GAME_MODE_OPTIONS.map((label) => ({ value: GAME_MODE_VALUE[label]!, label }))}
+        onChange={(gameMode) => setFilter({ gameMode })}
       />
-
       <FilterSelect
         label="维度"
+        className={SELECT_LAYOUT}
         value={filter.dimension}
-        options={DIMENSION_OPTIONS.map((option) => ({ ...option }))}
-        onChange={(v) => setFilter({ dimension: v })}
+        options={DIMENSION_OPTIONS}
+        onChange={(dimension) => setFilter({ dimension })}
       />
-
-      <Button variant="ghost" onClick={resetFilter} aria-label="重置筛选">
-        <RotateCcw aria-hidden />
-        重置
-      </Button>
-
-      {/* flex-wrap 与计数的 whitespace-nowrap 是一对：只加 nowrap 会让本行的
-          min-content 变成「计数 + 三个按钮」之和，375 下撑出横向溢出 */}
-      <div className="ml-auto flex flex-wrap items-center gap-3">
-        <span className="whitespace-nowrap text-mcs-xs text-mcs-text-muted">
-          {players.length > 0 && totalCount > 0 && `${players.length} / ${totalCount} 名玩家`}
-          {totalCount === 0 && '暂无玩家数据'}
-        </span>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="inline-flex">
-              <Button
-                variant="ghost"
-                onClick={onOpenBanRecords}
-                disabled={!isRconConnected}
-                aria-label="封禁记录"
-              >
-                <ScrollText aria-hidden />
-                封禁记录
-              </Button>
-            </span>
-          </TooltipTrigger>
-          {!isRconConnected && <TooltipContent>需要 RCON 连接</TooltipContent>}
-        </Tooltip>
+      {hasActiveFilters && (
         <Button
-          variant="outline"
-          onClick={handleExport}
-          disabled={exporting || players.length === 0}
+          variant="ghost"
+          onClick={resetFilter}
+          aria-label="重置筛选"
+          className="text-mcs-text-muted"
         >
-          <Download aria-hidden />
-          {exporting ? '导出中…' : '导出 Excel'}
+          <RotateCcw aria-hidden />
+          重置
         </Button>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="inline-flex">
-              <Button variant="default" onClick={onAddWhitelist} disabled={!isRconConnected}>
-                <UserPlus aria-hidden />
-                添加白名单
-              </Button>
-            </span>
-          </TooltipTrigger>
-          {!isRconConnected && <TooltipContent>需要 RCON 连接</TooltipContent>}
-        </Tooltip>
-      </div>
+      )}
     </div>
   )
 }

@@ -27,6 +27,7 @@ import { apiTakePerfSnapshot } from './api'
 import { useConnectionStore } from '@/stores/connection'
 import { queryKeys, useInstanceStatus } from '@/api/queries'
 import { useUiStore } from '@/stores/ui'
+import { instanceLabel } from '@/lib/instance-label'
 import {
   Sheet,
   SheetContent,
@@ -118,9 +119,10 @@ export function PerfSheet() {
             <Activity className="size-4 text-mcs-accent-fg" aria-hidden />
             性能诊断
           </SheetTitle>
-          <SheetDescription className="text-mcs-xs">
-            卡了但不知道卡在哪？取一次快照，面板读完给你结论
+          <SheetDescription className="pr-6 text-mcs-sm wrap-anywhere">
+            诊断目标：{statusQuery.data ? instanceLabel(statusQuery.data) : instanceId}
           </SheetDescription>
+          <p className="text-mcs-xs text-mcs-text-muted">在卡顿时取样，结果只反映本次取样窗口。</p>
         </SheetHeader>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-mcs-border-muted px-4 py-2.5">

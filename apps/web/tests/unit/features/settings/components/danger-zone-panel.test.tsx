@@ -4,7 +4,10 @@
  * 以及彻底删除必须交代存档会没。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import * as panel from '@/api/panel'
+import { DataPanel } from '@/features/settings/components/data-panel'
 import userEvent from '@testing-library/user-event'
 import { DangerZonePanel, RemovalProgress } from '@/features/settings/components/danger-zone-panel'
 import type { PanelDataItem } from '@/features/settings/components/contracts'
@@ -24,9 +27,11 @@ function item(over: Partial<PanelDataItem> = {}): PanelDataItem {
   return {
     key: 'servers',
     label: '服务器与存档',
-    path: '/opt/mc-commander/var/servers',
+    path: '/opt/demo/var/servers',
     entries: 0,
     bytes: 0,
+    freeBytes: -1,
+    mountPoint: '',
     ...over,
   }
 }
@@ -54,17 +59,268 @@ const BROWSER_KEYS = [
   'mcs-deploy-mock',
 ]
 
-function baseProps(over: Partial<React.ComponentProps<typeof DangerZonePanel>> = {}) {
+function baseProps({
+  items = [],
+  totpEnabled = false,
+  ...over
+}: Partial<React.ComponentProps<typeof DangerZonePanel>> & {
+  items?: PanelDataItem[]
+  totpEnabled?: boolean
+} = {}) {
   return {
-    items: [] as PanelDataItem[],
-    loading: false,
+    inventory: { data: { items }, notice: null },
+    preview: { data: { items, totpEnabled, installDir: '/opt/demo' }, notice: null },
     exporting: false,
     stopping: false,
     onExport: vi.fn(),
     onStop: vi.fn(),
+    onRemove: vi.fn(),
     ...over,
   }
 }
+
+const inventory = [
+  item({ entries: 2, bytes: 2048 }),
+  item({ key: 'data', label: '面板数据库', path: '/opt/demo/var/data' }),
+  item({
+    key: 'backups',
+    label: '备份快照',
+    path: '/opt/demo/var/backups',
+    entries: 1,
+    bytes: 1024,
+  }),
+]
+const preview = { items: inventory, installDir: '/opt/demo', totpEnabled: true }
+
+function renderDataPanel() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <DataPanel />
+    </QueryClientProvider>,
+  )
+  return client
+}
+
+describe('数据清单和删除预览', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('清点在途和失败都不报空，不允许迁移、导出或删除；重试后须明确选择来源', async () => {
+    const user = userEvent.setup()
+    let reject!: (e: Error) => void
+    const pending = new Promise<{ items: PanelDataItem[] }>((_, fail) => {
+      reject = fail
+    })
+    vi.spyOn(panel, 'apiPanelData')
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue({ items: inventory })
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue(preview)
+    const migrate = vi.spyOn(panel, 'apiMigrateData').mockResolvedValue(null)
+    renderDataPanel()
+    const blocked = () => {
+      expect(screen.queryByText(/不会丢失存档|未查到文件|未查到可导出/)).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '开始迁移' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '下载完整备份' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: '停用面板' })).toBeEnabled()
+    }
+    expect(screen.getAllByText(/正在读取数据清单/).length).toBeGreaterThan(0)
+    blocked()
+    reject(new Error('模拟清点失败'))
+    const [retry] = await screen.findAllByRole('button', { name: '重试数据清单' })
+    blocked()
+    await user.click(retry!)
+    const select = await screen.findByRole('combobox', { name: '要迁移哪一类' })
+    expect(select).toHaveTextContent('请选择数据类别')
+    const submit = screen.getByRole('button', { name: '开始迁移' })
+    const target = screen.getByLabelText('搬到哪个目录')
+    expect(target).toBeDisabled()
+    expect(submit).toBeDisabled()
+    expect(screen.getByRole('button', { name: '下载完整备份' })).toBeEnabled()
+    select.focus()
+    await user.keyboard('{Enter}{End}{Enter}')
+    await waitFor(() => expect(select).toHaveTextContent('备份快照'))
+    await user.type(target, '/opt/demo/var/backups/')
+    expect(submit).toBeDisabled()
+    await user.clear(target)
+    await user.type(target, ' /mnt/demo-backups ')
+    await user.click(submit)
+    expect(migrate).toHaveBeenCalledWith(expect.anything(), {
+      key: 'backups',
+      target: '/mnt/demo-backups',
+    })
+    expect(await screen.findByText(/迁移请求已提交/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '开始迁移' })).not.toBeInTheDocument()
+  })
+
+  it('删除预览失败只拦删除，重试后验证要求不可跳过', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(panel, 'apiPanelData').mockResolvedValue({ items: inventory })
+    vi.spyOn(panel, 'apiRemovalPreview')
+      .mockRejectedValueOnce(new Error('模拟预览失败'))
+      .mockResolvedValue(preview)
+    renderDataPanel()
+    const retry = await screen.findByRole('button', { name: '重试删除预览' })
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox')).toBeEnabled()
+    expect(screen.getByRole('button', { name: '下载完整备份' })).toBeEnabled()
+    await user.click(retry)
+    await user.type(await screen.findByLabelText('管理员密码'), 'mock-input')
+    await user.type(screen.getByLabelText(/输入「彻底删除」/), '彻底删除')
+    const remove = screen.getByRole('button', { name: '彻底删除面板和数据' })
+    expect(remove).toBeDisabled()
+    await user.type(screen.getByLabelText('两步验证码'), '123456')
+    expect(remove).toBeEnabled()
+  })
+
+  it('空数组和不一致的目录都不作为已经核实的清单', async () => {
+    const user = userEvent.setup()
+    const migrate = vi.spyOn(panel, 'apiMigrateData').mockResolvedValue(null)
+    const remove = vi.spyOn(panel, 'apiRequestRemoval').mockResolvedValue(null)
+    vi.spyOn(panel, 'apiPanelData')
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValue({ items: inventory })
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue({
+      ...preview,
+      items: [{ ...inventory[0]!, path: '/mnt/other' }, ...inventory.slice(1)],
+    })
+    renderDataPanel()
+    const [retry] = await screen.findAllByRole('button', { name: '重试数据清单' })
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(screen.queryByText(/未查到文件/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下载完整备份' })).toBeDisabled()
+    expect(migrate).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    await user.click(retry!)
+    expect(await screen.findByText(/删除预览不完整或已变化/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(migrate).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('字段不完整的清单不授权迁移、导出和删除', async () => {
+    const incomplete = inventory.map((entry, index) =>
+      index === 1 ? { ...entry, freeBytes: undefined } : entry,
+    )
+    const migrate = vi.spyOn(panel, 'apiMigrateData').mockResolvedValue(null)
+    const remove = vi.spyOn(panel, 'apiRequestRemoval').mockResolvedValue(null)
+    vi.spyOn(panel, 'apiPanelData').mockResolvedValue({ items: incomplete })
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue({ ...preview, items: incomplete })
+
+    renderDataPanel()
+
+    expect((await screen.findAllByRole('button', { name: '重试数据清单' })).length).toBeGreaterThan(
+      0,
+    )
+    expect(screen.queryByRole('combobox', { name: '要迁移哪一类' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下载完整备份' })).toBeDisabled()
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(migrate).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('重复目录不能与多余记录混成已核实清单，否则迁移与删除会针对错误目录', async () => {
+    const duplicatedInventory = [
+      inventory[0]!,
+      inventory[1]!,
+      inventory[2]!,
+      { ...inventory[0]!, path: '/mnt/other/servers' },
+    ]
+    const migrate = vi.spyOn(panel, 'apiMigrateData').mockResolvedValue(null)
+    const remove = vi.spyOn(panel, 'apiRequestRemoval').mockResolvedValue(null)
+    vi.spyOn(panel, 'apiPanelData').mockResolvedValue({ items: duplicatedInventory })
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue({
+      ...preview,
+      items: duplicatedInventory,
+    })
+
+    renderDataPanel()
+
+    expect((await screen.findAllByRole('button', { name: '重试数据清单' })).length).toBeGreaterThan(
+      0,
+    )
+    expect(screen.queryByRole('combobox', { name: '要迁移哪一类' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(migrate).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('删除预览的文件大小与清单不一致时，不开放删除确认', async () => {
+    vi.spyOn(panel, 'apiPanelData').mockResolvedValue({ items: inventory })
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue({
+      ...preview,
+      items: [{ ...inventory[0]!, bytes: inventory[0]!.bytes + 1 }, ...inventory.slice(1)],
+    })
+    const remove = vi.spyOn(panel, 'apiRequestRemoval').mockResolvedValue(null)
+
+    renderDataPanel()
+
+    expect(await screen.findByRole('button', { name: '重试删除预览' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('删除清单说明安装目录和将处理的服务器、数据库、备份内容', async () => {
+    const toProcess = [inventory[0]!, { ...inventory[1]!, entries: 1, bytes: 4096 }, inventory[2]!]
+    vi.spyOn(panel, 'apiPanelData').mockResolvedValue({ items: toProcess })
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue({ ...preview, items: toProcess })
+    renderDataPanel()
+
+    expect(await screen.findByLabelText('管理员密码')).toBeInTheDocument()
+    expect(screen.getByText('/opt/demo')).toBeInTheDocument()
+    expect(screen.getAllByText('/opt/demo/var/servers')).toHaveLength(2)
+    expect(screen.getAllByText('/opt/demo/var/data')).toHaveLength(2)
+    expect(screen.getAllByText('/opt/demo/var/backups')).toHaveLength(2)
+    expect(screen.getAllByText(/随安装目录删除/)).toHaveLength(3)
+    expect(screen.getByText('2 个文件 · 2.0 KB')).toBeInTheDocument()
+    expect(screen.getByText('1 个文件 · 4.0 KB')).toBeInTheDocument()
+  })
+
+  it('重新清点在途时撤下危险表单并禁用导出', async () => {
+    let finishInventory!: (value: { items: PanelDataItem[] }) => void
+    const pending = new Promise<{ items: PanelDataItem[] }>((resolve) => {
+      finishInventory = resolve
+    })
+    const getInventory = vi
+      .spyOn(panel, 'apiPanelData')
+      .mockResolvedValueOnce({ items: inventory })
+      .mockReturnValueOnce(pending)
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue(preview)
+    const client = renderDataPanel()
+
+    expect(await screen.findByLabelText('管理员密码')).toBeInTheDocument()
+    void client.invalidateQueries({ queryKey: ['panel-data'] })
+    await waitFor(() => expect(getInventory).toHaveBeenCalledTimes(2))
+
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '开始迁移' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下载完整备份' })).toBeDisabled()
+
+    finishInventory({ items: inventory })
+    expect(await screen.findByLabelText('管理员密码')).toBeInTheDocument()
+  })
+
+  it('重新清点失败时不沿用缓存授权，重试清空确认输入并保留存档选择', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(panel, 'apiPanelData')
+      .mockResolvedValueOnce({ items: inventory })
+      .mockRejectedValueOnce(new Error('模拟刷新失败'))
+      .mockResolvedValue({ items: inventory })
+    vi.spyOn(panel, 'apiRemovalPreview').mockResolvedValue(preview)
+    const client = renderDataPanel()
+    await user.type(await screen.findByLabelText('管理员密码'), 'mock-input')
+    await user.click(screen.getByLabelText(/保留存档与备份/))
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['panel-data'] })
+    })
+    const [retry] = await screen.findAllByRole('button', { name: '重试数据清单' })
+    expect(screen.queryByLabelText('管理员密码')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下载完整备份' })).toBeDisabled()
+    await user.click(retry!)
+    expect(await screen.findByLabelText('管理员密码')).toHaveValue('')
+    expect(screen.getByLabelText(/保留存档与备份/)).toBeChecked()
+  })
+})
 
 describe('危险区面板', () => {
   it('三个意图各自独立成块，不合并成一个「卸载」', () => {
@@ -85,11 +341,32 @@ describe('危险区面板', () => {
     expect(screen.queryByText(/取消开机自启/)).not.toBeInTheDocument()
   })
 
-  it('没有任何数据时如实说「不会丢失存档」，不虚报', () => {
-    render(<DangerZonePanel {...baseProps({ items: [item(), item({ key: 'backups' })] })} />)
-    expect(screen.getByText(/当前没有任何服务器或备份数据/)).toBeInTheDocument()
-    // 空目录不能列进「将被删除的数据」
-    expect(screen.queryByText('服务器与存档')).not.toBeInTheDocument()
+  it('清点为零仍列出目录和处置方式，不承诺数据不会丢失', () => {
+    const emptyItems = [
+      item({ path: '/opt/demo/var/servers' }),
+      item({ key: 'data', label: '面板数据库', path: '/opt/demo/var/data' }),
+      item({ key: 'backups', path: '/opt/demo/var/backups' }),
+    ]
+    render(<DangerZonePanel {...baseProps({ items: emptyItems })} />)
+    expect(screen.getAllByText('0 个文件 · 0 B')).toHaveLength(3)
+    expect(screen.getAllByText(/随安装目录删除/)).toHaveLength(3)
+    expect(screen.queryByText(/安装目录外，不会由本操作删除/)).not.toBeInTheDocument()
+    expect(screen.getByText(/本次清点未查到文件的目录仍会按所选方式处理/)).toBeInTheDocument()
+    expect(screen.getByText(/清点可能不完整.*无法确认时请勿删除/)).toBeInTheDocument()
+    expect(screen.queryByText(/不会丢失存档/)).not.toBeInTheDocument()
+  })
+
+  it('只有数据库文件时不允许导出服务器和备份', () => {
+    render(
+      <DangerZonePanel
+        {...baseProps({
+          items: [item({ key: 'data', label: '面板数据库', entries: 1, bytes: 1024 })],
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '下载完整备份' })).toBeDisabled()
+    expect(screen.getByText(/本次未查到可导出的服务器或备份文件/)).toBeInTheDocument()
+    expect(screen.getByText(/1 个文件 · 1.0 KB/)).toBeInTheDocument()
   })
 
   it('有数据时逐项列出文件数与体积（用户据此判断存档在不在）', () => {
@@ -222,7 +499,7 @@ describe('危险区面板', () => {
       await user.type(screen.getByLabelText('管理员密码'), 'pw')
       await user.type(screen.getByLabelText(/输入「彻底删除」以确认/), '彻底删除')
       await user.click(screen.getByLabelText(/保留存档与备份/))
-      await user.click(screen.getByRole('button', { name: /彻底删除面板/ }))
+      await user.click(screen.getByRole('button', { name: '只删除面板程序' }))
       expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ keepData: true }))
     })
 
@@ -233,7 +510,7 @@ describe('危险区面板', () => {
       expect(screen.getByLabelText(/保留存档与备份/)).toBeChecked()
       await user.type(screen.getByLabelText('管理员密码'), 'pw')
       await user.type(screen.getByLabelText(/输入「彻底删除」以确认/), '彻底删除')
-      await user.click(screen.getByRole('button', { name: /彻底删除面板/ }))
+      await user.click(screen.getByRole('button', { name: '只删除面板程序' }))
       expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ keepData: true }))
     })
 
@@ -257,17 +534,21 @@ describe('删除进行中的收尾页', () => {
     vi.unstubAllGlobals()
   })
 
-  it('服务消失后显示已删除', async () => {
+  it('连续断线只说明面板不可达；恢复响应后仍能重新核对', async () => {
     vi.useFakeTimers()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.reject(new Error('refused'))),
-    )
+    const probe = vi.fn<() => Promise<Response>>().mockRejectedValue(new Error('refused'))
+    vi.stubGlobal('fetch', probe)
     render(<RemovalProgress baseUrl="http://1.2.3.4:25566" />)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6000)
     })
-    expect(screen.getByText(/面板已删除/)).toBeInTheDocument()
+    expect(screen.getByText('面板连接已断开，无法确认删除结果。')).toBeVisible()
+    expect(screen.queryByText(/面板已删除/)).not.toBeInTheDocument()
+    probe.mockImplementation(async () => new Response('ok'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000)
+    })
+    expect(screen.getByText('尚未确认删除完成')).toBeVisible()
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
@@ -304,9 +585,8 @@ describe('删除进行中的收尾页', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(93_000)
     })
-    expect(screen.getByText('删除没有完成')).toBeInTheDocument()
-    // 必须说清「什么都没删」，否则用户会以为数据已经没了
-    expect(screen.getByText(/你的面板与数据都没有被删除/)).toBeInTheDocument()
+    expect(screen.getByText('尚未确认删除完成')).toBeInTheDocument()
+    expect(screen.getByText(/核对.*数据目录/)).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /重新发起删除/ }))
     expect(onRetry).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
@@ -356,7 +636,7 @@ describe('删除完成后的收尾', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6000)
     })
-    screen.getByText(/面板已删除/)
+    screen.getByText('面板连接已断开，无法确认删除结果。')
     return fetchMock
   }
 
@@ -457,7 +737,7 @@ describe('数据存放位置', () => {
         {...baseProps({
           items: [
             item({
-              path: '/opt/mc-commander/var/servers',
+              path: '/opt/demo/var/servers',
               bytes: 1024 * 1024 * 512,
               freeBytes: 1024 * 1024 * 1024 * 5,
               mountPoint: '/',
@@ -466,15 +746,15 @@ describe('数据存放位置', () => {
         })}
       />,
     )
-    expect(screen.getByText('/opt/mc-commander/var/servers')).toBeInTheDocument()
+    expect(screen.getAllByText('/opt/demo/var/servers')).toHaveLength(2)
     expect(screen.getByText(/所在磁盘剩余/)).toBeInTheDocument()
   })
 
-  it('读不到余量时不显示该行，不虚报为 0', () => {
+  it('读不到余量时显示未知，不虚报为 0', () => {
     // freeBytes = -1 是「读不到」的约定值；把它当 0 会显示「剩余 0 B」，
     // 用户会据此判断磁盘已满并去做无谓的清理
     render(<DangerZonePanel {...baseProps({ items: [item({ freeBytes: -1 })] })} />)
-    expect(screen.queryByText(/所在磁盘剩余/)).not.toBeInTheDocument()
+    expect(screen.getByText('所在磁盘剩余 未知')).toBeInTheDocument()
     // 只禁「剩余 0 B」这一种：体积本身为 0 时显示「0 B」是正确的
     expect(screen.queryByText(/剩余\s*0 B/)).not.toBeInTheDocument()
   })

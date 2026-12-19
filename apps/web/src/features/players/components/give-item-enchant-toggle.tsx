@@ -10,11 +10,13 @@ import { Switch } from '@/components/ui/switch'
 
 export function EnchantToggle({
   label,
+  descriptionId,
   on,
   disabled,
   onToggle,
 }: {
   label: string
+  descriptionId?: string
   on: boolean
   disabled?: boolean
   onToggle: () => void
@@ -22,13 +24,12 @@ export function EnchantToggle({
   return (
     <Switch
       aria-label={label}
+      aria-describedby={descriptionId}
       checked={on}
       disabled={disabled}
       onCheckedChange={onToggle}
       className={cn(
-        // 附魔语义色（紫）：基座默认走 primary（= 品牌绿），附魔是「属性」不是「品牌/健康」，
-        // 紫色是它在全站的既有语义色（tone.ts 的 purple 档）
-        on && 'data-checked:bg-mcs-purple-bg-subtle data-checked:border-mcs-purple-border',
+        on && 'data-checked:bg-mcs-purple-bg-subtle data-checked:border-mcs-purple-fg',
         '[&_[data-slot=switch-thumb]]:data-checked:bg-mcs-purple-fg',
       )}
     />

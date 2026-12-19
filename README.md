@@ -33,6 +33,7 @@
 
 1. **在 Bash 中运行官方安装脚本**。命令先锁定 GitHub 已公开的版本；下载不完整时不会执行 `sudo`。
 
+<!-- mcs-install:linux -->
 ```bash
 repo=wyyfzb/mc-commander
 work=$(mktemp -d) &&
@@ -50,7 +51,7 @@ sudo VERSION="$tag" bash "$installer"
 ```
 
 2. **等它跑完**：脚本会装系统依赖、下载代码、注册并启动系统服务，最后打印面板地址与一次性 `SETUP_TOKEN`。
-3. **打开地址**：浏览器访问面板地址，按向导设置管理员密码，把 `SETUP_TOKEN` 粘进去（用后即作废）。
+3. **打开地址**：浏览器访问面板地址，粘贴一次性 `SETUP_TOKEN`，输入并确认管理员密码。设密成功后令牌作废。
 
 > **云服务器还需在控制台安全组放行 25566/TCP**——脚本只处理系统防火墙，云平台那一层它碰不到。打不开时按[常见问题](#常见问题)第一条排查。
 
@@ -65,7 +66,7 @@ sudo VERSION="$tag" bash "$installer"
 ## 第一次使用
 
 1. **进面板**：浏览器打开部署输出里的地址（形如 `http://<公网 IP>:25566`）。打不开先按[常见问题](#常见问题)第一条排查。
-2. **设密**：首次进入是设置向导，设置管理员密码并确认，再把部署输出里的 `SETUP_TOKEN` 粘进去。设密成功后令牌立即作废，之后只用密码登录。
+2. **设密**：按提示粘贴部署输出中的 `SETUP_TOKEN`，输入并确认管理员密码。设密成功后令牌立即作废，以后用密码登录；如已开启两步验证，还需验证码或恢复码。
 3. **创建服务器**：侧栏「服务器」→ 右上「部署新服务器」，选服务端类型（Vanilla / Paper / Fabric / Forge / Purpur）、MC 版本、服务器名称与内存，最后一步勾选 EULA 同意。
 4. **启动**：勾了 EULA，面板会自动启动服务器；没勾就回服务器列表点「启动」，按提示同意后开服。首次启动要生成世界，等卡片显示「已就绪」再连服。
 5. **连服**：面板顶栏会显示这台服务器的「地址:端口」，把它发给玩家在游戏里添加即可。端口在 25567–25666 之间由面板按服务器分配，和面板自己的 25566 不是一回事。
@@ -229,7 +230,22 @@ npm start
 
 ### Windows / macOS
 
-实验性支持：官方脚本与发布包面向 Linux，需按上面的手动部署自行构建前端产物、没有服务托管（Windows 建议 WSL2）。macOS 自带 rsync 是 openrsync，硬链接去重未验证；`brew install rsync` 后用 `RSYNC_BIN` 指向 GNU rsync 可恢复增量快照。
+Windows 与 macOS 为实验性支持，需自行构建，没有服务托管。Windows 可在支持 systemd 的 WSL2 里按「快速开始」安装，也可安装 Node.js 24+ 和 PowerShell 7，下载并解压仓库源码，在**仓库根目录**打开 PowerShell 7，运行以下命令：
+
+<!-- mcs-install:windows -->
+```powershell
+npm ci --ignore-scripts &&
+node -e "new (require('better-sqlite3'))(':memory:').close()" &&
+npm run build -w apps/schemas &&
+npm run build -w apps/web &&
+New-Item -ItemType Directory -Force apps/server/public -ErrorAction Stop | Out-Null &&
+Copy-Item apps/web/dist/* apps/server/public/ -Recurse -Force -ErrorAction Stop &&
+npm start -w apps/server
+```
+
+启动后在本机打开 `http://localhost:25566`。默认配置只监听本机，首次启动会在 `apps/server/` 下生成 `.env`。需要自定义配置时，请在首次启动前将 `apps/server/.env.example` 复制为 `apps/server/.env` 并按说明编辑，勿覆盖已有配置。
+
+macOS 按「手动部署」操作。系统自带的 rsync 是 openrsync，硬链接去重未验证；`brew install rsync` 后用 `RSYNC_BIN` 指向 GNU rsync 可恢复增量快照。
 
 ### 环境变量
 

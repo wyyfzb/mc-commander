@@ -1,13 +1,4 @@
-/**
- * PlayerTable 响应式形态
- * 三段各自锁住：
- * - 表格区 <640px：整表转行式卡片（横向溢出下 10 列无论如何都读不全），保留勾选、全选、操作菜单
- * - 表格区 <1016px：表格裁到核心列（选择/玩家/状态/操作），次级列不再横向溢出把勾选框与玩家名推出视野
- * - 表格区 ≥1016px：维持完整 10 列（默认不测量即宽屏态）
- * 列数判据是**表格区实宽**（useContainerWidth）而非视口：侧栏折叠差 152px、详情面板内联再借走
- * 436px，同一视口下表格区能差出六百多 px。这里用可控 ResizeObserver mock 直接喂宽度。
- * mock 数据为结构占位（虚构玩家 Steve），严禁真实玩家/服务器信息
- */
+/** 卡片按视口切换；表格列数用 ResizeObserver 注入的实宽判定。 */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -47,7 +38,7 @@ function makePlayer(overrides: Partial<Player> = {}): Player {
     dimension: 'overworld',
     armor: null,
     xpProgress: null,
-    ping: null,
+    ping: 35,
     isSleeping: false,
     isAfk: false,
     isFlying: false,
@@ -129,7 +120,6 @@ function setup(players: Player[]) {
   const onOpenDetail = vi.fn()
   const onOpenBan = vi.fn()
   const onAction = vi.fn<(req: PlayerActionRequest) => Promise<void>>().mockResolvedValue(undefined)
-  const onKicked = vi.fn()
   render(
     <TooltipProvider>
       <Toaster />
@@ -138,15 +128,16 @@ function setup(players: Player[]) {
         isLoading={false}
         totalCount={players.length}
         onClearFilter={vi.fn()}
-        isRconConnected
+        hasLatencyData={players.some((p) => p.ping != null)}
         onOpenDetail={onOpenDetail}
         onOpenBan={onOpenBan}
         onAction={onAction}
-        onKicked={onKicked}
+        listWriteDisabledReason={undefined}
+        commandWriteDisabledReason={undefined}
       />
     </TooltipProvider>,
   )
-  return { onOpenDetail, onOpenBan, onAction, onKicked }
+  return { onOpenDetail, onOpenBan, onAction }
 }
 
 describe('PlayerTable · 响应式形态', () => {
@@ -161,7 +152,7 @@ describe('PlayerTable · 响应式形态', () => {
     const card = screen.getByRole('listitem')
     // 姓名与徽标都在卡片内（不是被截断的表格单元格）；字号档由 e2e 锁（jsdom 不算样式）
     expect(card).toHaveTextContent('Steve')
-    expect(within(card).getByLabelText('OP')).toBeInTheDocument()
+    expect(within(card).getByText('OP')).toBeInTheDocument()
     expect(card).toHaveTextContent('白名单')
     expect(screen.getByRole('checkbox', { name: '选择 Steve' })).toBeInTheDocument()
     // 表头消失后「全选当前页」入口仍在（与表格表头同标签同口径）
@@ -171,7 +162,29 @@ describe('PlayerTable · 响应式形态', () => {
     expect(onOpenDetail).not.toHaveBeenCalled()
   })
 
-  it('<640px：卡片态行内菜单与表格共用同一套操作（可逆项直执）', async () => {
+  it.each([375, 1191])('%ipx：空 UUID 也能逐人勾选、全选、反选和清空', async (width) => {
+    if (width < 640) restoreMedia = mockBreakpoints([CARD_LAYOUT_QUERY])
+    restoreObserver = mockTableWidth(width)
+    usePlayersUiStore.setState({ selectedUuids: [] })
+    const user = userEvent.setup()
+    setup([makePlayer({ uuid: '' }), makePlayer({ name: 'Alex', uuid: '' })])
+    const select = (name: string) => screen.getByRole('checkbox', { name })
+    await user.click(select('选择 Steve'))
+    expect(select('选择 Steve')).toBeChecked()
+    expect(select('选择 Alex')).not.toBeChecked()
+    expect(select('全选当前页')).toBePartiallyChecked()
+    expect(usePlayersUiStore.getState().selectedUuids).toEqual(['name:Steve'])
+    await user.click(select('全选当前页'))
+    expect(select('选择 Alex')).toBeChecked()
+    expect(select('全选当前页')).toBeChecked()
+    await user.click(select('选择 Steve'))
+    expect(usePlayersUiStore.getState().selectedUuids).toEqual(['name:Alex'])
+    await user.click(select('全选当前页'))
+    await user.click(select('全选当前页'))
+    expect(usePlayersUiStore.getState().selectedUuids).toEqual([])
+  })
+
+  it('<640px：卡片菜单设为 OP 先核对玩家，确认后仅提交一次', async () => {
     restoreMedia = mockBreakpoints([CARD_LAYOUT_QUERY])
     restoreObserver = mockTableWidth(375)
     usePlayersUiStore.setState({ selectedUuids: [] })
@@ -180,7 +193,13 @@ describe('PlayerTable · 响应式形态', () => {
 
     await user.click(screen.getByRole('button', { name: 'Steve 操作菜单' }))
     await user.click(await screen.findByRole('menuitem', { name: '设为 OP' }))
-    expect(onAction).toHaveBeenCalledWith({ kind: 'op', playerName: 'Steve' })
+    expect(onAction).not.toHaveBeenCalled()
+    const dialog = await screen.findByRole('dialog', { name: '确认设为 OP' })
+    expect(dialog).toHaveTextContent(/Steve.*管理员/)
+    await user.click(within(dialog).getByRole('button', { name: '设为 OP' }))
+    expect(onAction).toHaveBeenCalledExactlyOnceWith({ kind: 'op', playerName: 'Steve' })
+    expect(await screen.findByText('已设置 Steve 为 OP')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
   })
 
   it('<640px：卡片勾选写入选中集（批量条依赖同一 store）', async () => {
@@ -201,10 +220,10 @@ describe('PlayerTable · 响应式形态', () => {
     setup([makePlayer()])
 
     expect(await screen.findByRole('table')).toBeInTheDocument()
-    for (const label of ['玩家', '状态']) {
+    for (const label of ['玩家', '当前状态']) {
       expect(screen.getByRole('columnheader', { name: label })).toBeInTheDocument()
     }
-    for (const label of ['模式', '维度', '坐标', '延迟', '在线时长', '总时长']) {
+    for (const label of ['模式', '所在位置', '延迟', '本次在线', '累计游戏']) {
       expect(screen.queryByRole('columnheader', { name: label })).toBeNull()
     }
     expect(screen.getByRole('checkbox', { name: '选择 Steve' })).toBeInTheDocument()
@@ -217,9 +236,9 @@ describe('PlayerTable · 响应式形态', () => {
     expect(await screen.findByRole('table')).toBeInTheDocument()
 
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: /显示全部列（已隐藏 6 列/ }))
+    await user.click(screen.getByRole('button', { name: /显示全部列（已隐藏 5 列/ }))
 
-    for (const label of ['模式', '维度', '坐标', '延迟', '在线时长', '总时长']) {
+    for (const label of ['模式', '所在位置', '延迟', '本次在线', '累计游戏']) {
       expect(screen.getByRole('columnheader', { name: label })).toBeInTheDocument()
     }
     // 展开后不再谎报「已隐藏」，按钮翻回收起入口
@@ -232,7 +251,7 @@ describe('PlayerTable · 响应式形态', () => {
     setup([makePlayer()])
 
     expect(await screen.findByRole('table')).toBeInTheDocument()
-    for (const label of ['玩家', '模式', '维度', '坐标', '状态', '延迟', '在线时长', '总时长']) {
+    for (const label of ['玩家', '当前状态', '所在位置', '模式', '延迟', '本次在线', '累计游戏']) {
       expect(screen.getByRole('columnheader', { name: label })).toBeInTheDocument()
     }
   })
@@ -242,7 +261,7 @@ describe('PlayerTable · 响应式形态', () => {
     setup([makePlayer()])
 
     expect(await screen.findByRole('table')).toBeInTheDocument()
-    for (const label of ['模式', '维度', '坐标', '延迟', '在线时长', '总时长']) {
+    for (const label of ['模式', '所在位置', '延迟', '本次在线', '累计游戏']) {
       expect(screen.getByRole('columnheader', { name: label })).toBeInTheDocument()
     }
   })

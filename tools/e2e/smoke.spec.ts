@@ -21,14 +21,21 @@ async function setupConnection(page: Page) {
   })
 }
 
-async function controlBorderContrast(control: Locator) {
-  return control.evaluate((el) => {
+async function controlContrast(
+  control: Locator,
+  part: 'border' | 'text' | 'outline' | 'fill' = 'border',
+) {
+  return control.evaluate(async (el, part) => {
+    // reducedMotion 仍有一次样式过渡；在下一次绘制之后取合成色。
+    const view = el.ownerDocument.defaultView!
+    await new Promise<void>((resolve) =>
+      view.requestAnimationFrame(() => view.requestAnimationFrame(() => resolve())),
+    )
     const style = getComputedStyle(el)
-    let host = el.parentElement
-    while (host && getComputedStyle(host).backgroundColor === 'rgba(0, 0, 0, 0)') {
-      host = host.parentElement
+    const surfaces: string[] = []
+    for (let host = el.parentElement; host; host = host.parentElement) {
+      surfaces.unshift(getComputedStyle(host).backgroundColor)
     }
-    if (!host) throw new Error('控件缺少实底宿主')
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
     const ctx = canvas.getContext('2d')!
@@ -43,13 +50,83 @@ async function controlBorderContrast(control: Locator) {
       })
       return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
     }
-    fill(getComputedStyle(host).backgroundColor)
+    surfaces.forEach(fill)
+    if (ctx.getImageData(0, 0, 1, 1).data[3] !== 255) throw new Error('控件缺少实底宿主')
+    // 负偏移的焦点环画在控件内，紧邻的是选中面，而非外层面板。
+    if (part === 'text' || (part === 'outline' && parseFloat(style.outlineOffset) < 0)) {
+      fill(style.backgroundColor)
+    }
     const surface = luminance()
-    if (style.backgroundClip === 'border-box') fill(style.backgroundColor)
-    fill(style.borderTopColor)
-    const edge = luminance()
-    return (Math.max(surface, edge) + 0.05) / (Math.min(surface, edge) + 0.05)
+    if (part === 'border') {
+      if (!parseFloat(style.borderTopWidth)) return 1
+      if (style.backgroundClip === 'border-box') fill(style.backgroundColor)
+      fill(style.borderTopColor)
+    } else if (part === 'outline') {
+      if (style.outlineStyle === 'none' || parseFloat(style.outlineWidth) < 2) return 1
+      fill(style.outlineColor)
+    } else {
+      fill(part === 'text' ? style.color : style.backgroundColor)
+    }
+    const ink = luminance()
+    return (Math.max(surface, ink) + 0.05) / (Math.min(surface, ink) + 0.05)
+  }, part)
+}
+
+async function openControls(page: Page, theme: string, route: string) {
+  await setupConnection(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript((theme) => {
+    localStorage.setItem('mcs-ui-preferences', JSON.stringify({ state: { theme }, version: 0 }))
+  }, theme)
+  await page.goto(route)
+  await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+}
+
+function targetSize(control: Locator) {
+  return control.evaluate((el) => {
+    const { width, height } = el.getBoundingClientRect()
+    return Math.min(width, height)
   })
+}
+
+// 圆角会裁掉盒子的四角，伪元素则可在盒外接收点击；实测中心 24×24 的边缘像素。
+async function expectHitArea(control: Locator, label: string) {
+  // 表格重建列时节点会被替换；试点击会重新定位并等到目标可操作，不触发动作。
+  await control.click({ trial: true })
+  const misses = await control.evaluate((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    const offsets = [-11.5, 0, 11.5]
+    return offsets.flatMap((dx) =>
+      offsets
+        .filter(
+          (dy) => !el.contains(document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy)),
+        )
+        .map((dy) => [dx, dy]),
+    )
+  })
+  expect.soft(misses, `${label}未命中偏移`).toEqual([])
+}
+
+async function expectKeyboardFocus(control: Locator, label: string) {
+  await expect(control).toBeFocused()
+  expect.soft(await controlContrast(control, 'outline'), `${label}焦点`).toBeGreaterThanOrEqual(3)
+}
+
+async function expectSelectedHover(control: Locator, label: string) {
+  const border = await controlContrast(control)
+  const surface = await control.evaluate((el) => getComputedStyle(el).backgroundColor)
+  expect.soft(border, `${label}选中边界`).toBeGreaterThanOrEqual(3)
+  await control.hover()
+  expect.soft(await controlContrast(control), `${label}悬停加强边界`).toBeGreaterThan(border)
+  expect
+    .soft(await controlContrast(control, 'text'), `${label}悬停文字`)
+    .toBeGreaterThanOrEqual(4.5)
+  expect
+    .soft(
+      await control.evaluate((el) => getComputedStyle(el).backgroundColor),
+      `${label}保留选中底色`,
+    )
+    .toBe(surface)
 }
 
 test.describe('冒烟', () => {
@@ -61,30 +138,170 @@ test.describe('冒烟', () => {
     const input = page.getByLabel('面板地址')
     const select = page.getByRole('combobox', { name: '界面主题' })
     await expect(input).toBeVisible()
-    await expect.soft(await controlBorderContrast(input), '面板地址').toBeGreaterThanOrEqual(3)
-    await expect.soft(await controlBorderContrast(select), '界面主题').toBeGreaterThanOrEqual(3)
+    await expect.soft(await controlContrast(input), '面板地址').toBeGreaterThanOrEqual(3)
+    await expect.soft(await controlContrast(select), '界面主题').toBeGreaterThanOrEqual(3)
 
     await page.goto('/dashboard')
     const textarea = page.getByLabel('公告内容')
     await expect(textarea).toBeVisible()
-    await expect.soft(await controlBorderContrast(textarea), '公告内容').toBeGreaterThanOrEqual(3)
+    await expect.soft(await controlContrast(textarea), '公告内容').toBeGreaterThanOrEqual(3)
 
     await page.keyboard.press('Control+k')
     const search = page.getByPlaceholder('输入页面名称或命令…')
     await expect(search).toBeFocused()
     // 命令面板把键盘焦点留在输入框；单独测量无焦点时的外边界。
-    await search.evaluate(async (el: HTMLInputElement) => {
-      el.blur()
-      const view = el.ownerDocument.defaultView
-      if (!view) return
-      await new Promise<void>((resolve) =>
-        view.requestAnimationFrame(() => view.requestAnimationFrame(() => resolve())),
-      )
-    })
+    await search.blur()
     const group = search.locator('xpath=ancestor::*[@data-slot="input-group"]')
     await expect(search).not.toBeFocused()
-    await expect.soft(await controlBorderContrast(group), '命令搜索').toBeGreaterThanOrEqual(3)
+    await expect.soft(await controlContrast(group), '命令搜索').toBeGreaterThanOrEqual(3)
   })
+  for (const theme of ['dark', 'light']) {
+    test(`控件状态（${theme}）：备份入口、日期错误与审计筛选`, async ({ page }) => {
+      // 仅清空当前实例的备份列表，显示空态里的配置入口。
+      await page.route('**/api/v1/instances/*/backups?*', async (route) => {
+        const response = await route.fetch()
+        await route.fulfill({ response, json: { ...(await response.json()), data: [] } })
+      })
+      await openControls(page, theme, '/backups')
+      const outline = page.getByRole('button', { name: '立即备份' })
+      await outline.hover()
+      expect.soft(await controlContrast(outline), '悬停描边').toBeGreaterThanOrEqual(3)
+      const link = page.getByRole('button', { name: '配置定时备份' })
+      expect.soft(await controlContrast(link, 'text'), '空态链接').toBeGreaterThanOrEqual(4.5)
+
+      await page.goto('/audit')
+      const date = page.getByLabel('开始日期')
+      await date.fill('20260231')
+      await expect(date).toHaveAttribute('aria-invalid', 'true')
+      expect
+        .soft(await controlContrast(date, 'outline'), '非法日期的焦点')
+        .toBeGreaterThanOrEqual(3)
+      const tab = page.getByRole('tab', { name: '命令历史' })
+      expect.soft(await controlContrast(tab, 'text'), '未选中的标签').toBeGreaterThanOrEqual(4.5)
+      expect.soft(await targetSize(tab), '标签命中区').toBeGreaterThanOrEqual(24)
+      await expectHitArea(tab, '标签')
+      const order = page.getByRole('radio', { name: '最新优先', checked: true })
+      await expectSelectedHover(order, '排序')
+      const current = page.getByRole('tab', { name: '审计日志', selected: true })
+      expect.soft(await controlContrast(current), '选中标签边界').toBeGreaterThanOrEqual(3)
+      await current.press('ArrowRight')
+      await expectKeyboardFocus(tab, '标签')
+    })
+
+    test(`控件状态（${theme}）：卡面悬停、开关和终端复制`, async ({ page }) => {
+      await openControls(page, theme, '/tasks')
+      const ghost = page.getByRole('button', { name: '每日自动重启 编辑' })
+      await ghost.hover()
+      expect.soft(await controlContrast(ghost, 'fill'), '卡面上的悬停反馈').toBeGreaterThan(1.1)
+      const toggle = page.getByRole('switch', { name: '每日自动重启 启用开关' })
+      const thumb = toggle.locator('[data-slot="switch-thumb"]')
+      expect.soft(await controlContrast(thumb, 'fill'), '开关柄与轨道').toBeGreaterThanOrEqual(3)
+      await expectHitArea(toggle, '开关')
+      await page.getByRole('button', { name: '每半小时自动公告 立即执行' }).click()
+      const copy = page.getByRole('button', { name: '复制命令' })
+      await copy.hover()
+      expect.soft(await controlContrast(copy, 'text'), '终端复制图标').toBeGreaterThanOrEqual(3)
+      expect.soft(await targetSize(copy), '复制命令命中区').toBeGreaterThanOrEqual(24)
+      await expectHitArea(copy, '复制命令')
+      await page.getByRole('button', { name: '取消', exact: true }).press('Shift+Tab')
+      await expectKeyboardFocus(copy, '终端复制')
+    })
+
+    test(`控件状态（${theme}）：选中与键盘焦点互不覆盖`, async ({ page }) => {
+      await openControls(page, theme, '/settings/device')
+      const select = page.getByRole('combobox', { name: '界面主题' })
+      await select.press('Enter')
+      const selected = page.getByRole('option', { name: theme === 'light' ? '亮色' : '暗色' })
+      await expectKeyboardFocus(selected, '下拉选中项')
+      const focusedFill = await selected.evaluate((el) => getComputedStyle(el).backgroundColor)
+      await page.keyboard.press('Home')
+      await expectKeyboardFocus(page.getByRole('option', { name: '跟随系统' }), '下拉未选项')
+      expect
+        .soft(await selected.evaluate((el) => getComputedStyle(el).backgroundColor), '下拉选中底色')
+        .toBe(focusedFill)
+
+      await page.goto('/world')
+      await expectSelectedHover(
+        page.getByRole('button', { name: '全部', exact: true, pressed: true }),
+        '分类',
+      )
+      const search = page.getByRole('textbox', { name: '搜索属性' })
+      await search.fill('level')
+      await search.press('Tab')
+      const clear = page.getByRole('button', { name: '清空搜索' })
+      await expectKeyboardFocus(clear, '紧凑清空')
+      await expectHitArea(clear, '紧凑清空')
+
+      await page.goto('/settings/notifications')
+      const radio = page.getByRole('radio', { name: /仅故障/ })
+      await expect(radio).toBeEnabled()
+      await expectHitArea(radio, '单选')
+      await radio.click()
+      await expect(radio).toBeChecked()
+      const dot = radio.locator('[data-slot="radio-group-indicator"]')
+      expect.soft(await controlContrast(dot, 'fill'), '单选标记').toBeGreaterThanOrEqual(3)
+    })
+
+    test(`控件状态（${theme}）：玩家勾选、附魔开关和发放预览`, async ({ page }) => {
+      await openControls(page, theme, '/players')
+      await page.getByPlaceholder('搜索玩家名或 UUID…').fill('Steve')
+      const clear = page.getByRole('button', { name: '清空搜索' })
+      expect.soft(await targetSize(clear), '清空搜索命中区').toBeGreaterThanOrEqual(24)
+      await expectHitArea(clear, '清空搜索')
+      await clear.click()
+      // 筛选后表格会随实宽重建列；等另一名玩家返回、目标可操作再取命中点。
+      await expect(page.getByRole('checkbox', { name: '选择 Alex', exact: true })).toBeVisible()
+      const checkbox = page.getByRole('checkbox', { name: '选择 Steve', exact: true })
+      await checkbox.hover()
+      await expectHitArea(checkbox, '复选')
+      await checkbox.check()
+      const all = page.getByRole('checkbox', { name: '全选当前页' })
+      await expect(all).toHaveAttribute('aria-checked', 'mixed')
+      expect.soft(await controlContrast(all, 'text'), '半选标记').toBeGreaterThanOrEqual(3)
+      await checkbox.uncheck()
+      await page.getByRole('button', { name: '查看 Steve 详情' }).click()
+      await page.getByRole('tab', { name: '给予物品' }).click()
+      await page.getByTestId('item-cell-diamond').click()
+      await page.getByPlaceholder(/搜索物品/).fill('钻石剑')
+      await page.getByTestId('item-cell-diamond_sword').click()
+      await page.getByRole('button', { name: '钻石剑 附魔设置' }).click()
+      const enchant = page.getByRole('switch', { name: '锋利 附魔开关' })
+      await enchant.click()
+      await expect(enchant).toBeChecked()
+      await page.mouse.move(0, 0)
+      expect.soft(await controlContrast(enchant), '附魔开关边界').toBeGreaterThanOrEqual(3)
+      await enchant.hover()
+      const thumb = enchant.locator('[data-slot="switch-thumb"]')
+      expect.soft(await controlContrast(thumb, 'fill'), '附魔开关悬停').toBeGreaterThanOrEqual(3)
+      const expand = page.getByRole('button', { name: '等 2 条' })
+      await expand.hover()
+      expect.soft(await controlContrast(expand, 'text'), '展开命令文字').toBeGreaterThanOrEqual(4.5)
+      await expand.click()
+      const collapse = page.getByRole('button', { name: '收起', exact: true })
+      expect
+        .soft(await controlContrast(collapse, 'text'), '收起命令文字')
+        .toBeGreaterThanOrEqual(4.5)
+      await collapse.press('Tab')
+      const copy = page.getByRole('button', { name: '复制命令' })
+      await expectKeyboardFocus(copy, '清单复制')
+      await expectHitArea(copy, '清单复制')
+    })
+
+    test(`控件状态（${theme}）：卡片单选的焦点与滑块命中`, async ({ page }) => {
+      await openControls(page, theme, '/instances?tab=deploy')
+      const vanilla = page.getByRole('radio', { name: /^原版/ })
+      await vanilla.press('Tab')
+      await page.keyboard.press('Shift+Tab')
+      await expect(vanilla).toBeFocused()
+      const card = vanilla.locator('xpath=ancestor::label')
+      expect.soft(await controlContrast(card, 'outline'), '单选卡片焦点').toBeGreaterThanOrEqual(3)
+      await page.goto('/instances')
+      await page.getByRole('button', { name: 'E2E 演示服务器 操作菜单' }).click()
+      await page.getByRole('menuitem', { name: '服务器设置' }).click()
+      await expectHitArea(page.getByRole('slider', { name: '内存分配' }), '滑块')
+    })
+  }
+
   test('强制颜色：Tab 聚焦表单与命令搜索时仍有轮廓', async ({ page }) => {
     await setupConnection(page)
     await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' })

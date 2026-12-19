@@ -20,7 +20,7 @@ export interface MinecraftItem {
 
 /** 全名（含 minecraft: 前缀），用于 give 命令 */
 export function fullItemId(id: string): string {
-  return `minecraft:${id}`
+  return id.includes(':') ? id : `minecraft:${id}`
 }
 
 /**

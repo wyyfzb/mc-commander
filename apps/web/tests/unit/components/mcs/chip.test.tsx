@@ -31,6 +31,7 @@ describe('Chip', () => {
     render(<Chip onClick={() => {}}>模板</Chip>)
     const btn = screen.getByRole('button', { name: '模板' })
     expect(btn).not.toHaveAttribute('aria-pressed')
+    expect(btn).toHaveClass('border-mcs-border-default')
   })
 
   it('role=radio 选中 → 单选语义，不再输出 aria-pressed（两套语义互斥）', () => {

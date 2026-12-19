@@ -1,87 +1,142 @@
-/**
- * 面板级偏好的内存副本（跨设备一致的配置）。
- *
- * 为什么要有这一层：偏好由多个互不相关的部件消费（仪表盘输入框、公告卡、
- * 礼包弹窗、传送标签页、设置页开关），其中通知开关还在 WS 事件热路径上
- * 以 getState() 同步读取。让它们各自发请求既不现实（每处都要 loading 态），
- * 也会在同一份数据上并存多份副本。故启动时拉一次，之后只读内存。
- *
- * 未拉取完成前读到的是默认值——与「从未配置过」同义，不是错误态：
- * 面板每次打开都会拉，用户看到的差异最多一瞬。
- */
 import { create } from 'zustand'
-import type { PanelPreferences } from '@mc-commander/schemas'
+import {
+  PANEL_PREFERENCE_KEYS,
+  panelPreferencesPatchSchema,
+  panelPreferencesSchema,
+  type PanelPreferences,
+  type PanelPreferencesPatch,
+} from '@mc-commander/schemas'
+import { ApiError, NetworkError } from '@/api/client'
+import { getFriendlyErrorText } from '@/api/errors'
 import { apiGetPreferences, apiPutPreferences } from '@/api/preferences'
 import { useConnectionStore } from '@/stores/connection'
 
 interface PanelPreferencesState {
-  /** 服务端返回的原始快照；null = 尚未拉取 */
+  /** 只发布服务端已确认的快照。null 表示尚未读到，{} 才表示从未配置。 */
   remote: PanelPreferences | null
-  /** 正在写入（供界面禁用对应控件，避免连点覆盖） */
+  loading: boolean
   saving: boolean
-  /** 从服务端拉取全量偏好；失败静默（下次打开面板再拉） */
+  /** 切换面板时使编辑中的目标失效，包含切走又切回同一地址。 */
+  generation: number
   hydrate: () => Promise<void>
-  /** 丢弃内存快照（换面板时先清，避免上一台面板的偏好被当成当前值） */
   reset: () => void
-  /** 写入若干项；乐观更新内存，失败回滚并抛出由调用方提示 */
-  save: (patch: PanelPreferences) => Promise<void>
+  save: (patch: PanelPreferencesPatch) => Promise<void>
 }
 
-function connectionIdentity() {
-  const { baseUrl, apiKey } = useConnectionStore.getState()
-  return `${baseUrl}|${apiKey}`
+class PreferenceError extends Error {}
+
+export function preferenceSaveError(error: unknown): string {
+  if (error instanceof PreferenceError) return error.message
+  if (error instanceof ApiError) return getFriendlyErrorText(error)
+  if (error instanceof NetworkError) return `${error.message}，请核对后重试。`
+  return '无法确认是否已保存，请检查面板连接后重试。'
 }
 
-export const usePanelPreferencesStore = create<PanelPreferencesState>()((set, get) => ({
-  remote: null,
-  saving: false,
+type Connection = ReturnType<typeof useConnectionStore.getState>
 
-  hydrate: async () => {
-    const config = useConnectionStore.getState()
-    if (config.status !== 'ready') return
-    const identity = connectionIdentity()
-    try {
-      const data = await apiGetPreferences(config)
-      // 换面板后旧请求才返回：不能把它写进新面板的快照
-      if (connectionIdentity() !== identity) return
-      set({ remote: data })
-    } catch {
-      // 拉取失败保持未拉取状态：调用方按默认值渲染，不打断使用
+function isCurrentPanel(config: Connection) {
+  const { baseUrl, apiKey, status } = useConnectionStore.getState()
+  return config.baseUrl === baseUrl && config.apiKey === apiKey && config.status === status
+}
+
+function snapshot(data: unknown) {
+  const parsed = panelPreferencesSchema.safeParse(data)
+  if (!parsed.success) throw new PreferenceError('无法读取面板返回的偏好，请重新加载后核对。')
+  return parsed.data
+}
+
+function checkedPatch(patch: PanelPreferencesPatch) {
+  const parsed = panelPreferencesPatchSchema.safeParse(patch)
+  if (parsed.success && PANEL_PREFERENCE_KEYS.some((key) => parsed.data[key] !== undefined)) {
+    return parsed.data
+  }
+  const issue = parsed.error?.issues[0]
+  if (issue?.code === 'too_big') {
+    if (issue.origin === 'array') {
+      throw new PreferenceError(`最多保存 ${issue.maximum} 项，请先移除不需要的内容。`)
     }
-  },
+    const field = issue.path.at(-1)
+    const label = field === 'name' ? '名称' : field === 'content' ? '公告文案' : '内容'
+    throw new PreferenceError(`${label}不能超过 ${issue.maximum} 个字符，请缩短后重试。`)
+  }
+  throw new PreferenceError('请检查要保存的内容后重试。')
+}
 
-  reset: () => set({ remote: null, saving: false }),
+export const usePanelPreferencesStore = create<PanelPreferencesState>()((set, get) => {
+  // GET 和 PUT 都返回完整快照，共用序号；重置或开始写入即使旧的读取失效。
+  let revision = 0
+  let loadedFor: Connection | null = null
 
-  save: async (patch) => {
-    // 未拉取完成时拒绝写入：此时内存里没有服务端那份，调用方算出的「新列表」
-    // 是从默认值派生的，写上去会把用户已有的预设整份覆盖掉。宁可提示失败。
-    if (get().remote === null) {
-      throw new Error('偏好尚未加载完成，请稍后重试')
-    }
-    const config = useConnectionStore.getState()
-    const previous = get().remote
-    set({ remote: { ...(previous ?? {}), ...patch }, saving: true })
-    try {
-      const data = await apiPutPreferences(config, patch)
-      set({ remote: data, saving: false })
-    } catch (err) {
-      set({ remote: previous, saving: false })
-      throw err
-    }
-  },
-}))
+  return {
+    remote: null,
+    loading: false,
+    saving: false,
+    generation: 0,
 
-/** 偏好是否已从服务端拉回（false 时写入会被拒绝） */
+    hydrate: async () => {
+      const config = useConnectionStore.getState()
+      if (config.status !== 'ready' || get().saving) return
+      const request = ++revision
+      set({ loading: true })
+      try {
+        const data = await apiGetPreferences(config)
+        if (request !== revision || !isCurrentPanel(config)) return
+        const remote = snapshot(data)
+        loadedFor = config
+        set({ remote })
+      } catch {
+        // 读取失败保留已确认的快照；首次加载失败时由编辑入口提供重试。
+      } finally {
+        if (request === revision) set({ loading: false })
+      }
+    },
+
+    reset: () => {
+      revision++
+      loadedFor = null
+      set({ remote: null, loading: false, saving: false, generation: get().generation + 1 })
+    },
+
+    save: async (input) => {
+      const { remote, saving } = get()
+      if (!remote) throw new PreferenceError('面板偏好尚未加载，请重新加载后重试。')
+      if (saving) throw new PreferenceError('其他面板偏好正在保存，请稍后重试。')
+      const changed = '面板连接已切换，请在当前面板重新核对。'
+      if (loadedFor && !isCurrentPanel(loadedFor)) throw new PreferenceError(changed)
+      const patch = checkedPatch(input)
+      const keys = PANEL_PREFERENCE_KEYS.filter((key) => patch[key] !== undefined)
+      const config = useConnectionStore.getState()
+      const request = ++revision
+      const checkCurrent = () => {
+        if (request !== revision || !isCurrentPanel(config)) throw new PreferenceError(changed)
+      }
+      set({ saving: true, loading: false })
+      try {
+        // 接口按键整项替换，不支持条件写。只核对待写键，其他设备改动无关项不阻塞。
+        const latest = snapshot(await apiGetPreferences(config))
+        checkCurrent()
+        if (keys.some((key) => JSON.stringify(latest[key]) !== JSON.stringify(remote[key]))) {
+          set({ remote: latest })
+          throw new PreferenceError('这项偏好已在别处更改，已加载最新内容。请核对后重试。')
+        }
+        const result = snapshot(await apiPutPreferences(config, patch))
+        checkCurrent()
+        // 契约校验统一了字段顺序；成功信封本身不保证写入项与提交内容一致。
+        if (keys.some((key) => JSON.stringify(result[key]) !== JSON.stringify(patch[key]))) {
+          throw new PreferenceError('面板返回的内容与提交不符，无法确认是否已保存。请核对后重试。')
+        }
+        set({ remote: result })
+      } finally {
+        if (request === revision) set({ saving: false })
+      }
+    },
+  }
+})
+
 export function isPreferenceLoaded(): boolean {
   return usePanelPreferencesStore.getState().remote !== null
 }
 
-/**
- * 同步读取一项偏好，未配置时用兜底值。
- *
- * 同步是有意的：消费方（快捷指令、礼包、传送点）要在渲染期直接派生列表，
- * 异步会让它们各写一套「先空后填」的过渡态，而过渡态本身就是陈旧副本的来源。
- */
 export function readPreference<K extends keyof PanelPreferences>(
   key: K,
   fallback: NonNullable<PanelPreferences[K]>,
@@ -90,10 +145,6 @@ export function readPreference<K extends keyof PanelPreferences>(
   return (value ?? fallback) as NonNullable<PanelPreferences[K]>
 }
 
-/**
- * 写入一项偏好。失败时抛出，由调用方决定是否提示——
- * 这些操作都是用户显式点击触发的，静默失败会让用户以为已经存下。
- */
 export function writePreference<K extends keyof PanelPreferences>(
   key: K,
   value: NonNullable<PanelPreferences[K]>,

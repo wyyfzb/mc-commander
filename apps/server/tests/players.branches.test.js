@@ -210,7 +210,10 @@ describe('Player Routes 分支补测', () => {
       expect(res.body.data.maxHealth).toBe(20);
       expect(res.body.data.hunger).toBe(19);
       expect(res.body.data.xpLevel).toBe(3);
-      expect(instance.getPlayerDetails).toHaveBeenCalledWith('Steve');
+      expect(instance.getPlayerDetails).toHaveBeenCalledWith(
+        'Steve',
+        instance.getAllKnownPlayers().get('Steve')?.uuid,
+      );
     });
 
     it('RCON 失败：回退持久化 playerdata + 合并内存事件（服务端重启后历史不丢）', async () => {

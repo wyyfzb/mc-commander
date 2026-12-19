@@ -12,6 +12,8 @@ import { queryPhase } from '@/lib/query-phase'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
 import { CommandPreview } from '@/components/mcs/command-preview'
+import { TASK_TYPE_LABELS } from '@/lib/mc-deploy'
+import { useInstances } from '@/api/queries'
 import { useServerStore } from '@/stores/server'
 import type { ScheduledTask, TaskCreatePayload } from '@/api/types'
 import { useCreateTask, useDeleteTask, useRunTaskNow, useTasks, useUpdateTask } from './queries'
@@ -24,6 +26,13 @@ import { PageHeader } from '@/components/mcs/page-header'
 
 export function TasksPage() {
   const instanceId = useServerStore((s) => s.instanceId)
+  if (!instanceId) return <InstanceRequiredState />
+  return <InstanceTasks key={instanceId} instanceId={instanceId} />
+}
+
+function InstanceTasks({ instanceId }: { instanceId: string }) {
+  const { data: instances } = useInstances()
+  const serverName = instances?.find((item) => item.id === instanceId)?.name ?? instanceId
 
   // ── 对话框状态 ──
   const [dialogTask, setDialogTask] = useState<ScheduledTask | null>(null)
@@ -55,11 +64,6 @@ export function TasksPage() {
       loadErrorShownRef.current = false
     }
   }, [tasksQuery.isError, tasksQuery.isSuccess, tasksQuery.error])
-
-  // 无服务器门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
-  if (!instanceId) {
-    return <InstanceRequiredState />
-  }
 
   const openCreate = () => {
     setDialogTask(null)
@@ -109,7 +113,9 @@ export function TasksPage() {
     const target = runTarget
     try {
       await runMutation.mutateAsync(target.id)
-      toast.success(`任务 "${target.name}" 已触发执行`)
+      toast.success(`任务 "${target.name}" 已触发执行`, {
+        description: '执行结果请在「编辑」中的最近执行记录核对。',
+      })
       setRunTarget(null)
     } catch (e) {
       toast.error(`执行失败：${getFriendlyErrorText(e)}`)
@@ -212,12 +218,31 @@ export function TasksPage() {
         open={runTarget !== null}
         onOpenChange={(open) => !open && setRunTarget(null)}
         title="确认执行任务"
-        description={`确定要立即执行任务 "${runTarget?.name ?? ''}" 吗？`}
-        confirmText="执行"
+        description="仅执行一次，不会改变定时执行开关。"
+        confirmText="立即执行"
+        danger={runTarget?.type === 'stop' || runTarget?.type === 'restart'}
+        warning={
+          runTarget?.type === 'stop' || runTarget?.type === 'restart'
+            ? '在线玩家将断开连接。'
+            : undefined
+        }
         loading={runMutation.isPending}
         onConfirm={() => void handleRunConfirm()}
       >
-        {runTarget?.command && <CommandPreview command={runTarget.command} />}
+        {runTarget && (
+          <div className="min-w-0 space-y-2 wrap-anywhere text-mcs-sm">
+            <p className="font-semibold">{runTarget.name}</p>
+            <p className="text-mcs-text-muted">
+              {serverName} · {TASK_TYPE_LABELS[runTarget.type]} · 定时执行
+              {runTarget.isEnabled ? '已开启' : '已关闭'}
+            </p>
+            {runTarget.type === 'command' && runTarget.command && (
+              <div className="[&_code]:whitespace-pre-wrap [&_code]:wrap-anywhere">
+                <CommandPreview command={runTarget.command} />
+              </div>
+            )}
+          </div>
+        )}
       </ConfirmDialog>
     </div>
   )

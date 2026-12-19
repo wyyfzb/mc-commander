@@ -7,6 +7,8 @@
  * 经 this 按原型链解析。
  */
 
+import { parseTickMillis } from './perf-parse.js';
+
 /**
  * 取日志行的**消息体**（剥掉 `[时间] [线程/级别]: ` 前缀）。
  *
@@ -86,22 +88,15 @@ export function _parseOutput(text) {
 
   for (const line of lines) {
     const body = logMessageBody(line);
-    const tpsMatch = line.match(/(\d+\.\d+) TPS/);
-    if (tpsMatch) {
-      this.tps = parseFloat(tpsMatch[1]);
-    }
-
-    // MSPT 解析：从 tick query 或 tps 命令输出中提取
-    const msptMatch = line.match(/MSPT\s*(?:mean|max|min)?[\s:=]*(\d+\.\d+)/i);
-    if (msptMatch) {
-      this._mspt = parseFloat(msptMatch[1]);
-    }
-    // 备用格式: "5.0 ms per tick" 或 "tick time: 5.0ms"
-    const msptFallback =
-      line.match(/(\d+\.?\d*)\s*ms\s*per\s*tick/i) ||
-      line.match(/tick\s*time[\s:]+(\d+\.?\d*)\s*ms/i);
-    if (msptFallback) {
-      this._mspt = parseFloat(msptFallback[1]);
+    const tpsMatch = body.match(/^(\d+\.\d+) TPS\b/);
+    if (tpsMatch) this.tps = Number(tpsMatch[1]);
+    if (
+      /^(?:MSPT\b|(?:Average )?(?:time per tick|tick time)\b|\d+(?:\.\d+)?\s*ms per tick\b)/i.test(
+        body,
+      )
+    ) {
+      const mspt = parseTickMillis(body);
+      if (mspt != null) this._mspt = mspt;
     }
 
     const joinMatch = body.match(/^([^\s\]<>[]+) joined the game/);

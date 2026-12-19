@@ -126,6 +126,7 @@ describe('RecentBackupsCard', () => {
     )
     renderCard()
     await waitFor(() => expect(screen.getByText(/备份记录加载失败/)).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: '立即备份' })).toBeDisabled()
 
     await user.click(screen.getByRole('button', { name: '重试' }))
     await waitFor(() => expect(screen.getByText('暂无备份记录')).toBeInTheDocument())

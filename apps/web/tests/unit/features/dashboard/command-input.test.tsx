@@ -59,6 +59,63 @@ describe('CommandInput', () => {
     expect(screen.getByRole('option', { name: /gamemode/ })).toBeInTheDocument()
   })
 
+  it('回车选中补全后收起候选，下一次回车发送，不能重复选中同一项', async () => {
+    renderInput()
+    const input = screen.getByLabelText('服务器命令输入')
+    fireEvent.change(input, { target: { value: '/lis' } })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveValue('/list')
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(input).toHaveValue(''))
+  })
+
+  it('命令在途时不重复发送，回执不会抹掉新草稿', async () => {
+    let resolvePending!: () => void
+    const pending = new Promise<void>((resolve) => {
+      resolvePending = resolve
+    })
+    const posted: string[] = []
+    server.use(
+      http.post('*/api/v1/instances/:id/command', async ({ request }) => {
+        posted.push(((await request.json()) as { command: string }).command)
+        await pending
+        return HttpResponse.json({
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          data: 'done',
+          timestamp: '',
+        })
+      }),
+    )
+    renderInput()
+    const input = screen.getByLabelText('服务器命令输入')
+    fireEvent.change(input, { target: { value: 'list' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.change(input, { target: { value: 'help' } })
+    resolvePending()
+    await waitFor(() => expect(screen.getByRole('button', { name: '发送命令' })).toBeEnabled())
+    expect(posted).toEqual(['list'])
+    expect(input).toHaveValue('help')
+  })
+
+  it('删除快捷指令失败时保留原目标，可在确认框重试', async () => {
+    server.use(http.put('*/api/v1/preferences', () => HttpResponse.error(), { once: true }))
+    renderInput()
+    const target = DEFAULT_COMMAND_PRESETS[0]!
+    fireEvent.click(screen.getByRole('button', { name: '编辑快捷指令' }))
+    fireEvent.click(screen.getByRole('button', { name: `删除 ${target}` }))
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('删除快捷指令失败')
+    expect(screen.getByRole('dialog')).toHaveTextContent(target)
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(usePanelPreferencesStore.getState().remote?.commandPresets).not.toContain(target)
+  })
+
   it('回车发送命令（MSW 拦截 command 端点）', async () => {
     renderInput()
     const input = screen.getByLabelText('服务器命令输入')
@@ -72,33 +129,31 @@ describe('CommandInput', () => {
     renderInput()
     // chip 主体按钮的名称即命令全文（文本内容），tooltip 全文由 Radix Tooltip 提供
     for (const preset of DEFAULT_COMMAND_PRESETS) {
-      const short = preset.length > 26 ? `${preset.slice(0, 24)}...` : preset
-      expect(screen.getByRole('button', { name: short })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: preset })).toBeInTheDocument()
     }
   })
 
   it('删除快捷指令：经二次确认后移除并写入面板偏好', async () => {
     renderInput()
     const target = DEFAULT_COMMAND_PRESETS[0]!
-    const short = target.length > 26 ? `${target.slice(0, 24)}...` : target
     fireEvent.click(screen.getByRole('button', { name: '编辑快捷指令' }))
     fireEvent.click(screen.getByRole('button', { name: `删除 ${target}` }))
     // 确认前不删除（Dialog modal 置背景 aria-hidden，role 查询不可用，用文本断言）
-    expect(screen.getByText(short)).toBeInTheDocument()
+    expect(screen.getByText(target)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^删除$/ }))
-    expect(screen.queryByText(short)).not.toBeInTheDocument()
     // 落点是服务端偏好（换设备一致），不是本机 localStorage
-    await waitFor(() =>
-      expect(usePanelPreferencesStore.getState().remote?.commandPresets).not.toContain(target),
-    )
+    await waitFor(() => {
+      expect(usePanelPreferencesStore.getState().remote?.commandPresets).not.toContain(target)
+      expect(screen.queryByText(target)).not.toBeInTheDocument()
+    })
   })
 
   it('点击 chip 主体仅填充不发送；播放按钮立即发送', async () => {
     renderInput()
     const preset = DEFAULT_COMMAND_PRESETS[0]!
-    const short = preset.length > 26 ? `${preset.slice(0, 24)}...` : preset
-    fireEvent.click(screen.getByRole('button', { name: short }))
+    fireEvent.click(screen.getByRole('button', { name: preset }))
     expect(screen.getByLabelText('服务器命令输入')).toHaveValue(preset)
+    expect(screen.getByLabelText('服务器命令输入')).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: `发送 ${preset}` }))
     await waitFor(() => expect(screen.getByLabelText('服务器命令输入')).toHaveValue(''))
   })
@@ -189,8 +244,8 @@ describe('CommandInput', () => {
     )
     expect(input).toBeEnabled()
     act(() => useCommandBus.getState().overlayRunner?.('say unknown'))
-    await waitFor(() => expect(input).toHaveValue(''))
-    expect(sent).toEqual(['say unknown'])
+    await waitFor(() => expect(sent).toEqual(['say unknown']))
+    expect(input).toHaveValue('say blocked')
   })
 
   describe('命令历史（↑↓）', () => {
@@ -402,8 +457,9 @@ describe('CommandInput', () => {
       fireEvent.change(input, { target: { value: 'say new-preset' } })
       fireEvent.click(screen.getByRole('button', { name: '存为预设' }))
 
-      expect(await screen.findByText('保存快捷指令失败')).toBeInTheDocument()
+      expect(await screen.findByRole('alert')).toHaveTextContent('保存快捷指令失败')
       expect(putCalls).toBe(0)
+      expect(screen.getByRole('button', { name: /重试快捷指令/ })).toBeEnabled()
     })
   })
 

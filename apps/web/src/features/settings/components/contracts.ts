@@ -4,17 +4,10 @@
  */
 
 export interface ConnectionFormProps {
-  /** 'settings'：设置页卡片内紧凑布局；'onboarding'：独立页大布局（标题+副标题） */
+  /** 设置页展示连接状态，独立引导页保存并进入面板。 */
   variant?: 'settings' | 'onboarding'
-  /**
-   * 不渲染自带的外层卡片，只输出字段。
-   * 调用方已用 SettingsSectionCard 提供区块外观时必须置 true——否则页面里会出现
-   * 「区块卡 > 卡片 > 字段」三层同款圆角描边堆叠。与 variant 正交：onboarding
-   * 靠 variant 决定大布局，不需要 bare。
-   */
+  /** 页面已提供表面时只输出字段。 */
   bare?: boolean
-  /** 表单标题层级（默认 h1）：引导页另有页面级 h1，表单须降为 h2，否则同屏两个 h1 */
-  headingAs?: 'h1' | 'h2'
   /** 保存成功回调（settings 页可省略仅 toast；onboarding 用于跳转 /dashboard） */
   onSaved?: () => void
 }

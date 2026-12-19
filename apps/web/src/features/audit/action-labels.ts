@@ -32,6 +32,10 @@ export const ACTION_GROUPS = [
   },
   { group: '任务', actions: ['TASK_CREATE', 'TASK_UPDATE', 'TASK_DELETE', 'TASK_EXECUTE'] },
   { group: '密钥', actions: ['KEY_ROTATE'] },
+  {
+    group: '外部推送',
+    actions: ['WEBHOOK_CREATE', 'WEBHOOK_UPDATE', 'WEBHOOK_DELETE', 'WEBHOOK_TEST'],
+  },
 ] as const
 
 export const ACTION_LABELS: Record<string, string> = {
@@ -58,6 +62,10 @@ export const ACTION_LABELS: Record<string, string> = {
   TASK_DELETE: '删除任务',
   TASK_EXECUTE: '执行任务',
   KEY_ROTATE: '密钥轮换',
+  WEBHOOK_CREATE: '创建外部推送',
+  WEBHOOK_UPDATE: '更新外部推送',
+  WEBHOOK_DELETE: '删除外部推送',
+  WEBHOOK_TEST: '测试外部推送',
 }
 
 /** 平铺分组选项（FilterSelect 消费：value/label/group；label 缺省回退 action 原文） */

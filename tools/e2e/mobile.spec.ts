@@ -17,6 +17,9 @@ async function setupConnection(page: Page) {
 
 test.describe('移动端侧栏抽屉', () => {
   test.use({ viewport: { width: 375, height: 812 } })
+  test.beforeEach(async ({ page }) => {
+    await page.route('https://mc-heads.net/**', (route) => route.abort())
+  })
 
   test('汉堡按钮打开抽屉 → 点击导航项跳转并关闭', async ({ page }) => {
     await setupConnection(page)
@@ -24,11 +27,11 @@ test.describe('移动端侧栏抽屉', () => {
     // 桌面折叠按钮隐藏（md 断点），汉堡可见
     await expect(page.getByRole('button', { name: '打开导航菜单' })).toBeVisible()
     await page.getByRole('button', { name: '打开导航菜单' }).click()
-    await expect(page.getByRole('complementary', { name: '主导航（移动端）' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: '主导航（移动端）' })).toBeVisible()
     await page.getByRole('link', { name: '玩家' }).click()
     await expect(page).toHaveURL(/\/players/)
     // 导航后抽屉关闭
-    await expect(page.getByRole('complementary', { name: '主导航（移动端）' })).toBeHidden()
+    await expect(page.getByRole('dialog', { name: '主导航（移动端）' })).toBeHidden()
   })
 
   test('遮罩点击关闭抽屉', async ({ page }) => {
@@ -36,15 +39,101 @@ test.describe('移动端侧栏抽屉', () => {
     await page.goto('/dashboard')
     await page.getByRole('button', { name: '打开导航菜单' }).click()
     await page.mouse.click(360, 400)
-    await expect(page.getByRole('complementary', { name: '主导航（移动端）' })).toBeHidden()
+    await expect(page.getByRole('dialog', { name: '主导航（移动端）' })).toBeHidden()
   })
 
-  test('顶栏搜索按钮在窄屏仍有可访问名（文案与 kbd 均被 xs 断点隐藏）', async ({ page }) => {
+  test('320px：顶栏可搜索，账户菜单可点击', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 760 })
     await setupConnection(page)
     await page.goto('/dashboard')
-    // <480px 时「搜索或执行命令…」与 Ctrl K 徽标都 display:none，
-    // 图标 aria-hidden → 没有 aria-label 就是无名按钮
-    await expect(page.getByRole('button', { name: '搜索或执行命令', exact: true })).toBeVisible()
+    const banner = page.getByRole('banner')
+
+    await banner.getByRole('button', { name: '查看游戏地址' }).click()
+    const address = page.getByRole('dialog', { name: '游戏地址' })
+    await expect(address.getByRole('button', { name: '复制服务器地址' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(banner.getByRole('button', { name: '查看游戏地址' })).toBeFocused()
+    await banner.getByRole('button', { name: '更多面板操作' }).click()
+    await expect(page.getByRole('menuitem', { name: '切换到亮色主题' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: '登录与密码' })).toBeVisible()
+    await page.getByRole('menuitem', { name: '搜索或执行命令' }).click()
+    await expect(page.getByPlaceholder('输入页面名称或命令…')).toBeVisible()
+    await page.keyboard.press('Escape')
+  })
+
+  test('顶栏搜索与仪表盘视图按各自容器实宽切档', async ({ page }) => {
+    await setupConnection(page)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/dashboard')
+    const bar = page.getByRole('banner')
+    const dashboard = page.getByTestId('dashboard-page')
+    const views = page.getByRole('radiogroup', { name: '仪表盘视图' })
+    const title = page.getByRole('heading', { name: '仪表盘', exact: true })
+    await expect(views).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    for (const target of [511, 512, 513]) {
+      await page.setViewportSize({ width: target, height: 800 })
+      await expect.poll(() => bar.evaluate((el) => el.clientWidth)).toBe(target)
+      await expect(bar.getByRole('button', { name: '搜索或执行命令' })).toHaveCount(
+        target >= 512 ? 1 : 0,
+      )
+    }
+    const contentWidth = () =>
+      dashboard.evaluate((el) => {
+        const style = getComputedStyle(el)
+        return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      })
+    for (const target of [575, 576, 577]) {
+      const initial = target + 32
+      await page.setViewportSize({ width: initial, height: 800 })
+      const delta = target - (await contentWidth())
+      if (delta) await page.setViewportSize({ width: initial + delta, height: 800 })
+      await expect.poll(contentWidth).toBe(target)
+      const heading = (await title.boundingBox())!,
+        switcher = (await views.boundingBox())!
+      expect(switcher.y + switcher.height / 2 < heading.y + heading.height).toBe(target >= 576)
+      expect(await dashboard.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+    }
+  })
+
+  test('390px：满高抽屉圈住键盘焦点，Escape 归还焦点', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    await page.goto('/dashboard')
+    const trigger = page.getByRole('button', { name: '打开导航菜单' })
+    await trigger.press('Enter')
+    const drawer = page.getByRole('dialog', { name: '主导航（移动端）' })
+    await expect(drawer).toHaveCSS('height', '844px')
+    await page.keyboard.press('Shift+Tab')
+    await expect(drawer.getByRole('link', { name: '设置' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+  })
+
+  test('390px：地址与连接状态就绪后，实例名完整且可切换', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    await page.route('**/api/v1/instances', async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      json.data.push({ ...json.data[0], id: 'demo-2', name: '北境探索服务器' })
+      await route.fulfill({ response, json })
+    })
+    await page.route('**/api/v1/instances/demo-2**', (route) =>
+      route.continue({ url: route.request().url().replace('/demo-2', '/e2e-demo') }),
+    )
+    await page.goto('/players')
+    const banner = page.getByRole('banner')
+    await banner.getByRole('button', { name: '查看游戏地址' }).waitFor()
+    await banner.getByText('已连接', { exact: true }).waitFor({ state: 'attached' })
+    await page.evaluate(() => document.fonts.ready)
+    const name = banner.getByText('E2E 演示服务器', { exact: true })
+    expect(
+      await name.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth),
+    ).toBe(true)
+    await banner.getByRole('button', { name: 'E2E 演示服务器' }).click()
+    await page.getByRole('menuitem', { name: '北境探索服务器' }).click()
+    await expect(banner.getByRole('button', { name: '北境探索服务器' })).toBeVisible()
   })
 })
 
@@ -101,7 +190,7 @@ test.describe('侧栏收起态跨断点', () => {
     // 拖窄到移动端 → 桌面侧栏退出布局，抽屉接管
     await page.setViewportSize({ width: 375, height: 812 })
     await page.getByRole('button', { name: '打开导航菜单' }).click()
-    const drawer = page.getByRole('complementary', { name: '主导航（移动端）' })
+    const drawer = page.getByRole('dialog', { name: '主导航（移动端）' })
     await expect(drawer).toBeVisible()
 
     // 展开态链接：带文字（非居中图标化）
@@ -149,7 +238,7 @@ test.describe('仪表盘右栏面板窄屏可达', () => {
     // 本 describe 关掉动效：`mcs-fade-up` 的 opacity/translate 会让盒子在动画期间偏移 10px，
     // 而 Playwright 的 visible 判定不排除 opacity:0；reduced-motion 是应用自身的降级路径
     // （index.css 全局归零 duration），不是伪造状态。
-    await expect(page.getByTestId('server-terminal')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByRole('region', { name: '服务器概况' })).toBeVisible()
     await page.evaluate(() => document.fonts.ready)
     await expect(page.locator('[data-slot="skeleton"]')).toHaveCount(0)
 
@@ -210,10 +299,6 @@ test.describe('仪表盘右栏面板窄屏可达', () => {
   })
 })
 
-/**
- * 仪表盘首屏高度预算（页头紧凑化）：页头必须单行，终端可见高度不得退回旧值。
- * 口径用「页头高 ≤ 页头标题行高的 1.2 倍」——描述换行回标题下方时会立刻翻倍。
- */
 test('1440×600：滚轮能在仪表盘右栏滚到公告输入', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 600 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -260,17 +345,10 @@ test.describe('仪表盘首屏高度预算（1440×900）', () => {
     const terminal = await page.getByTestId('server-terminal').boundingBox()
     expect(terminal).not.toBeNull()
     expect(terminal!.height).toBeGreaterThanOrEqual(400)
-
-    // 顶排三卡紧凑档：内距 12px（紧凑卡档），改回 p-4 时终端高度断言同时变红
-    const cardPadding = await page
-      .getByRole('heading', { name: '资源使用' })
-      .locator('xpath=ancestor::section[1]')
-      .evaluate((el) => getComputedStyle(el).padding)
-    expect(cardPadding).toBe('12px')
   })
 
   /**
-   * 断点口径回归锁：仪表盘栅格按**容器内容宽**切档（`@container` + `@2xl`/`@5xl`），
+   * 断点口径回归锁：仪表盘栅格按**容器内容宽**切档（`@container` + `@3xl`/`@5xl`），
    * 不是视口断点。jsdom 不评估容器查询，这层只能在这里锁——1280/1366 是笔记本常见尺寸，
    * 且侧栏默认展开（容器 = 视口 − 208 − 32 = 1040/1126，均 ≥ @5xl=1024）。
    * 退回视口断点（`xl`=1280）会让 1280–1391 带内丢掉三列与分栏。
@@ -285,8 +363,7 @@ test.describe('仪表盘首屏高度预算（1440×900）', () => {
     // 列数读计算后的 grid-template-columns（不受顶卡 animate-mcs-fade-up 的位移影响，
     // 用 getBoundingClientRect().top 去重会在入场动画期间抖出假值）
     const topCols = await page
-      .getByRole('heading', { name: '资源使用' })
-      .locator('xpath=ancestor::section[1]/parent::*')
+      .getByRole('region', { name: '服务器概况' })
       .evaluate((el) => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length)
     expect(topCols).toBe(3)
 
@@ -300,7 +377,7 @@ test.describe('仪表盘首屏高度预算（1440×900）', () => {
 })
 
 /**
- * 玩家表响应式（形态由表格区实宽决定：10 列合计约 1016px，装不下就裁到核心四列；
+ * 玩家表响应式（形态由表格区实宽决定：全列阈值为 1016px，装不下就裁到核心四列；
  * <640px 视口转卡片）。判据取表格区实宽而非视口——侧栏折叠使同视口下内容宽差 152px。
  * jsdom 不评估布局，故这些阈值只能在这里锁（几何断言）
  */
@@ -322,8 +399,8 @@ test.describe('玩家表中窄屏：裁到核心列', () => {
       await page.goto('/players')
 
       await expect(page.getByRole('columnheader', { name: '玩家' })).toBeVisible()
-      await expect(page.getByRole('columnheader', { name: '状态' })).toBeVisible()
-      for (const label of ['模式', '维度', '坐标', '延迟', '在线时长', '总时长']) {
+      await expect(page.getByRole('columnheader', { name: '当前状态' })).toBeVisible()
+      for (const label of ['模式', '所在位置', '延迟', '本次在线', '累计游戏']) {
         await expect(page.getByRole('columnheader', { name: label })).toHaveCount(0)
       }
 
@@ -345,11 +422,11 @@ test.describe('玩家表中窄屏：裁到核心列', () => {
     })
   }
 
-  test('1280px：完整 10 列（响应式不收窄宽屏）', async ({ page }) => {
+  test('1280px：有延迟读数时显示完整九列', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await setupConnection(page)
     await page.goto('/players')
-    for (const label of ['玩家', '模式', '维度', '坐标', '状态', '延迟', '在线时长', '总时长']) {
+    for (const label of ['玩家', '模式', '所在位置', '当前状态', '延迟', '本次在线', '累计游戏']) {
       await expect(page.getByRole('columnheader', { name: label })).toBeVisible()
     }
   })
@@ -366,8 +443,8 @@ test.describe('玩家表中窄屏：裁到核心列', () => {
     await setupConnection(page)
     await page.goto('/players')
     await expect(page.getByRole('columnheader', { name: '玩家' })).toBeVisible()
-    await expect(page.getByRole('columnheader', { name: '状态' })).toBeVisible()
-    for (const label of ['模式', '维度', '坐标', '延迟', '在线时长', '总时长']) {
+    await expect(page.getByRole('columnheader', { name: '当前状态' })).toBeVisible()
+    for (const label of ['模式', '所在位置', '延迟', '本次在线', '累计游戏']) {
       await expect(page.getByRole('columnheader', { name: label })).toHaveCount(0)
     }
     await expect(page.getByRole('checkbox', { name: '选择 Steve' })).toBeVisible()
@@ -375,13 +452,9 @@ test.describe('玩家表中窄屏：裁到核心列', () => {
     expect(scrollWidth).toBeLessThanOrEqual(clientWidth)
   })
 
-  /**
-   * 折叠侧栏后表格区从 1039 涨到 1191px（同视口下内容宽 +152px）：
-   * 改前 ≤1279 视口一律裁列，1191px 明明装得下 10 列却只给 4 列。
-   * 改后判据是表格区实宽 ≥1016px ⇒ 全列。这条锁的就是「折叠侧栏不该丢列」
-   */
-  test('1279px + 折叠侧栏：表格区 1191px 仍拿全 10 列（不因视口差 1px 裁列）', async ({ page }) => {
-    await page.setViewportSize({ width: 1279, height: 900 })
+  // 同一视口收起侧栏可多出 152px，判据是表格可用宽度。
+  test('1200px + 折叠侧栏：实宽足够时保留完整信息', async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 })
     await setupConnection(page)
     await page.goto('/players')
     await expect(page.getByRole('columnheader', { name: '玩家' })).toBeVisible()
@@ -389,25 +462,19 @@ test.describe('玩家表中窄屏：裁到核心列', () => {
     await page.getByRole('button', { name: '收起侧栏' }).click()
     await expect(page.getByRole('button', { name: '展开侧栏' })).toBeVisible()
 
-    for (const label of ['玩家', '模式', '维度', '坐标', '状态', '延迟', '在线时长', '总时长']) {
+    for (const label of ['玩家', '模式', '所在位置', '当前状态', '延迟', '本次在线', '累计游戏']) {
       await expect(page.getByRole('columnheader', { name: label })).toBeVisible()
     }
     const { scrollWidth, clientWidth } = await playerTableOverflow(page)
     expect(scrollWidth).toBeLessThanOrEqual(clientWidth)
   })
 
-  /**
-   * 详情改成居中弹窗后不再从表格区借宽：1280 视口打开详情前后，表格列数不变
-   * （之前内联 420px 右栏把 8 列压到 2 列）。弹窗尺寸与表格几何一起锁：
-   * 弹窗 960 宽、表格 scroller 宽仍等于未打开时的值。
-   */
-  test('1280px：详情弹窗不借走表格宽（前后同为完整 8 列）', async ({ page }) => {
+  test('1280px：居中详情弹窗不挤压全列名单', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await setupConnection(page)
     await page.goto('/players')
     await expect(page.getByRole('checkbox', { name: '选择 Steve' })).toBeVisible()
-    // 未开弹窗时表格可访问：先把 8 列与宽度记下来
-    for (const label of ['模式', '维度', '坐标', '延迟', '在线时长', '总时长']) {
+    for (const label of ['模式', '所在位置', '延迟', '本次在线', '累计游戏']) {
       await expect(page.getByRole('columnheader', { name: label })).toBeVisible()
     }
     const before = await playerTableOverflow(page)
@@ -450,6 +517,18 @@ test.describe('玩家表中窄屏：裁到核心列', () => {
 test.describe('玩家表窄屏：行式卡片', () => {
   test.use({ viewport: { width: 375, height: 812 } })
 
+  test('卡片以视口 640px 为界，切换时保留同一玩家的勾选', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/players')
+    const steve = page.getByRole('checkbox', { name: '选择 Steve' })
+    await steve.check()
+    for (const width of [639, 640, 641, 639]) {
+      await page.setViewportSize({ width, height: 812 })
+      await expect(page.getByRole('main').getByRole(width < 640 ? 'list' : 'table')).toBeVisible()
+      await expect(steve).toBeChecked()
+    }
+  })
+
   test('375px：表格转卡片，勾选/全选/操作菜单可用且页面无横向溢出', async ({ page }) => {
     // 头像取自 mc-heads 外链：取不到时组件回退成 span，下面按 img 量中线会拿到 null。
     // 用一张本地 1x1 PNG 顶替，几何断言就不受外网可达性支配
@@ -466,7 +545,6 @@ test.describe('玩家表窄屏：行式卡片', () => {
     await setupConnection(page)
     await page.goto('/players')
 
-    // 375px 下表格必然横向溢出（10 列约 1016px），改为一行一卡
     await expect(page.getByRole('table')).toHaveCount(0)
     const card = page.getByRole('listitem').filter({ hasText: 'Steve' }).first()
     await expect(card).toBeVisible()
@@ -487,12 +565,7 @@ test.describe('玩家表窄屏：行式卡片', () => {
     // 小字标签：封禁剩余时间等长文本在卡片里完整可读
     await expect(page.getByText(/封禁·剩/)).toBeVisible()
 
-    /**
-     * 字号档与估算行高（Charlie 离线 ⇒ 摘要行单行；封禁徽标约 55px，窄于姓名行不把它挤折，
-     * 故卡高可判）：姓名 14px/semibold、摘要 12px（与表格同名字段同档，中文不得落到 2xs）、
-     * 徽标 10px（角标，2xs 的允许面）。68 须与 CARD_HEIGHT 一致——它是虚拟滚动估值，
-     * 卡片内边距或字号一变就要同步，此处是唯一的几何校验点。
-     */
+    // 封禁时效是操作依据，实测单行卡片高度须与虚拟滚动估值一致。
     const charlie = page.getByRole('listitem').filter({ hasText: 'Charlie' }).first()
     await expect(charlie.getByRole('button', { name: '查看 Charlie 详情' })).toHaveCSS(
       'font-size',
@@ -503,11 +576,11 @@ test.describe('玩家表窄屏：行式卡片', () => {
       '600',
     )
     await expect(charlie.getByText(/^最后在线/)).toHaveCSS('font-size', '12px')
-    await expect(charlie.getByText(/封禁·剩/)).toHaveCSS('font-size', '10px')
+    await expect(charlie.getByText(/封禁·剩/)).toHaveCSS('font-size', '12px')
     const singleLineCardH = await charlie.evaluate((li) =>
       Math.round(li.getBoundingClientRect().height),
     )
-    expect(singleLineCardH).toBe(68)
+    expect(singleLineCardH).toBe(80)
 
     // 卡片态与表格共用同一套操作菜单
     await page.getByRole('button', { name: 'Steve 操作菜单' }).click()
@@ -544,10 +617,8 @@ test.describe('玩家表窄屏：行式卡片', () => {
     expect(metrics.height).toBeLessThanOrEqual(metrics.lineHeight * 1.5)
     expect(metrics.whiteSpace).toBe('nowrap')
 
-    // 筛选条自身（重置按钮的父节点即筛选条根）不得横向溢出
     const barOverflow = await page
-      .getByRole('button', { name: '重置筛选' })
-      .locator('xpath=..')
+      .getByRole('search', { name: '筛选玩家' })
       .evaluate((el) => el.scrollWidth - el.clientWidth)
     expect(barOverflow).toBeLessThanOrEqual(0)
 
@@ -571,6 +642,26 @@ test.describe('玩家表窄屏：行式卡片', () => {
  */
 test.describe('插件页窄屏：页头不挤压 + 选择框中线', () => {
   test.use({ viewport: { width: 375, height: 812 } })
+
+  test('窄屏插件名和文件名可读，操作按内容区 448px 切换到下一行', async ({ page }) => {
+    await setupConnection(page)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/plugins')
+    const row = page.getByRole('button', { name: '查看插件 EssentialsX 详情' })
+    const name = row.getByText('EssentialsX', { exact: true })
+    const filename = row.getByText('EssentialsX-2.20.1.jar', { exact: true })
+    const toggle = row.getByRole('button', { name: '禁用 EssentialsX' })
+    for (const width of [320, 479, 480, 481]) {
+      await page.setViewportSize({ width, height: 812 })
+      await expect(name).toBeVisible()
+      await page.evaluate(() => document.fonts.ready)
+      for (const label of [name, filename])
+        expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      const titleBox = (await name.boundingBox())!,
+        actionBox = (await toggle.boundingBox())!
+      expect(actionBox.y > titleBox.y + titleBox.height).toBe(width < 480)
+    }
+  })
 
   test('375px：标题单行、说明入浮层、选择框与图标同中线、无横向溢出', async ({ page }) => {
     await setupConnection(page)

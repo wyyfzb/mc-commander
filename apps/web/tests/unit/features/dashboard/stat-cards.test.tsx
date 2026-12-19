@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { DEFAULT_PLAYERS_FILTER, usePlayersUiStore } from '@/features/players/store'
 import { MemoryRouter } from 'react-router'
 import {
-  BigStatCards,
+  HostResourcesCard,
   PlayersCard,
   RuntimeInfoCard,
   tpsColor,
@@ -48,79 +49,44 @@ describe('tpsColor 阈值规则（≥19 健康 / 15-19 卡顿 / <15 严重）', 
   })
 })
 
-describe('BigStatCards 资源卡', () => {
+describe('HostResourcesCard 资源卡', () => {
   beforeEach(() => setState())
 
-  it('TPS 信息 + 健康标签 + CPU/内存/磁盘数值与进度条', () => {
-    render(<BigStatCards />)
-    expect(screen.getByText('20.0')).toBeInTheDocument()
-    expect(screen.getByText('健康')).toBeInTheDocument()
-    expect(screen.getByText('12.5')).toBeInTheDocument()
+  it('整机 CPU/内存/磁盘数值与进度条', () => {
+    render(<HostResourcesCard />)
+    expect(screen.getByText('12.5%')).toBeInTheDocument()
     expect(screen.getByText('4 核')).toBeInTheDocument()
     expect(screen.getByText('4.2')).toBeInTheDocument()
-    expect(screen.getByText((content) => content.includes('/ 16G'))).toBeInTheDocument()
+    expect(screen.getByText((content) => content.includes('/ 16 GB'))).toBeInTheDocument()
     expect(screen.getByText('磁盘')).toBeInTheDocument()
     // 进度条语义：只有拿到数据的行才是 progressbar（本夹具无 diskUsage，磁盘行不带语义）
     expect(screen.getAllByRole('progressbar')).toHaveLength(2)
   })
 
-  it('数据卡标签行走标签档，TPS 大数走数字档、单位留小档（Grafana 三段式）', () => {
-    render(<BigStatCards />)
-    // 标签行不得升为区块标题档（否则与真区块标题同级）
-    const title = screen.getByRole('heading', { name: '资源使用' })
-    expect(title.className).toContain('text-mcs-sm')
-    expect(title.className).not.toContain('text-mcs-lg')
-    // 大数：display 档 + .mcs-num；同一次 cn 调用里的阈值色不得吞掉字号档（同组互吞）
-    const value = screen.getByText('20.0')
-    expect(value.className).toContain('mcs-num')
-    expect(value.className).toContain('text-mcs-display')
-    expect(value.className).toContain('text-mcs-success-fg')
-    expect(value.className).not.toContain('text-mcs-lg')
-    // 单位/后缀不随数字放大
-    expect(screen.getByText('TPS').className).toContain('text-mcs-lg')
-  })
-
-  it('顶排卡走紧凑卡档（p-3 / gap-2）：首屏高度必须还给终端', () => {
-    render(<BigStatCards />)
-    const card = screen.getByRole('heading', { name: '资源使用' }).closest('section')
-    expect(card).not.toBeNull()
-    expect(card!.className).toContain('p-3')
-    expect(card!.className).toContain('gap-2')
-    expect(card!.className).not.toContain('p-4')
+  it('整机读数与实例快照独立，各资源有独立的读屏名称并保留采样精度', () => {
+    useServerStore.setState({ status: null })
+    render(<HostResourcesCard />)
+    expect(screen.getByRole('progressbar', { name: 'CPU 使用率' })).toHaveAttribute(
+      'aria-valuenow',
+      '12.5',
+    )
+    expect(screen.getByRole('progressbar', { name: '内存 使用率' })).toHaveAttribute(
+      'aria-valuenow',
+      '26.3',
+    )
   })
 
   it('整机数据未到：CPU/内存显示「暂无数据」，不拿服务器口径（进程 RSS / 整机总量）顶替', () => {
     // 服务器状态在（status 有 memoryUsage=3.2 / cpuUsage），但 /system-stats 尚未送达
     useServerStore.setState({ systemStats: null })
-    render(<BigStatCards />)
+    render(<HostResourcesCard />)
 
     // 混用会渲染成「进程 RSS / 整机总量」的失真比例与百分比
-    expect(screen.getAllByText('暂无数据')).toHaveLength(2)
+    expect(screen.getAllByText('暂无数据')).toHaveLength(3)
     expect(screen.queryByText('3.2')).not.toBeInTheDocument()
-    expect(screen.queryByText((content) => content.includes('/ 16G'))).not.toBeInTheDocument()
+    expect(screen.queryByText((content) => content.includes('/ 16 GB'))).not.toBeInTheDocument()
     // 无数据的行不得暴露进度语义：否则读屏播报「0%」，与可见文案「暂无数据」互相矛盾
     expect(screen.queryAllByRole('progressbar')).toHaveLength(0)
-  })
-
-  it('TPS 卡顿显示「卡顿」+ warning 色', () => {
-    setState({ ...mockInstanceStatus, tps: 17 })
-    render(<BigStatCards />)
-    expect(screen.getByText('卡顿')).toBeInTheDocument()
-    expect(screen.getByText('17.0').className).toContain('text-mcs-warning-fg')
-  })
-
-  it('未运行时无 TPS 信息与健康标签', () => {
-    setState({ ...mockInstanceStatus, isRunning: false, tps: 0 })
-    render(<BigStatCards />)
-    expect(screen.queryByText('健康')).not.toBeInTheDocument()
-    expect(screen.queryByText('卡顿')).not.toBeInTheDocument()
-    expect(screen.queryByText('--')).not.toBeInTheDocument()
-  })
-
-  it('已就绪但 TPS 未采到时不显示 TPS 或健康结论', () => {
-    setState({ ...mockInstanceStatus, startupState: 'ready', tps: null })
-    render(<BigStatCards />)
-    expect(screen.queryByText(/^(TPS|健康|卡顿)$/)).not.toBeInTheDocument()
   })
 
   it.each([
@@ -130,23 +96,23 @@ describe('BigStatCards 资源卡', () => {
   ])('缺少有效读数（$memoryUsage / $totalMemory）时不显示内存百分比或进度', (memory) => {
     const stats = useServerStore.getState().systemStats!
     useServerStore.setState({ systemStats: { ...stats, ...memory, memoryPercent: 0 } })
-    render(<BigStatCards />)
-    expect(screen.getByText('暂无数据')).toBeInTheDocument()
-    expect(screen.queryByText('0%')).not.toBeInTheDocument()
+    render(<HostResourcesCard />)
+    expect(screen.getAllByText('暂无数据')).toHaveLength(2)
+    expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
     expect(screen.getAllByRole('progressbar')).toHaveLength(1)
   })
 
   it('总量有效时保留真实的 0% 用量', () => {
     const stats = useServerStore.getState().systemStats!
     useServerStore.setState({ systemStats: { ...stats, memoryUsage: 0, memoryPercent: 0 } })
-    render(<BigStatCards />)
-    expect(screen.getByText('0%')).toBeInTheDocument()
+    render(<HostResourcesCard />)
+    expect(screen.getByText('0.0%')).toBeInTheDocument()
     expect(screen.getByText('0.0')).toBeInTheDocument()
     expect(screen.getAllByRole('progressbar')[1]).toHaveAttribute('aria-valuenow', '0')
   })
 })
 
-describe('PlayersCard（右栏可点行）', () => {
+describe('PlayersCard 在线名单', () => {
   beforeEach(() => setState())
 
   const renderCard = () =>
@@ -164,10 +130,19 @@ describe('PlayersCard（右栏可点行）', () => {
     expect(screen.getByText('OP 1/3')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '查看 Steve 详情' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '查看 Alex 详情' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '查看 Bob 详情' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '查看 Bot_farm1 详情' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '查看全部玩家' })).toBeInTheDocument()
     expect(screen.getAllByText('入睡').length).toBeGreaterThan(0)
     expect(screen.getAllByText('清醒').length).toBeGreaterThan(0)
+  })
+
+  it('查看全部玩家清空搜索、状态、游戏模式和维度筛选', () => {
+    usePlayersUiStore
+      .getState()
+      .setFilter({ q: 'Steve', mode: 'op', gameMode: 'creative', dimension: 'the_nether' })
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: '查看全部玩家' }))
+    expect(usePlayersUiStore.getState().filter).toEqual(DEFAULT_PLAYERS_FILTER)
   })
 
   it('无玩家 + 运行中 → 「暂无玩家在线」', () => {
@@ -237,6 +212,44 @@ describe('PlayersCard（右栏可点行）', () => {
 describe('RuntimeInfoCard', () => {
   beforeEach(() => setState())
 
+  it.each([
+    [20, '健康', 'text-mcs-success-fg'],
+    [17, '卡顿', 'text-mcs-warning-fg'],
+    [14, '严重卡顿', 'text-mcs-error-fg'],
+  ] as const)('TPS %s 的结论与分级一致', (tps, label, color) => {
+    setState({ ...mockInstanceStatus, tps })
+    render(<RuntimeInfoCard />)
+    expect(screen.getByText(label)).toHaveClass(color)
+    expect(screen.getByText(tps.toFixed(1))).toBeInTheDocument()
+  })
+
+  it.each([
+    { isRunning: true, tps: null },
+    { isRunning: false, tps: 0 },
+  ])('未运行或未采样不判断 TPS 健康程度', (sample) => {
+    setState({ ...mockInstanceStatus, ...sample })
+    render(<RuntimeInfoCard />)
+    expect(screen.getByText('TPS 暂无读数')).toBeInTheDocument()
+    expect(screen.queryByText(/健康|卡顿/)).not.toBeInTheDocument()
+  })
+
+  it('只有每刻耗时时不代填 TPS，停服后不显示留存耗时', () => {
+    setState({ ...mockInstanceStatus, tps: null, mspt: 0.4 })
+    render(<RuntimeInfoCard />)
+    expect(screen.getByText('每刻 0.4 ms')).toBeVisible()
+    expect(screen.getByText('TPS 暂无读数')).toBeVisible()
+    act(() =>
+      setState({
+        ...mockInstanceStatus,
+        tps: null,
+        mspt: 0.4,
+        isRunning: false,
+        startupState: 'stopped',
+      }),
+    )
+    expect(screen.queryByText('每刻 0.4 ms')).toBeNull()
+  })
+
   it('显示本次运行时长/累计运行/启动时间/上次存档', () => {
     render(<RuntimeInfoCard />)
     expect(screen.getByText('2h 0m')).toBeInTheDocument() // 7200s
@@ -245,35 +258,27 @@ describe('RuntimeInfoCard', () => {
     // 上次存档改绝对时间显示（「5分钟前」类模糊值降级为悬停提示）
     expect(screen.getByText(formatStartTime(mockInstanceStatus.lastSave))).toBeInTheDocument()
     expect(screen.queryByText('5分钟前')).not.toBeInTheDocument()
-    // 本卡关键数字与顶排另两卡同档（明细行留在 xs）
-    expect(screen.getByText('2h 0m').className).toContain('text-mcs-display')
+    expect(screen.getByText('本次运行')).toBeInTheDocument()
   })
 
-  it('进程已运行时仅按服务端启动状态报告就绪，进程时长不受就绪影响', () => {
+  it('进程时长不等于就绪：未确认就绪时不评价 TPS，明确停机才显示未运行', () => {
     setState({ ...mockInstanceStatus, startupState: 'starting' })
-    render(
-      <>
-        <RuntimeInfoCard />
-        <BigStatCards />
-      </>,
-    )
-    expect(screen.getByRole('status')).toHaveTextContent('启动中')
+    render(<RuntimeInfoCard />)
     expect(screen.getByText('2h 0m')).toBeInTheDocument()
     expect(screen.queryByText('健康')).not.toBeInTheDocument()
-
     act(() => setState({ ...mockInstanceStatus, startupState: 'unknown' }))
-    expect(screen.getByRole('status')).toHaveTextContent('就绪未知')
     expect(screen.queryByText('健康')).not.toBeInTheDocument()
-
     act(() => setState({ ...mockInstanceStatus, startupState: 'ready' }))
-    expect(screen.getByRole('status')).toHaveTextContent('已就绪')
     expect(screen.getByText('健康')).toBeInTheDocument()
+    act(() =>
+      setState({ ...mockInstanceStatus, isRunning: false, startupState: 'stopped', uptime: 0 }),
+    )
+    expect(screen.getByText('未运行')).toBeInTheDocument()
   })
 
-  it('未运行时显示已停止与无运行时长', () => {
-    setState({ ...mockInstanceStatus, isRunning: false, startupState: 'stopped', uptime: 0 })
-    render(<RuntimeInfoCard />)
-    expect(screen.getByRole('status')).toHaveTextContent('已停止')
-    expect(screen.getByText('未运行')).toBeInTheDocument()
+  it('状态刷新失败保留上次读数，不评价当前健康程度', () => {
+    render(<RuntimeInfoCard stale />)
+    expect(screen.getByText('读数可能已过期')).toBeInTheDocument()
+    expect(screen.queryByText(/健康|卡顿/)).not.toBeInTheDocument()
   })
 })

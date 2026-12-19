@@ -6,7 +6,7 @@
  * 也会让掉线后的自愈变慢（300s 才发现）。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { FALLBACK_POLL_INTERVAL_MS, PUSHED_POLL_INTERVAL_MS, queryKeys } from '@/api/queries'
@@ -34,7 +34,7 @@ function intervalOf(qc: QueryClient, key: readonly unknown[]) {
 
 beforeEach(() => {
   useConnectionStore.setState({ status: 'ready', baseUrl: '', apiKey: 'k' })
-  useServerStore.setState({ status: null })
+  useServerStore.setState({ status: null, instanceId: 'i-1', socketConnected: true })
 })
 
 describe('名单类查询的轮询间隔随推送面状态切换', () => {
@@ -60,6 +60,22 @@ describe('名单类查询的轮询间隔随推送面状态切换', () => {
     const { qc, wrapper } = setup()
     renderHook(() => usePlayerBans('i-1'), { wrapper })
     expect(intervalOf(qc, [...queryKeys.players('i-1'), 'bans'])).toBe(expected)
+  })
+
+  it.each(['玩家列表', '封禁记录'])('%s：浏览器断连时缩短轮询，重连后才恢复推送档', (kind) => {
+    useServerStore.setState({
+      status: { id: 'i-1', capabilities: { msmpPush: true } } as never,
+    })
+    const { qc, wrapper } = setup()
+    const key = queryKeys.players('i-1')
+    const list = kind === '玩家列表'
+    const useList = list ? usePlayers : usePlayerBans
+    renderHook(() => useList('i-1'), { wrapper })
+    const interval = () => intervalOf(qc, list ? key : [...key, 'bans'])
+    act(() => useServerStore.setState({ socketConnected: false }))
+    expect(interval()).toBe(FALLBACK_POLL_INTERVAL_MS)
+    act(() => useServerStore.setState({ socketConnected: true }))
+    expect(interval()).toBe(PUSHED_POLL_INTERVAL_MS)
   })
 
   it('推送掉线后立刻回到兜底间隔（不是只在首挂载时判一次）', () => {

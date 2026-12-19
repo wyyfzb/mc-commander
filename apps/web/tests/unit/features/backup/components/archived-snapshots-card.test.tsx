@@ -8,7 +8,7 @@
  * mock 数据为结构占位（虚构内容），严禁真实服务器信息
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, beforeAll } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
@@ -160,6 +160,17 @@ describe('ArchivedSnapshotsCard（面板级归档快照）', () => {
     await waitFor(() =>
       expect(screen.queryByText('归档快照（未建立索引）')).not.toBeInTheDocument(),
     )
+  })
+
+  it('确认期间归档份数变化，不把新加入的文件一起挂载', async () => {
+    server.use(http.get('*/api/v1/backups/archived', () => okEnvelope([archivedGroup])))
+    const client = renderCard()
+    await userEvent.click(await screen.findByRole('button', { name: /挂载到本服务器/ }))
+    const confirm = screen.getByRole('button', { name: '挂载' })
+    act(() => {
+      client.setQueryData(queryKeys.archivedSnapshots(), [{ ...archivedGroup, usableCount: 3 }])
+    })
+    await waitFor(() => expect(confirm).toBeDisabled())
   })
 
   it('挂载失败（归档已被清理 404）：错误 toast，弹窗保持打开可重试', async () => {

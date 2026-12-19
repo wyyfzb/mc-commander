@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import { writeUncompressed } from 'prismarine-nbt';
+import { playerInventorySchema } from '@mc-commander/schemas';
 
 // ── Mock 隔离：子进程 / RCON / SQLite 模型（config 用真实值，不触 serversDir）──
 vi.mock('child_process', () => {
@@ -132,9 +133,9 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
       expect(instance._parseNbtItem({ value: { Count: { value: 1 } } })).toBeNull();
     });
 
-    it('air 物品现状行为：前缀剥离后不命中 minecraft:air 字面比较（行为锁定，SNBT 侧正常过滤）', () => {
+    it('空气不占据物品槽', () => {
       const r = instance._parseNbtItem({ value: { id: { value: 'minecraft:air' } } });
-      expect(r.id).toBe('air');
+      expect(r).toBeNull();
     });
 
     it('count/slot 缺省回退 1/0', () => {
@@ -199,15 +200,15 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
 
     it('slot 0-8 分配到快捷栏', () => {
       const r = instance._buildInventoryResult([mk(0), mk(8)], [], 'realtime');
-      expect(r.quickbar[0]).toEqual({ id: 'diamond', count: 1 });
-      expect(r.quickbar[8]).toEqual({ id: 'diamond', count: 1 });
+      expect(r.quickbar[0]).toEqual(mk(0));
+      expect(r.quickbar[8]).toEqual(mk(8));
       expect(r.quickbar[4]).toBeNull();
     });
 
     it('slot 9-35 分配到主背包（偏移 -9）', () => {
       const r = instance._buildInventoryResult([mk(9), mk(35)], [], 'snapshot');
-      expect(r.main[0]).toEqual({ id: 'diamond', count: 1 });
-      expect(r.main[26]).toEqual({ id: 'diamond', count: 1 });
+      expect(r.main[0]).toEqual(mk(9));
+      expect(r.main[26]).toEqual(mk(35));
     });
 
     it('装备槽 103/102/101/100 映射盔甲位', () => {
@@ -216,21 +217,21 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
         [],
         'snapshot',
       );
-      expect(r.equipment.helmet).toEqual({ id: 'diamond', count: 1 });
-      expect(r.equipment.chestplate).toEqual({ id: 'diamond', count: 1 });
-      expect(r.equipment.leggings).toEqual({ id: 'diamond', count: 1 });
-      expect(r.equipment.boots).toEqual({ id: 'diamond', count: 1 });
+      expect(r.equipment.helmet).toEqual(mk(103));
+      expect(r.equipment.chestplate).toEqual(mk(102));
+      expect(r.equipment.leggings).toEqual(mk(101));
+      expect(r.equipment.boots).toEqual(mk(100));
     });
 
     it('副手槽 -106 映射 offhand', () => {
       const r = instance._buildInventoryResult([mk(-106)], [], 'snapshot');
-      expect(r.equipment.offhand).toEqual({ id: 'diamond', count: 1 });
+      expect(r.equipment.offhand).toEqual(mk(-106));
     });
 
     it('末影箱物品 slot 0-26 分配', () => {
       const r = instance._buildInventoryResult([], [mk(0), mk(26)], 'snapshot');
-      expect(r.enderChest[0]).toEqual({ id: 'diamond', count: 1 });
-      expect(r.enderChest[26]).toEqual({ id: 'diamond', count: 1 });
+      expect(r.enderChest[0]).toEqual(mk(0));
+      expect(r.enderChest[26]).toEqual(mk(26));
     });
 
     it('末影箱越界槽位安全丢弃', () => {
@@ -392,6 +393,35 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
       expect(await instance._loadInventoryFromRcon('Steve')).toBeNull();
     });
 
+    it.each(['1.21.4', '1.21.5', '26.2', 'unknown'])(
+      '%s 装备槽与背包来自同轮查询',
+      async (version) => {
+        instance.mcVersion = version;
+        rconConnected(instance, true);
+        const split = version !== '1.21.4';
+        const send = vi
+          .spyOn(instance, 'sendCommandWithResponse')
+          .mockImplementation(async (cmd) => {
+            const field = cmd.split(' ').at(-1);
+            const values = {
+              Inventory: split
+                ? '[]'
+                : '[{Slot:103b,id:"minecraft:diamond_helmet"},{Slot:-106b,id:"minecraft:shield"}]',
+              EnderItems: '[]',
+              equipment:
+                '{head:{components:{"minecraft:custom_name":"{head:data}"},id:"minecraft:diamond_helmet"},offhand:{id:"minecraft:shield"}}',
+            };
+            return 'Steve has the following entity data: ' + values[field];
+          });
+        const { inventory } = await instance._loadInventoryFromRcon('Steve');
+        expect(playerInventorySchema.parse(inventory).equipment).toMatchObject({
+          helmet: { id: 'diamond_helmet', slot: 103 },
+          offhand: { id: 'shield', slot: -106 },
+        });
+        expect(send.mock.calls.some(([cmd]) => cmd.endsWith(' equipment'))).toBe(split);
+      },
+    );
+
     it('完整列表响应能解析出实时背包（提取起点须含外层 [）', async () => {
       rconConnected(instance, true);
       vi.spyOn(instance, 'sendCommandWithResponse').mockImplementation(async (cmd) => {
@@ -400,7 +430,8 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
         }
         return 'Steve has the following entity data: []';
       });
-      const result = await instance._loadInventoryFromRcon('Steve');
+      instance.mcVersion = '1.21.4';
+      const { inventory: result } = await instance._loadInventoryFromRcon('Steve');
       // 提取丢外层 `[` 会让列表解析永不命中，且截断检测先把它判成「已截断」——
       // 故完整列表响应必须拿到实时读数。
       expect(result).not.toBeNull();
@@ -413,7 +444,7 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
       expect(result.quickbar[1].count).toBe(3);
     });
 
-    it('Inventory 响应截断（未以 ] 结尾）降级返回 null', async () => {
+    it('Inventory 响应截断时标记来源异常', async () => {
       rconConnected(instance, true);
       vi.spyOn(instance, 'sendCommandWithResponse').mockImplementation(async (cmd) => {
         if (cmd.includes('Inventory')) {
@@ -421,10 +452,12 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
         }
         return 'Steve has the following entity data: []';
       });
-      expect(await instance._loadInventoryFromRcon('Steve')).toBeNull();
+      expect(await instance._loadInventoryFromRcon('Steve')).toEqual({
+        inventoryIssue: 'truncated',
+      });
     });
 
-    it('EnderItems 响应截断同样降级返回 null', async () => {
+    it('EnderItems 响应截断时标记来源异常', async () => {
       rconConnected(instance, true);
       vi.spyOn(instance, 'sendCommandWithResponse').mockImplementation(async (cmd) => {
         if (cmd.includes('Inventory')) {
@@ -432,21 +465,25 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
         }
         return 'Steve has the following entity data: [{id:"minecraft:stone",Co';
       });
-      expect(await instance._loadInventoryFromRcon('Steve')).toBeNull();
+      expect(await instance._loadInventoryFromRcon('Steve')).toEqual({
+        inventoryIssue: 'truncated',
+      });
     });
 
-    it('Inventory 响应无 NBT 结构返回 null', async () => {
+    it('Inventory 响应无 NBT 结构时标记缺区', async () => {
       rconConnected(instance, true);
       vi.spyOn(instance, 'sendCommandWithResponse').mockImplementation(
         async () => 'Steve is not found',
       );
-      expect(await instance._loadInventoryFromRcon('Steve')).toBeNull();
+      expect(await instance._loadInventoryFromRcon('Steve')).toEqual({
+        inventoryIssue: 'incomplete',
+      });
     });
 
-    it('命令执行失败（reject 吞掉）降级返回 null', async () => {
+    it('命令执行失败时标记读取失败', async () => {
       rconConnected(instance, true);
       vi.spyOn(instance, 'sendCommandWithResponse').mockRejectedValue(new Error('EPIPE'));
-      expect(await instance._loadInventoryFromRcon('Steve')).toBeNull();
+      expect(await instance._loadInventoryFromRcon('Steve')).toEqual({ inventoryIssue: 'failed' });
     });
   });
 
@@ -488,6 +525,16 @@ describe('MCServerInstance - 物品栏解析域（NBT/SNBT/装配）', () => {
       expect(r.source).toBe('snapshot');
       expect(r.quickbar[1]).toMatchObject({ id: 'diamond', count: 3 });
       expect(r.main[1]).toMatchObject({ id: 'stone', count: 1 });
+    });
+
+    it('缺少末影箱区域的存档不能当作空箱', () => {
+      const base = nbtCompound([['apple', 1, 0]]);
+      delete base.value.EnderItems;
+      writeNbtFile(path.join(tmpDir, 'world', 'players', 'data', UUID + '.dat'), base);
+      expect(instance._loadInventoryFromDat(UUID, 'Steve')).toMatchObject({
+        partial: true,
+        source: 'snapshot',
+      });
     });
 
     it('dat 文件不存在返回 null', () => {

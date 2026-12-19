@@ -19,6 +19,7 @@ beforeEach(() => {
     status: null,
     systemStats: null,
     instanceId: null,
+    pendingInstanceId: null,
     socketConnected: false,
     hasConnectedOnce: false,
     lastStatusEvent: null,
@@ -61,23 +62,9 @@ describe('useServerStore 服务器选择持久化', () => {
     expect(state).not.toHaveProperty('phase')
   })
 
-  it('损坏载荷（instanceId 非字符串）读回为 null，不进 store', () => {
-    // 直接走 merge 的归一逻辑：手改/损坏的 localStorage 不得让顶栏显示一个
-    // 非字符串的「服务器名」（渲染出来是 [object Object] 之类）
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { instanceId: { nope: 1 } } }))
-    const merge = useServerStore.persist.getOptions().merge
-    const merged = merge?.(
-      { instanceId: { nope: 1 } },
-      { ...useServerStore.getState(), instanceId: null },
-    ) as { instanceId: unknown }
-    expect(merged.instanceId).toBeNull()
-  })
-
-  it('空字符串同样归一为 null（不把 "" 当成一个有效服务器 id）', () => {
-    const merge = useServerStore.persist.getOptions().merge
-    const merged = merge?.({ instanceId: '' }, { ...useServerStore.getState() }) as {
-      instanceId: unknown
-    }
-    expect(merged.instanceId).toBeNull()
+  it.each([{ nope: 1 }, ''])('非字符串或空字符串不作为待验证的选择：%j', async (instanceId) => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { instanceId }, version: 0 }))
+    await useServerStore.persist.rehydrate()
+    expect(useServerStore.getState().pendingInstanceId).toBeNull()
   })
 })

@@ -21,8 +21,17 @@ import { FleetTable } from './components/fleet-table'
 import { useServerStore } from '@/stores/server'
 
 export function FleetPage() {
-  const { instances, overview, isLoading, phase, listError, refetchList, refetchAll } =
-    useFleetData()
+  const {
+    instances,
+    overview,
+    overviewPhase,
+    refetchOverview,
+    isLoading,
+    phase,
+    listError,
+    refetchList,
+    refetchAll,
+  } = useFleetData()
 
   const phases = useServerStore((s) => s.phase)
   const rows = buildFleetRows(instances, phases)
@@ -62,6 +71,20 @@ export function FleetPage() {
         }
       />
 
+      {(overviewPhase === 'failed' || overviewPhase === 'stale') && (
+        <NoticeBanner variant="warning" icon={AlertTriangle}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {overviewPhase === 'stale'
+                ? '整机读数更新失败，当前显示上一轮结果'
+                : '整机读数获取失败'}
+            </span>
+            <Button size="xs" variant="outline" onClick={refetchOverview}>
+              重试整机读数
+            </Button>
+          </div>
+        </NoticeBanner>
+      )}
       <FleetSummary
         rows={rows}
         overview={overview}

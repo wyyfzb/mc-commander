@@ -5,6 +5,7 @@ import os from 'os';
 import zlib from 'zlib';
 import { Rcon } from 'rcon-client';
 import { parseUncompressed as parseNbtSync } from 'prismarine-nbt';
+import { compareVersions } from '@mc-commander/schemas';
 import config from '../config.js';
 import { InstanceModel, CommandHistoryModel, getDb } from '../db/index.js';
 import { atomicWriteFile, ensureDir } from '../utils/fs-utils.js';
@@ -52,6 +53,38 @@ import * as worldRollback from './mc-server/world-rollback.js';
 import * as logArchive from './mc-server/log-archive.js';
 import * as structuredLogConfig from './mc-server/structured-log-config.js';
 import { logger } from '../utils/logger.js';
+
+const EQUIPMENT_SLOTS = { head: 103, chest: 102, legs: 101, feet: 100, offhand: -106 };
+
+// 只拆最外层的字段。组件内的物品、引号和嵌套列表都不应改变外层槽位或完整性判断。
+function splitSnbt(text) {
+  if (!text || !['[', '{'].includes(text[0])) return null;
+  const parts = [];
+  const stack = [];
+  let quote = '';
+  let start = 1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{' || ch === '[') stack.push(ch === '{' ? '}' : ']');
+    else if (ch === '}' || ch === ']') {
+      if (stack.pop() !== ch) return null;
+      if (stack.length === 0) {
+        if (i !== text.length - 1) return null;
+        const last = text.slice(start, i).trim();
+        if (last) parts.push(last);
+        return parts;
+      }
+    } else if (ch === ',' && stack.length === 1) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  return null;
+}
 
 // 原子写统一走 utils/fs-utils.js 公共实现（写唯一 .tmp 再 rename，失败清残留）。
 // 保留 re-export：routes/status.js（_syncInstanceJson 同步 instance.json）与
@@ -2073,7 +2106,7 @@ export class MCServerInstance extends EventEmitter {
     const v = nbtItem.value || nbtItem;
     const rawId = v.id?.value ?? v.id;
     const id = String(rawId || '').replace(/^minecraft:/, '');
-    if (!id || id === 'minecraft:air') return null;
+    if (!id || id === 'air') return null;
 
     const count = v.Count?.value ?? v.count?.value ?? 1;
     const slot = v.Slot?.value ?? v.slot?.value ?? 0;
@@ -2081,7 +2114,7 @@ export class MCServerInstance extends EventEmitter {
     // 附魔检测：旧版 tag.Enchantments / 新版 components."minecraft:enchantments"
     let enchanted = false;
     const tag = v.tag?.value;
-    if (tag?.Enchantments?.value?.length > 0) enchanted = true;
+    if ((tag?.Enchantments?.value?.value ?? tag?.Enchantments?.value)?.length > 0) enchanted = true;
     const components = v.components?.value;
     if (components) {
       for (const key of Object.keys(components)) {
@@ -2122,21 +2155,22 @@ export class MCServerInstance extends EventEmitter {
 
     const place = (item) => {
       if (!item) return;
-      const { slot, ...data } = item;
-      if (slot >= 0 && slot <= 8) quickbar[slot] = data;
-      else if (slot >= 9 && slot <= 35) main[slot - 9] = data;
-      else if (slot === 103) equipment.helmet = data;
-      else if (slot === 102) equipment.chestplate = data;
-      else if (slot === 101) equipment.leggings = data;
-      else if (slot === 100) equipment.boots = data;
-      else if (slot === -106) equipment.offhand = data;
+      const slot = Number(item.slot);
+      if (!Number.isInteger(slot)) return;
+      if (slot >= 0 && slot <= 8) quickbar[slot] = item;
+      else if (slot >= 9 && slot <= 35) main[slot - 9] = item;
+      else if (slot === 103) equipment.helmet = item;
+      else if (slot === 102) equipment.chestplate = item;
+      else if (slot === 101) equipment.leggings = item;
+      else if (slot === 100) equipment.boots = item;
+      else if (slot === -106) equipment.offhand = item;
     };
 
     for (const item of invList || []) place(item);
     for (const item of enderList || []) {
       if (!item) continue;
-      const { slot, ...data } = item;
-      if (slot >= 0 && slot <= 26) enderChest[slot] = data;
+      const slot = Number(item.slot);
+      if (Number.isInteger(slot) && slot >= 0 && slot <= 26) enderChest[slot] = item;
     }
 
     return { quickbar, main, equipment, enderChest, source, partial: !!isPartial };
@@ -2183,152 +2217,98 @@ export class MCServerInstance extends EventEmitter {
       const parsed = parseNbtSync(decompressed);
       const root = parsed?.value || parsed || {};
 
-      // NBT list 结构: { type: 'list', value: { type: 'compound', value: [...] } }
-      // 实际数组在 .value.value，兼容直接为数组的旧格式
       const extractList = (tag) => {
-        if (!tag) return [];
-        const v = tag.value;
-        return Array.isArray(v) ? v : v?.value || [];
+        const values = tag?.value?.value ?? tag?.value;
+        return Array.isArray(values)
+          ? values.map((entry) => this._parseNbtItem(entry)).filter(Boolean)
+          : null;
       };
-
-      // 兼容新旧字段名（1.20.5+ 用小写）
-      const invList = extractList(root.Inventory)
-        .map((i) => this._parseNbtItem(i))
-        .filter(Boolean);
-      const enderList = extractList(root.EnderItems)
-        .map((i) => this._parseNbtItem(i))
-        .filter(Boolean);
-
-      // MC 26.1+ 新增 equipment 字段（装备物品独立存储，不在 Inventory 列表中）
-      const eqNbt = root.equipment?.value || root.Equipment?.value;
+      const invList = extractList(root.Inventory);
+      const enderList = extractList(root.EnderItems);
+      const equipmentItems = [];
+      const eqNbt = root.equipment?.value ?? root.Equipment?.value;
       if (eqNbt && typeof eqNbt === 'object') {
-        const eqSlots = { head: 103, chest: 102, legs: 101, feet: 100, offhand: -106 };
-        for (const [key, slotNum] of Object.entries(eqSlots)) {
+        for (const [key, slotNum] of Object.entries(EQUIPMENT_SLOTS)) {
           const item = this._parseNbtItem(eqNbt[key]);
           if (item) {
             item.slot = slotNum;
-            invList.push(item);
+            equipmentItems.push(item);
           }
         }
       }
 
-      return this._buildInventoryResult(invList, enderList, 'snapshot');
+      return this._buildInventoryResult(
+        [...(invList ?? []), ...equipmentItems],
+        enderList,
+        'snapshot',
+        !invList || !enderList,
+      );
     } catch (e) {
       logger.warn(`[${this.id}] Failed to read player dat for ${playerName}:`, e.message);
       return null;
     }
   }
 
-  // 在线玩家 RCON 实时查询物品栏（带截断降级）
-  // 返回 { inventory, source } —— 成功解析返回 'realtime'，截断返回 null（由调用方降级到快照）
   async _loadInventoryFromRcon(playerName) {
     if (!this.isRconConnected) return null;
-    const _r = (cmd) => this.sendCommandWithResponse(cmd, { timeout: 5000 }).catch(() => null);
+    // Java 1.21.5 起玩家护甲与副手单独存放；未知版本也核对独立区。
+    const fields = ['Inventory', 'EnderItems'];
+    if ((compareVersions(this._getMcVersion(), '1.21.5') ?? 0) >= 0) fields.push('equipment');
+    const lists = { Inventory: [], EnderItems: [] };
     try {
-      const invResult = await _r(`data get entity ${playerName} Inventory`);
-      const enderResult = await _r(`data get entity ${playerName} EnderItems`);
-
-      const invNbt = this._extractNbtFromResponse(invResult || '');
-      const enderNbt = this._extractNbtFromResponse(enderResult || '');
-      if (!invNbt) return null;
-
-      // 截断检测：MC 输出过长会截断，且 RCON 单包 4096 字节限制
-      const invComplete = invNbt.trim().endsWith(']');
-      const enderComplete = !enderNbt || enderNbt.trim().endsWith(']');
-      if (!invComplete || !enderComplete) return null; // 截断，降级到快照
-
-      // 解析 SNBT 物品列表
-      const invList = this._parseSnbtItemList(invNbt);
-      const enderList = enderNbt ? this._parseSnbtItemList(enderNbt) : [];
-      if (invList.length === 0 && enderList.length === 0) return null;
-
-      return this._buildInventoryResult(invList, enderList, 'realtime', false);
-    } catch {
-      return null;
-    }
-  }
-
-  // 从 RCON 响应文本提取 NBT 部分（"Player has the following entity data: [...]"）
-  //
-  // 起点取首个 `[` 或 `{` 中**位置靠前者**，不能只找 `{`：
-  // `data get entity <玩家> Inventory` 返回的是**列表** `[{...},{...}]`，只找 `{` 会
-  // 丢掉最外层 `[`。丢了它会有两处连锁后果（都让实时背包恒不可用）：
-  //   ① `_parseSnbtItemList` 靠 `/\[(.*)\]/s` 匹配 ⇒ 永不命中，返回空列表；
-  //   ② 截断检测判「完整」的条件是 `endsWith(']')` ⇒ 丢 `[` 后提取结果以 `}` 结尾，
-  //      即便解析能命中也会先被判成「已截断」而返回 null。
-  // 两者叠加使在线玩家背包**恒降级为 `.dat` 快照**（用户一直看到「数据来自上次存档
-  // 快照，可能非实时」）。找 `{` 对单对象返回（如 `data get entity <玩家> SelectedItem`
-  // 或 NBT 对象形态）仍然正确，故取二者较小者而非改成只找 `[`。
-  _extractNbtFromResponse(text) {
-    if (!text) return null;
-    const objIdx = text.indexOf('{');
-    const listIdx = text.indexOf('[');
-    const candidates = [objIdx, listIdx].filter((i) => i !== -1);
-    if (candidates.length === 0) return null;
-    return text.substring(Math.min(...candidates));
-  }
-
-  // 简化 SNBT 物品列表解析：用括号匹配提取每个顶层 {} 物品，再正则提取字段
-  // 适用于 Inventory/EnderItems 的 [{...},{...}] 格式
-  _parseSnbtItemList(snbt) {
-    if (!snbt) return [];
-    // 提取最外层 [...] 内的内容
-    const listMatch = snbt.match(/\[(.*)\]/s);
-    if (!listMatch) return [];
-    const inner = listMatch[1];
-
-    const items = [];
-    let depth = 0,
-      start = -1,
-      inStr = false,
-      strCh = '';
-    for (let i = 0; i < inner.length; i++) {
-      const ch = inner[i];
-      if (inStr) {
-        if (ch === '\\') {
-          i++;
+      for (const field of fields) {
+        const response = await this.sendCommandWithResponse(
+          'data get entity ' + playerName + ' ' + field,
+          { timeout: 5000 },
+        );
+        if (!response) return { inventoryIssue: 'failed' };
+        const raw = this._extractNbtFromResponse(response);
+        const equipment = field === 'equipment';
+        if (!raw?.startsWith(equipment ? '{' : '[')) return { inventoryIssue: 'incomplete' };
+        const parts = splitSnbt(raw);
+        if (!parts) return { inventoryIssue: 'truncated' };
+        if (!equipment) {
+          const items = this._parseSnbtItemList(raw, parts);
+          if (items.length !== parts.length) return { inventoryIssue: 'incomplete' };
+          lists[field] = items;
           continue;
         }
-        if (ch === strCh) inStr = false;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        inStr = true;
-        strCh = ch;
-        continue;
-      }
-      if (ch === '{') {
-        if (depth === 0) start = i;
-        depth++;
-      } else if (ch === '}') {
-        depth--;
-        if (depth === 0 && start >= 0) {
-          items.push(inner.substring(start, i + 1));
-          start = -1;
+        for (const part of parts) {
+          const match = part.match(/^["']?(\w+)["']?\s*:\s*(\{[\s\S]*\})$/);
+          if (!match) return { inventoryIssue: 'incomplete' };
+          const slot = EQUIPMENT_SLOTS[match[1]];
+          if (!Number.isInteger(slot)) continue;
+          const item = this._parseSnbtItem(match[2]);
+          if (item) lists.Inventory.push({ ...item, slot });
+          else if (match[2] !== '{}') return { inventoryIssue: 'incomplete' };
         }
       }
+      return {
+        inventory: this._buildInventoryResult(lists.Inventory, lists.EnderItems, 'realtime'),
+      };
+    } catch {
+      return { inventoryIssue: 'failed' };
     }
-
-    return items.map((snbtItem) => this._parseSnbtItem(snbtItem)).filter(Boolean);
   }
 
-  // 解析单个物品 SNBT 字符串（简化版，提取 id/count/slot，附魔检测）
+  _extractNbtFromResponse(text) {
+    return typeof text === 'string'
+      ? (text.match(/has the following entity data:\s*([\s\S]+)$/)?.[1]?.trim() ?? null)
+      : null;
+  }
+
+  _parseSnbtItemList(snbt, parts = splitSnbt(snbt)) {
+    return (parts ?? []).map((item) => this._parseSnbtItem(item)).filter(Boolean);
+  }
+
   _parseSnbtItem(snbt) {
-    // id: "minecraft:xxx" 或 'minecraft:xxx'
-    const idMatch = snbt.match(/id:\s*["']([^"']+)["']/i);
-    if (!idMatch) return null;
-    const id = idMatch[1].replace(/^minecraft:/, '');
+    const fields = splitSnbt(snbt);
+    if (!fields) return null;
+    const read = (pattern) => fields.find((field) => pattern.test(field))?.match(pattern)?.[1];
+    const id = read(/^id:\s*["']([^"']+)["']$/i)?.replace(/^minecraft:/, '');
     if (!id || id === 'air') return null;
-
-    // count: Count:1b（旧版）或 count:1（新版）
-    const countMatch = snbt.match(/(?:Count|count):\s*(\d+)/i);
-    const count = countMatch ? Math.max(1, parseInt(countMatch[1], 10)) : 1;
-
-    // slot: Slot:0b（旧版）或 slot:0（新版）
-    const slotMatch = snbt.match(/(?:Slot|slot):\s*(-?\d+)/i);
-    const slot = slotMatch ? parseInt(slotMatch[1], 10) : 0;
-
-    // 附魔检测
+    const count = Math.max(1, Number(read(/^count:\s*(\d+)b?$/i) ?? 1));
+    const slot = Number(read(/^slot:\s*(-?\d+)b?$/i) ?? 0);
     const enchanted =
       /Enchantments:\s*\[/i.test(snbt) ||
       /"minecraft:enchantments"/i.test(snbt) ||
@@ -2343,7 +2323,7 @@ export class MCServerInstance extends EventEmitter {
     return { id, count, slot, durability: null, enchanted, customName };
   }
 
-  async getPlayerDetails(playerName) {
+  async getPlayerDetails(playerName, knownUuid) {
     const player = this.players.get(playerName);
     const savedData = this._loadPlayerData(playerName);
 
@@ -2393,7 +2373,7 @@ export class MCServerInstance extends EventEmitter {
     // 避免 stats 文件缺失时清零）：
     // 仅当 stats 值更大时采用 stats，否则保留自追踪累计值 + 会话时长，
     // 避免 stats 文件缺失（getTotalPlayTime 返回 0）时把详情页总时长清零。
-    const uuid = this._getPlayerUuid(playerName) || '';
+    const uuid = knownUuid || this._getPlayerUuid(playerName) || '';
     // uuid 空串（usercache 缺失）时 getTotalPlayTime 内部走 offline uuid 兜底
     const statsPlayTime = getTotalPlayTime({
       serverPath: this.serverPath,
@@ -2415,7 +2395,7 @@ export class MCServerInstance extends EventEmitter {
       details.spawnPoint = { ...this._worldSpawn };
     }
 
-    if (!this.isRunning) {
+    if (!this.isRunning || !details.isOnline) {
       return details;
     }
 
@@ -2487,17 +2467,20 @@ export class MCServerInstance extends EventEmitter {
         if (gmMatch) {
           const gm = parseInt(gmMatch[1]);
           const gmMap = { 0: 'survival', 1: 'creative', 2: 'adventure', 3: 'spectator' };
-          details.gameMode = gmMap[gm] || 'survival';
+          details.gameMode = gmMap[gm] ?? null;
         }
 
-        if (_isValidDataGet(dimResult)) {
-          if (dimResult.includes('minecraft:the_nether')) {
-            details.dimension = 'nether';
-          } else if (dimResult.includes('minecraft:the_end')) {
-            details.dimension = 'end';
-          } else {
-            details.dimension = 'overworld';
-          }
+        const dimension = dimResult?.match(
+          /has the following entity data:\s*["']?minecraft:(overworld|the_nether|the_end)["']?\s*$/,
+        )?.[1];
+        if (dimension) details.dimension = dimension.replace(/^the_/, '');
+        for (const [field, key] of [
+          ['Fire', 'isBurning'],
+          ['TicksFrozen', 'isFrozen'],
+        ]) {
+          const response = await _r('data get entity ' + playerName + ' ' + field);
+          const ticks = response?.match(/has the following entity data:\s*(-?\d+)[sS]?\s*$/)?.[1];
+          if (ticks !== undefined) details[key] = Number(ticks) > 0;
         }
 
         // 个人复活点（床/重生锚），兼容新旧版数据格式：
@@ -2558,7 +2541,7 @@ export class MCServerInstance extends EventEmitter {
         // 物品栏增强：在线玩家尝试 RCON 实时查询，成功则覆盖 dat 快照
         // RCON 整包查询受 4096 字节限制，截断时降级保留 dat 快照
         const rconInventory = await this._loadInventoryFromRcon(playerName);
-        if (rconInventory) details.inventory = rconInventory;
+        if (rconInventory) Object.assign(details, rconInventory);
 
         return details;
       } catch (e) {

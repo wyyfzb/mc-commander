@@ -18,7 +18,10 @@ import { MINECRAFT_POTIONS } from '@/lib/mc-potions'
 import { isItemAvailableIn } from '@/lib/mc-item-versions'
 import { DEFAULT_KITS, type KitPreset } from '@/lib/mc-kits'
 import { usePanelPreferencesStore } from '@/stores/panel-preferences'
+import { useServerStore } from '@/stores/server'
 import { mockContainerWidth } from '@tests/support/mock-container-width'
+import { NetworkError } from '@/api/client'
+import { usePlayersUiStore } from '@/features/players/store'
 import type { Player } from '@/api/types'
 import type { PlayerActionRequest } from '@/features/players/mutations'
 
@@ -46,7 +49,7 @@ vi.mock('@/api/preferences', () => ({
 function makePlayer(name: string, overrides: Partial<Player> = {}): Player {
   return {
     name,
-    uuid: '00000000-0000-4000-8000-000000000001',
+    uuid: `00000000-0000-4000-8000-${String(name.charCodeAt(0)).padStart(12, '0')}`,
     isOnline: true,
     ip: '',
     joinTime: null,
@@ -115,9 +118,10 @@ function renderPanel(opts: RenderOptions = {}) {
   const onAction = opts.onAction ?? vi.fn().mockResolvedValue(undefined)
   const onDone = opts.onDone ?? vi.fn()
   mockContainerWidth(opts.containerWidth ?? 960)
-  const result = render(
+  const panel = (overrides: Partial<React.ComponentProps<typeof GiveItemPanel>> = {}) => (
     <>
       <GiveItemPanel
+        instanceId="demo"
         player={player}
         batchTargets={batchTargets}
         isBatchMode={opts.isBatchMode ?? false}
@@ -125,11 +129,14 @@ function renderPanel(opts: RenderOptions = {}) {
         isRconConnected={opts.isRconConnected ?? true}
         onAction={onAction}
         onDone={onDone}
+        {...overrides}
       />
       <Toaster />
-    </>,
+    </>
   )
-  return { onAction, onDone, unmount: result.unmount }
+  const result = render(panel())
+  const update = (overrides: Parameters<typeof panel>[0]) => result.rerender(panel(overrides))
+  return { onAction, onDone, unmount: result.unmount, update }
 }
 
 /** 礼包可解析物品统计（目录外 id 静默跳过语义） */
@@ -154,6 +161,7 @@ if (typeof Element.prototype.hasPointerCapture !== 'function') {
 
 beforeEach(() => {
   localStorage.clear()
+  useServerStore.setState({ instanceId: 'demo' })
   // 偏好快照按「已拉回且为空」起测：未拉回时写入会被 store 拒绝，属单独用例
   preferences.remote = {}
   preferences.writes = []
@@ -228,7 +236,7 @@ describe('给予工作台：目录与清单', { timeout: 15000 }, () => {
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
     expect(screen.getByTestId('give-line-diamond')).toBeInTheDocument()
     expect(screen.getByTestId('item-cell-diamond')).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 1 个 · 1 条 give 命令')
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 1 个 · 1 条命令')
     expect(screen.getByRole('button', { name: '给予 Steve' })).toBeEnabled()
   })
 
@@ -237,7 +245,7 @@ describe('给予工作台：目录与清单', { timeout: 15000 }, () => {
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
     fireEvent.click(screen.getByLabelText('增加 钻石 数量'))
     fireEvent.click(screen.getByLabelText('增加 钻石 数量'))
-    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 3 个 · 1 条 give 命令')
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 3 个 · 1 条命令')
     fireEvent.click(screen.getByLabelText('减少 钻石 数量'))
     fireEvent.click(screen.getByLabelText('减少 钻石 数量'))
     fireEvent.click(screen.getByLabelText('减少 钻石 数量'))
@@ -251,9 +259,9 @@ describe('给予工作台：目录与清单', { timeout: 15000 }, () => {
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
     await user.click(screen.getByLabelText('钻石 快速数量'))
     await user.click(screen.getByRole('menuitem', { name: '6400' }))
-    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 6400 个 · 1 条 give 命令')
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 6400 个 · 1 条命令')
     fireEvent.click(screen.getByLabelText('增加 钻石 数量'))
-    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 6400 个 · 1 条 give 命令')
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 6400 个 · 1 条命令')
   })
 
   it('超过一组时摘要补「≈N组」（640 钻石 ≈10 组）', () => {
@@ -275,10 +283,9 @@ describe('给予工作台：目录与清单', { timeout: 15000 }, () => {
     expect(screen.getByText(/还没有物品/)).toBeInTheDocument()
   })
 
-  it('清单头显式写明发放目标（换人时清单保留，由用户决定是否清空）', () => {
+  it('清单头写明单人目标', () => {
     renderPanel()
-    expect(screen.getByText('发放给')).toBeInTheDocument()
-    expect(screen.getAllByText('Steve').length).toBeGreaterThan(0)
+    expect(screen.getByText('发放给 Steve')).toBeInTheDocument()
   })
 })
 
@@ -311,6 +318,7 @@ describe('给予工作台：按服务器版本过滤目录', { timeout: 15000 },
     for (const mcVersion of ['unknown', '25w35a']) {
       const { unmount } = render(
         <GiveItemPanel
+          instanceId="demo"
           player={makePlayer('Steve')}
           batchTargets={[makePlayer('Steve')]}
           isBatchMode={false}
@@ -367,16 +375,20 @@ describe('给予工作台：附魔配置', { timeout: 15000 }, () => {
     openEnchantPanel()
     expect(screen.getByText('附魔 · 钻石剑')).toBeInTheDocument()
     expect(screen.getByText('锋利')).toBeInTheDocument()
-    expect(screen.getAllByText('I-V').length).toBeGreaterThan(0)
-    // maxLevel=2 的火焰附加：开关打开后出现等级下拉
-    fireEvent.click(screen.getByLabelText('火焰附加 附魔开关'))
-    const levelSelect = screen.getByRole('combobox', { name: '火焰附加 等级' })
-    expect(levelSelect).toHaveTextContent('1')
-    fireEvent.click(levelSelect)
-    fireEvent.click(screen.getByRole('option', { name: '2' }))
-    expect(screen.getByRole('combobox', { name: '火焰附加 等级' })).toHaveTextContent('2')
-    // 清单行摘要随附魔更新（本用例只开了火焰附加）
-    expect(screen.getByTestId('give-line-diamond_sword')).toHaveTextContent('火焰附加')
+    const toggle = screen.getByLabelText('火焰附加 附魔开关')
+    act(() => toggle.focus())
+    fireEvent.click(toggle)
+    expect(screen.getByLabelText('火焰附加 附魔开关')).toHaveFocus()
+    const levels = screen.getByRole('radiogroup', { name: '火焰附加 等级' })
+    fireEvent.keyDown(levels, { key: 'ArrowRight' })
+    expect(within(levels).getByRole('radio', { name: 'II' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    expect(screen.getByTestId('give-line-diamond_sword')).toHaveTextContent('火焰附加 II')
+    expect(screen.getByTestId('give-command-preview')).toHaveTextContent(
+      '"minecraft:fire_aspect":2',
+    )
   })
 
   it('冲突附魔禁用（锋利↔亡灵杀手），解除冲突后恢复', () => {
@@ -385,6 +397,9 @@ describe('给予工作台：附魔配置', { timeout: 15000 }, () => {
     expect(screen.getByRole('switch', { name: '亡灵杀手 附魔开关' })).toBeEnabled()
     fireEvent.click(screen.getByLabelText('锋利 附魔开关'))
     expect(screen.getByRole('switch', { name: '亡灵杀手 附魔开关' })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: '亡灵杀手 附魔开关' })).toHaveAccessibleDescription(
+      '与锋利互斥',
+    )
     fireEvent.click(screen.getByLabelText('锋利 附魔开关'))
     expect(screen.getByRole('switch', { name: '亡灵杀手 附魔开关' })).toBeEnabled()
   })
@@ -464,6 +479,219 @@ describe('给予工作台：药水配置', { timeout: 15000 }, () => {
   })
 })
 
+describe('发放计划', { timeout: 30000 }, () => {
+  const steve = makePlayer('Steve')
+  const alex = makePlayer('Alex', { uuid: '' })
+  const away = makePlayer('Moss', { isOnline: false })
+  const selected = [away, steve, alex, makePlayer('Bob', { isOnline: false }), makePlayer('Kai')]
+  const add = (id: string) => fireEvent.click(screen.getByTestId(`item-cell-${id}`))
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  const setAmount = (name: string, count: number) => {
+    const input = screen.getByLabelText(`${name} 数量`)
+    fireEvent.change(input, { target: { value: String(count) } })
+    fireEvent.blur(input)
+  }
+
+  it('选 5 人发给 3 人：清单、确认均展示真实范围，取消不下发', () => {
+    const { onAction } = renderPanel({ isBatchMode: true, batchTargets: selected })
+    add('diamond')
+    const ticket = screen.getByTestId('give-ticket')
+    expect(ticket).toHaveTextContent('已选 5 人 · 发给 3 人')
+    expect(ticket).toHaveTextContent('离线跳过 2 人：Moss、Bob')
+    expect(ticket).toHaveTextContent('Steve、Alex、Kai')
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('每人 1 个 · 共 3 个 · 3 条命令')
+    click('给予 3 名玩家')
+    const dialog = screen.getByRole('dialog', { name: '确认批量给予' })
+    expect(dialog).toHaveTextContent('demo · MC 1.21.2')
+    expect(dialog).toHaveTextContent('Steve、Alex、Kai')
+    expect(dialog).toHaveTextContent('离线跳过 2 人：Moss、Bob')
+    expect(dialog).toHaveTextContent('钻石 × 1')
+    expect(dialog).toHaveTextContent('每人 1 个 · 共 3 个 · 3 条命令')
+    click('取消')
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('首人离线：两项按目标顺序预览、复制、确认和执行相同的四条命令', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const onAction = vi.fn().mockResolvedValue(undefined)
+    const { onDone } = renderPanel({
+      isBatchMode: true,
+      batchTargets: [away, steve, alex],
+      onAction,
+    })
+    add('diamond')
+    add('bread')
+    setAmount('钻石', 2)
+    setAmount('面包', 4)
+    const lines = [
+      'give Steve minecraft:diamond 2',
+      'give Steve minecraft:bread 4',
+      'give Alex minecraft:diamond 2',
+      'give Alex minecraft:bread 4',
+    ]
+    expect(screen.getByTestId('give-command-preview')).toHaveTextContent(lines[0]!)
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('每人 6 个 · 共 12 个 · 4 条命令')
+    click('等 4 条')
+    expect(screen.getByLabelText('全部发放命令').textContent).toBe(lines.join('\n'))
+    click('复制命令')
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(lines.join('\n')))
+    click('给予 2 名玩家')
+    expect(within(screen.getByRole('dialog')).getByLabelText('全部发放命令').textContent).toBe(
+      lines.join('\n'),
+    )
+    click('确认给予')
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(onAction.mock.calls).toEqual(lines.map((command) => [{ kind: 'command', command }]))
+  })
+
+  it('宽 759 时底部入口与清单统计一致，宽 760 时直接展示清单', async () => {
+    const narrow = renderPanel({ containerWidth: 759, isBatchMode: true, batchTargets: selected })
+    const open = await screen.findByRole('button', { name: '查看清单' })
+    add('diamond')
+    expect(open.parentElement).toHaveTextContent('已选 5 人 · 发给 3 人 · 跳过 2 人')
+    expect(open.parentElement).toHaveTextContent('每人 1 个 · 共 3 个 · 3 条命令')
+    fireEvent.click(open)
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('每人 1 个 · 共 3 个 · 3 条命令')
+    narrow.unmount()
+    renderPanel({ containerWidth: 760, isBatchMode: true, batchTargets: selected })
+    await act(async () => {})
+    expect(screen.getByTestId('give-ticket')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['在线状态', { batchTargets: [{ ...steve, isOnline: false }, alex] }],
+    ['目标身份', { batchTargets: [{ ...steve, uuid: 'other' }, alex] }],
+    ['目标名称', { batchTargets: [{ ...steve, name: 'Sam' }, alex] }],
+    ['服务器版本', { mcVersion: '26.2' }],
+    ['实例', { instanceId: 'another' }],
+    ['通道', { isRconConnected: false }],
+  ] satisfies [string, Partial<React.ComponentProps<typeof GiveItemPanel>>][])(
+    '确认中变更%s，旧确认失效且不发送',
+    (_, changes) => {
+      const { update, onAction } = renderPanel({ isBatchMode: true, batchTargets: [steve, alex] })
+      add('diamond')
+      click('给予 2 名玩家')
+      update(changes)
+      expect(screen.queryByRole('button', { name: '确认给予' })).not.toBeInTheDocument()
+      expect(onAction).not.toHaveBeenCalled()
+    },
+  )
+
+  it('命令通道或状态未确认时普通物品也不能发送，恢复后保留草稿', () => {
+    const { onAction, update } = renderPanel({ isRconConnected: false })
+    add('diamond')
+    expect(screen.getByLabelText('给予 Steve')).toBeDisabled()
+    expect(screen.queryByLabelText('复制命令')).not.toBeInTheDocument()
+    update({
+      isRconConnected: true,
+      ...{ commandWriteDisabledReason: '无法确认服务器状态，请刷新后重试' },
+    })
+    expect(screen.getByText('无法确认服务器状态，请刷新后重试')).toBeInTheDocument()
+    expect(screen.getByLabelText('给予 Steve')).toBeDisabled()
+    update({ isRconConnected: true })
+    expect(screen.getByLabelText('给予 Steve')).toBeEnabled()
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('版本不支持药水时整单阻断，不生成可误复制的半份命令；升级后恢复', () => {
+    const { update } = renderPanel({ mcVersion: '1.21.1' })
+    add('diamond')
+    add('speed')
+    update({ mcVersion: '1.20.4' })
+    expect(screen.getByLabelText('给予 Steve')).toBeDisabled()
+    expect(screen.getByText(/药水物品需要 MC 1.20.5/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('复制命令')).not.toBeInTheDocument()
+    update({ mcVersion: '26.2' })
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 2 个 · 2 条命令')
+  })
+
+  it('同服换人和切标签隔离数量与附魔；关闭详情清掉所有人的草稿', () => {
+    usePlayersUiStore.getState().openPlayerDetail('Steve', 'give')
+    const { update, unmount } = renderPanel()
+    add('diamond_sword')
+    setAmount('钻石剑', 2)
+    fireEvent.click(screen.getByLabelText('钻石剑 附魔设置'))
+    fireEvent.click(screen.getByLabelText('锋利 附魔开关'))
+    update({ player: alex, batchTargets: [alex] })
+    expect(screen.queryByTestId('give-line-diamond_sword')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('给予 Alex')).toBeDisabled()
+    add('bread')
+    update({ player: steve })
+    expect(screen.getByTestId('give-command-preview')).toHaveTextContent(
+      'give Steve minecraft:diamond_sword[enchantments={"minecraft:sharpness":1}] 2',
+    )
+    unmount()
+    const back = renderPanel({ player: alex })
+    expect(screen.getByTestId('give-command-preview')).toHaveTextContent(
+      'give Alex minecraft:bread 1',
+    )
+    back.unmount()
+    usePlayersUiStore.getState().closeDetail()
+    const reopened = renderPanel()
+    expect(screen.queryByTestId('give-line-diamond_sword')).not.toBeInTheDocument()
+    reopened.update({ player: alex })
+    expect(screen.queryByTestId('give-line-bread')).not.toBeInTheDocument()
+  })
+
+  it('回执晚于关闭重开时不会清掉相同玩家的新清单', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    usePlayersUiStore.getState().openPlayerDetail('Steve', 'give')
+    const view = renderPanel({ onAction: () => pending })
+    add('diamond')
+    fireEvent.click(screen.getByLabelText('给予 Steve'))
+    view.unmount()
+    usePlayersUiStore.getState().closeDetail()
+    renderPanel()
+    add('bread')
+    await act(async () => {
+      finish()
+      await pending
+    })
+    expect(screen.getByTestId('give-command-preview')).toHaveTextContent(
+      'give Steve minecraft:bread 1',
+    )
+  })
+
+  it('逐项区分成功、失败和未确认；换标签后只重试明确失败的目标与物品', async () => {
+    const onAction = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('拒绝'))
+      .mockRejectedValueOnce(new NetworkError('回执丢失'))
+      .mockResolvedValue(undefined)
+    const options = { isBatchMode: true, batchTargets: [steve, alex], onAction }
+    const first = renderPanel(options)
+    add('diamond')
+    add('bread')
+    click('给予 2 名玩家')
+    click('确认给予')
+    await waitFor(() => expect(first.onDone).toHaveBeenCalled())
+    expect(onAction).toHaveBeenCalledTimes(4)
+    first.unmount()
+    const second = renderPanel(options)
+    const ticket = screen.getByTestId('give-ticket')
+    expect(ticket).toHaveTextContent('成功 2 条，失败 1 条，未确认 1 条')
+    expect(ticket).toHaveTextContent('Alex · 钻石')
+    expect(ticket).toHaveTextContent('Steve · 面包')
+    expect(screen.getByTestId('give-summary')).toHaveTextContent('共 1 个 · 1 条命令')
+    expect(screen.getByTestId('give-command-preview')).toHaveTextContent(
+      'give Steve minecraft:bread 1',
+    )
+    click('重试 1 名玩家')
+    click('确认给予')
+    await waitFor(() => expect(second.onDone).toHaveBeenCalled())
+    expect(onAction.mock.calls.slice(4)).toEqual([
+      [{ kind: 'command', command: 'give Steve minecraft:bread 1' }],
+    ])
+    expect(screen.getByTestId('give-ticket')).toHaveTextContent('Alex · 钻石')
+    expect(screen.queryByLabelText('复制命令')).not.toBeInTheDocument()
+  })
+})
+
 // ── 执行链路 ─────────────────────────────────────────────────────
 
 describe('给予工作台：执行链路', { timeout: 30000 }, () => {
@@ -474,7 +702,7 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
     fireEvent.click(screen.getByLabelText('钻石剑 附魔设置'))
     fireEvent.click(screen.getByLabelText('锋利 附魔开关'))
     // 未连接时清单底部常驻告警，CTA 直接禁用（不再允许点了才报错）
-    expect(screen.getByText(/附魔与药水命令需要 RCON/)).toBeInTheDocument()
+    expect(screen.getByText(/需要 RCON 连接/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '给予 Steve' })).toBeDisabled()
     expect(onAction).not.toHaveBeenCalled()
   })
@@ -483,7 +711,7 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
     renderPanel({ isRconConnected: false })
     fireEvent.click(screen.getByRole('button', { name: '药水' }))
     fireEvent.click(screen.getByTestId('item-cell-speed'))
-    expect(screen.getByText(/附魔与药水命令需要 RCON/)).toBeInTheDocument()
+    expect(screen.getByText(/需要 RCON 连接/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '给予 Steve' })).toBeDisabled()
   })
 
@@ -494,7 +722,7 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
     fireEvent.click(screen.getByLabelText('钻石剑 附魔设置'))
     fireEvent.click(screen.getByLabelText('锋利 附魔开关'))
     fireEvent.click(screen.getByRole('button', { name: '给予 Steve' }))
-    expect(await screen.findByText('已给予 Steve 1 种物品')).toBeInTheDocument()
+    expect(await screen.findByText('发放命令已收到 1 条回执')).toBeInTheDocument()
     expect(onAction).toHaveBeenCalledWith({
       kind: 'command',
       command: 'give Steve minecraft:diamond_sword[enchantments={"minecraft:sharpness":1}] 1',
@@ -508,7 +736,7 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
     fireEvent.click(screen.getByTestId('item-cell-bread'))
     fireEvent.click(screen.getByRole('button', { name: '给予 Steve' }))
-    expect(await screen.findByText('已给予 Steve 2 种物品')).toBeInTheDocument()
+    expect(await screen.findByText('发放命令已收到 2 条回执')).toBeInTheDocument()
     expect(onAction).toHaveBeenCalledTimes(2)
     expect(onAction).toHaveBeenNthCalledWith(1, {
       kind: 'command',
@@ -531,11 +759,11 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
     fireEvent.click(screen.getByTestId('item-cell-bread'))
     fireEvent.click(screen.getByRole('button', { name: '给予 Steve' }))
-    expect(await screen.findByText('钻石 给予失败：网络错误')).toBeInTheDocument()
-    expect(await screen.findByText('已给予 Steve 1 种物品')).toBeInTheDocument()
+    expect(await screen.findByText(/成功 1 条，失败 1 条，未确认 0 条/)).toBeInTheDocument()
+    expect(screen.getByText(/Steve · 钻石.*失败/)).toBeInTheDocument()
     // 有失败时不收口：清单仍在，用户可直接重试
     expect(screen.getByTestId('give-line-diamond')).toBeInTheDocument()
-    expect(screen.getByTestId('give-line-bread')).toBeInTheDocument()
+    expect(screen.queryByTestId('give-line-bread')).not.toBeInTheDocument()
   })
 
   it('批量模式：在线执行 / 离线跳过 + 汇总 toast + CTA 写明人数', async () => {
@@ -547,10 +775,10 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
     })
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
     // 批量 CTA 必须显式带人数，避免「以为是给一个人」
-    fireEvent.click(screen.getByRole('button', { name: '给予 2 名玩家' }))
+    fireEvent.click(screen.getByRole('button', { name: '给予 1 名玩家' }))
     expect(onAction).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '确认给予' }))
-    expect(await screen.findByText('批量给予完成：成功 1，失败 0，跳过离线 1')).toBeInTheDocument()
+    expect(await screen.findByText('发放命令已收到 1 条回执，跳过离线 1 人')).toBeInTheDocument()
     expect(onAction).toHaveBeenCalledTimes(1)
     expect(onAction).toHaveBeenCalledWith({
       kind: 'command',
@@ -575,7 +803,7 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
       onAction,
     })
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
-    fireEvent.click(screen.getByRole('button', { name: '给予 1 名玩家' }))
+    expect(screen.getByRole('button', { name: '无法发放' })).toBeDisabled()
     expect(await screen.findByText('所选玩家均已离线，无法执行')).toBeInTheDocument()
     expect(onAction).not.toHaveBeenCalled()
   })
@@ -585,7 +813,7 @@ describe('给予工作台：执行链路', { timeout: 30000 }, () => {
     renderPanel({ onAction })
     fireEvent.click(screen.getByTestId('item-cell-diamond'))
     fireEvent.click(screen.getByRole('button', { name: '给予 Steve' }))
-    await screen.findByText('已给予 Steve 1 种物品')
+    await screen.findByText('发放命令已收到 1 条回执')
     expect(screen.getByText('最近')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '最近：钻石' }))
     expect(screen.getByTestId('give-line-diamond')).toBeInTheDocument()
@@ -605,7 +833,7 @@ describe('给予工作台：命令折叠', { timeout: 15000 }, () => {
       'give Steve minecraft:diamond 1',
     )
     fireEvent.click(screen.getByRole('button', { name: '等 2 条' }))
-    expect(screen.getByText('give Steve minecraft:bread 1')).toBeInTheDocument()
+    expect(screen.getByLabelText('全部发放命令')).toHaveTextContent('give Steve minecraft:bread 1')
     fireEvent.click(screen.getByLabelText('复制命令'))
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(
@@ -632,9 +860,7 @@ describe('给予工作台：礼包预设', { timeout: 15000 }, () => {
     const { kinds, total } = kitResolvable(kit)
     fireEvent.click(screen.getByTestId(`kit-chip-${kit.name}`))
     expect(await screen.findByText(`已添加「${kit.name}」到发放清单`)).toBeInTheDocument()
-    expect(screen.getByTestId('give-summary')).toHaveTextContent(
-      `共 ${total} 个 · ${kinds} 条 give 命令`,
-    )
+    expect(screen.getByTestId('give-summary')).toHaveTextContent(`共 ${total} 个 · ${kinds} 条命令`)
   })
 
   it('应用礼包：目录外 id 不静默丢弃（建材包 quartz_block 缺失须告知）', async () => {
@@ -651,7 +877,7 @@ describe('给予工作台：礼包预设', { timeout: 15000 }, () => {
         kits: [
           {
             name: '混合包',
-            icon: '📦',
+            icon: 'bread',
             desc: '',
             items: [
               { id: 'diamond', count: 1 },
@@ -683,7 +909,7 @@ describe('给予工作台：礼包预设', { timeout: 15000 }, () => {
     fireEvent.click(within(editor).getByRole('button', { name: '创建' }))
     expect(await screen.findByText('请输入礼包名称')).toBeInTheDocument()
     fireEvent.change(within(editor).getByLabelText('礼包名称'), { target: { value: '测试礼包' } })
-    fireEvent.click(within(editor).getByLabelText('选择图标 ⭐'))
+    fireEvent.click(within(editor).getByLabelText('选择图标 钻石'))
     fireEvent.change(within(editor).getByLabelText('搜索礼包物品'), { target: { value: '钻石' } })
     fireEvent.click(within(editor).getAllByRole('button', { name: /^钻石/ })[0]!)
     expect(within(editor).getByText('当前物品（1）')).toBeInTheDocument()
@@ -692,7 +918,7 @@ describe('给予工作台：礼包预设', { timeout: 15000 }, () => {
     const stored = preferences.writes.at(-1)?.kits as KitPreset[]
     expect(stored).toHaveLength(DEFAULT_KITS.length + 1)
     const created = stored.find((k) => k.name === '测试礼包')
-    expect(created?.icon).toBe('⭐')
+    expect(created?.icon).toBe('diamond')
     expect(created?.items).toEqual([{ id: 'diamond', count: 1 }])
     await user.keyboard('{Escape}')
   })
@@ -722,7 +948,7 @@ describe('给予工作台：礼包预设', { timeout: 15000 }, () => {
     await user.click(await screen.findByRole('menuitem', { name: /删除/ }))
     const dialog = await screen.findByRole('dialog', { name: '删除礼包' })
     fireEvent.click(within(dialog).getByRole('button', { name: '删除' }))
-    expect(await screen.findByText('礼包保存失败，请重试')).toBeInTheDocument()
+    expect(await screen.findByText('面板偏好尚未加载，请重新加载后重试。')).toBeInTheDocument()
     expect(preferences.writes).toEqual([])
   })
 })

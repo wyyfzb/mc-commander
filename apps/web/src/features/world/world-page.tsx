@@ -9,7 +9,8 @@
  * - 服务器切换：query key 含 instanceId，自动切换；无服务器显示空态
  */
 import { useState } from 'react'
-import { Archive, RefreshCw } from 'lucide-react'
+import { Archive, ChevronDown, Globe, RefreshCw } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { useSearchParams } from 'react-router'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
@@ -36,9 +37,14 @@ import { useNavigate } from 'react-router'
 type WorldTab = 'properties' | 'gamerule' | 'datapack'
 
 export function WorldPage() {
-  const [searchParams, setSearchParams] = useSearchParams()
   const instanceId = useServerStore((s) => s.instanceId)
-  /** 属性面板编辑态（未保存守卫） */
+  if (!instanceId) return <InstanceRequiredState />
+  return <InstanceWorld key={instanceId} instanceId={instanceId} />
+}
+
+function InstanceWorld({ instanceId }: { instanceId: string }) {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [showOverview, setShowOverview] = useState(false)
   const [propertiesEditing, setPropertiesEditing] = useState(false)
   const guard = useUnsavedGuard(propertiesEditing)
   const config = useConnectionStore()
@@ -49,13 +55,8 @@ export function WorldPage() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
-  // 无服务器门：加载中/加载失败/真空态/待选中四态各自诚实（见 InstanceRequiredState）
-  if (!instanceId) {
-    return <InstanceRequiredState />
-  }
-
-  const isRconConnected = statusQuery.data?.capabilities.rcon ?? false
-  const msmpAvailable = statusQuery.data?.capabilities.msmp ?? false
+  const isRconConnected = !statusQuery.isError && !!statusQuery.data?.capabilities.rcon
+  const msmpAvailable = !statusQuery.isError && !!statusQuery.data?.capabilities.msmp
   const mcVersion = statusQuery.data?.mcVersion ?? ''
 
   /** 当前 Tab（URL 深链接初始化；非法值回退 properties） */
@@ -83,7 +84,7 @@ export function WorldPage() {
     void queryClient.invalidateQueries({ queryKey: queryKeys.instance(instanceId) })
   }
 
-  const isRunning = statusQuery.data?.isRunning ?? false
+  const isRunning = statusQuery.isError ? undefined : statusQuery.data?.isRunning
 
   return (
     /* @container：主从分栏按「可用内容宽」切档而非视口宽——侧栏可折叠（56px ↔ 208px），
@@ -92,31 +93,55 @@ export function WorldPage() {
     <div className="@container flex h-full min-h-0 flex-col gap-4 p-4">
       <PageHeader
         title="世界"
-        description="服务器属性 · 游戏规则 · 数据包"
+        description={<span className="hidden @3xl:inline">服务器属性 · 游戏规则 · 数据包</span>}
         actions={
-          <Button variant="outline" size="sm" onClick={() => navigate('/backups')}>
-            <Archive aria-hidden />
-            备份管理
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="@3xl:hidden"
+              aria-controls="world-overview"
+              aria-expanded={showOverview}
+              onClick={() => setShowOverview((open) => !open)}
+            >
+              <Globe aria-hidden />
+              世界概览
+              <ChevronDown className={showOverview ? 'rotate-180' : undefined} aria-hidden />
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => navigate('/backups')}>
+              <Archive aria-hidden />
+              备份管理
+            </Button>
+          </div>
         }
       />
 
       {/* ── 数据错误横幅（查询失败明确报错，避免左栏/属性面板把错误呈现为空态） ── */}
-      {(worldQuery.isError || propertiesQuery.isError) && (
-        <NoticeBanner variant="error">
-          <span className="flex items-center gap-2">
-            <b>世界数据获取失败</b> ·{/* 双查询同错时两部分都列出（审查观察①） */}
-            {[
-              worldQuery.isError ? '世界信息不可用' : null,
-              propertiesQuery.isError ? '服务器属性不可用' : null,
-            ]
-              .filter(Boolean)
-              .join('、')}
+      {(worldQuery.isError || propertiesQuery.isError || statusQuery.isError) && (
+        <NoticeBanner variant="error" role="alert">
+          <span className="flex items-center justify-between gap-2">
+            <span>
+              {[
+                worldQuery.isError
+                  ? worldQuery.data
+                    ? '世界信息可能已过期'
+                    : '世界信息读取失败'
+                  : null,
+                propertiesQuery.isError
+                  ? propertiesQuery.data
+                    ? '属性可能已过期'
+                    : '服务器属性读取失败'
+                  : null,
+                statusQuery.isError ? '无法确认服务器版本与命令通道' : null,
+              ]
+                .filter(Boolean)
+                .join('、')}
+            </span>
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 px-1.5 text-mcs-2xs text-mcs-error-fg"
               onClick={() => {
+                if (statusQuery.isError) void statusQuery.refetch()
                 if (worldQuery.isError) void worldQuery.refetch()
                 if (propertiesQuery.isError) void propertiesQuery.refetch()
               }}
@@ -132,8 +157,14 @@ export function WorldPage() {
           分栏阈值为容器档 @3xl=768px：左栏固定 320px + 列距 16px + 右栏最小 432px。
           低于此宽右栏 Tabs 会被压到读不了几行，改为上下堆叠（左栏限高内滚） */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 @3xl:flex-row">
-        {/* 左栏：世界信息 + 维度卡（窄内容宽整宽堆叠并限高内滚，@3xl 起固定 320px） */}
-        <div className="flex min-h-0 w-full shrink-0 flex-col gap-4 overflow-y-auto max-h-[45%] @3xl:max-h-none @3xl:w-80">
+        <section
+          id="world-overview"
+          aria-label="世界概览"
+          className={cn(
+            'min-h-0 max-h-[45%] w-full shrink-0 flex-col gap-4 overflow-y-auto @3xl:flex @3xl:max-h-none @3xl:w-80',
+            showOverview ? 'flex' : 'hidden',
+          )}
+        >
           <WorldInfoCard
             world={worldQuery.data ?? null}
             isLoading={worldQuery.isLoading}
@@ -144,7 +175,7 @@ export function WorldPage() {
             dimensions={worldQuery.data?.dimensions}
             className="animate-mcs-fade-up mcs-delay-2"
           />
-        </div>
+        </section>
 
         {/* ── 右栏：属性 / 游戏规则 Tabs ── */}
         {/* flush：内距由标签条自己给（它的下边框要通到卡片边） */}
@@ -218,7 +249,10 @@ export function WorldPage() {
         cancelText="留下"
         confirmText="放弃修改并离开"
         danger
-        onConfirm={guard.proceed}
+        onConfirm={() => {
+          setPropertiesEditing(false)
+          guard.proceed()
+        }}
       />
     </div>
   )

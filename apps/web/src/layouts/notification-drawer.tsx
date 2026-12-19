@@ -207,6 +207,9 @@ interface Destination {
 }
 
 function destinationOf(item: NotificationItem): Destination | null {
+  if (item.type === 'webhookFailed') {
+    return { to: '/settings/notifications/external', label: '检查外部推送' }
+  }
   if (item.type.startsWith('backup') || item.type.startsWith('restore')) {
     return {
       to: '/backups',
@@ -295,8 +298,7 @@ function NotificationRow({
       type="button"
       onClick={open}
       className={cn(
-        'flex max-w-65 gap-2 rounded-mcs-sm border px-3 py-2 text-left',
-        !nested && (isPlayer ? 'self-start rounded-bl-mcs-xs' : 'self-end rounded-br-mcs-xs'),
+        'flex w-full shrink-0 gap-2 rounded-mcs-sm border px-3 py-2 text-left wrap-anywhere',
         !nested && !isPlayer && 'bg-mcs-bg-secondary',
         isPlayer && color.bg,
         item.readAt === null ? cn('border', color.border) : 'border-mcs-border-muted',
@@ -314,10 +316,11 @@ function NotificationRow({
         </span>
       )}
       <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="flex items-center gap-1.5">
-          <Icon className={cn('size-3', color.text)} aria-hidden />
-          {unread && <span className="size-1.5 rounded-full bg-mcs-accent" aria-hidden />}
-          <time dateTime={item.occurredAt} className="text-mcs-2xs text-mcs-text-muted tnum">
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-mcs-xs text-mcs-text-muted">
+          <Icon className={cn('size-3.5 shrink-0', color.text)} aria-hidden />
+          {unread && <span className="size-1.5 shrink-0 rounded-full bg-mcs-accent" aria-hidden />}
+          <span className="min-w-0 flex-auto">{serverName ?? '主机级'}</span>
+          <time dateTime={item.occurredAt} className="mcs-num shrink-0">
             {formatNotificationTime(Date.parse(item.occurredAt))}
           </time>
         </span>
@@ -577,20 +580,18 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
     setUndo(null)
   }
 
-  const emptyCopy = !socketConnected
-    ? '实时连接已断开，暂时无法确认通知记录。'
-    : effectiveFilter
-      ? '没有匹配的通知。'
-      : view === 'anomaly'
-        ? '当前范围内没有异常记录。'
-        : '最近 30 天没有通知记录。'
+  const emptyCopy = effectiveFilter
+    ? '没有匹配的通知。'
+    : view === 'anomaly'
+      ? '当前范围内没有异常记录。'
+      : '最近 30 天没有通知记录。'
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
         showCloseButton={false}
-        className="flex w-96 max-w-full flex-col p-0 shadow-mcs-overlay"
+        className="flex max-w-96 flex-col gap-0 p-0 shadow-mcs-overlay data-[side=right]:w-full"
         // Radix 没有绑定 trigger：默认关闭后焦点落到 body，键盘用户丢失位置
         onCloseAutoFocus={(event) => {
           event.preventDefault()
@@ -631,7 +632,7 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
           </div>
         </SheetHeader>
 
-        <div className="flex shrink-0 items-center gap-2 border-b border-mcs-border-muted px-4 py-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-mcs-border-muted px-4 py-2">
           <div className="flex items-center gap-1" role="group" aria-label="通知视图">
             <Button
               variant="ghost"
@@ -679,11 +680,19 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
-          {!socketConnected && (
+          {!socketConnected && !forbidden && (
             <NoticeBanner variant="warning" icon={WifiOff}>
-              {items.length > 0
-                ? '实时连接已断开，当前显示上次加载的记录。'
-                : '实时连接已断开，暂时无法加载通知记录。'}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>实时推送已断开，新通知可能延迟。</span>
+                {!inbox.isError && (
+                  <NoticeBannerAction
+                    onClick={() => void inbox.refetch()}
+                    disabled={inbox.isFetching}
+                  >
+                    刷新记录
+                  </NoticeBannerAction>
+                )}
+              </div>
             </NoticeBanner>
           )}
 
@@ -749,16 +758,7 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
                 <p className="text-mcs-sm text-mcs-text-muted">{emptyCopy}</p>
-                {!socketConnected ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void inbox.refetch()}
-                    disabled={inbox.isFetching}
-                  >
-                    重试
-                  </Button>
-                ) : effectiveFilter ? (
+                {effectiveFilter ? (
                   <Button variant="outline" size="sm" onClick={clearFilter}>
                     清空筛选
                   </Button>
@@ -861,21 +861,31 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
           )}
         </div>
 
-        {/* 底部：偏好设置入口 */}
-        <footer className="shrink-0 border-t border-mcs-border-muted px-4 py-3">
-          <button
-            type="button"
+        <footer className="flex shrink-0 gap-2 border-t border-mcs-border-muted p-3">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="flex-1"
             onClick={() => {
               onOpenChange(false)
               navigate('/settings/notifications')
             }}
-            className="flex w-full items-center gap-2 rounded-mcs-sm text-mcs-xs text-mcs-text-muted transition-colors hover:bg-mcs-state-hover hover:text-mcs-text-default"
           >
-            <Settings2 className="size-3.5" aria-hidden />
-            提醒设置
-            <span className="ml-auto text-mcs-2xs text-mcs-text-muted">站内提醒 / 外部推送</span>
-            <ChevronRight className="size-3.5" aria-hidden />
-          </button>
+            <Settings2 aria-hidden />
+            站内提醒设置
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="flex-1"
+            onClick={() => {
+              onOpenChange(false)
+              navigate('/settings/notifications/external')
+            }}
+          >
+            <Webhook aria-hidden />
+            外部推送
+          </Button>
         </footer>
       </SheetContent>
     </Sheet>

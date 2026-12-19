@@ -12,7 +12,13 @@ import { CommandPreview } from '@/components/mcs/command-preview'
 import { LoadingButton } from '@/components/mcs/loading-button'
 import { Label } from '@/components/ui/label'
 import { useRadioGroup } from '@/hooks/use-radio-group'
-import { formatBatchSummary, formatFailureDetails, runBatchForTargets } from '@/lib/mc-batch'
+import {
+  batchToastVariant,
+  formatBatchSummary,
+  formatFailureDetails,
+  runBatchForTargets,
+} from '@/lib/mc-batch'
+import { notifyPlayerActionError } from '../../mutations'
 import type { ActionFormProps } from './types'
 import { OfflineBanner } from './offline-banner'
 
@@ -86,13 +92,15 @@ export function ExperienceForm({
             await onAction({ kind: 'command', command: buildCommand(p.name) })
           },
         })
-        toast.success(formatBatchSummary('给予经验', results), {
+        toast[batchToastVariant(results)](formatBatchSummary('给予经验', results), {
           description: formatFailureDetails(results),
         })
       } else if (player) {
         await onAction({ kind: 'command', command: buildCommand(player.name) })
         toast.success(`已执行：${getPreview()}`)
       }
+    } catch (error) {
+      notifyPlayerActionError('调整经验', error)
     } finally {
       setLoading(false)
     }

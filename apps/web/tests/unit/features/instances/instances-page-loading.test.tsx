@@ -3,7 +3,7 @@
  * 断言结构而非像素（jsdom 无布局引擎）：占位必须是 mcs 骨架基座（`data-slot="skeleton"`）
  * 且保持列表的 h-28 卡高。既有一处静态 `bg-mcs-bg-muted` 占位读起来像「坏了」而非「加载中」。
  * 列数恒定（`INSTANCE_GRID_CLASS`）：真实网格与骨架共用同一条声明，装几个服务器都不跳变；
- * 两格＝一张服务器卡 + 单服务器形态下的部署引导块（三列档跨两列，骨架同样跨列，几何逐格对齐）。
+ * 宽屏优先给服务器卡留足操作宽度，部署引导只占辅助列。
  * 骨架容器是 `role="status"`（读屏能进可访问树并播报「加载服务器中」），格本身 aria-hidden
  * MSW 拦截：列表请求挂起（永不 resolve）以停在加载态；结构占位虚构数据
  */
@@ -77,9 +77,8 @@ describe('InstancesPage · 加载态', () => {
     expect(INSTANCE_GRID_CLASS).toContain('@5xl:grid-cols-3')
     expect(viewportTier('sm')).toBe(false)
     expect(viewportTier('xl')).toBe(false)
-    expect(bars[0]?.className).not.toContain('@5xl:col-span-2')
-    // 第二格跨两列：与真实引导块同几何，三列档冷加载不再 2→3 列跳变
-    expect(bars[1]?.className).toContain('@5xl:col-span-2')
+    expect(bars[0]?.className).toContain('@5xl:col-span-2')
+    expect(bars[1]?.className).not.toContain('@5xl:col-span-2')
     for (const bar of bars) {
       expect(bar).toHaveClass('h-28')
       // 骨架基座自带流光动效；静态灰块（无动效）会被读成「坏了」而不是「加载中」

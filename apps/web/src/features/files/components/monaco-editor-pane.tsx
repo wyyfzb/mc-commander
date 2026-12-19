@@ -318,7 +318,8 @@ export function MonacoEditorPane({
           <Editor
             path={path}
             language={languageForFile(path)}
-            value={content}
+            // 快速键入时有多个版本在途，受控 value 会把过期渲染回写给 Monaco。
+            defaultValue={content}
             theme={theme === 'dark' ? 'mcs-dark' : 'mcs-light'}
             loading={null}
             options={{

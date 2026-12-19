@@ -6,11 +6,13 @@ import { setupServer } from 'msw/node'
 import { http, HttpResponse } from 'msw'
 import { Toaster } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { handlers } from '@tests/support/handlers'
+import { handlers, mockInstanceStatus } from '@tests/support/handlers'
 import { ServerTerminal } from '@/features/dashboard/components/server-terminal'
 import { useTerminalStore } from '@/stores/terminal'
 import { useServerStore } from '@/stores/server'
 import { useConnectionStore } from '@/stores/connection'
+import { useUiStore } from '@/stores/ui'
+import { MAX_BUFFER_ENTRIES } from '@/lib/terminal-log'
 
 /**
  * 终端组件测试：Ctrl+L 清屏（xterm 在 jsdom 不可用，mock 掉；buffer 清空断言）/
@@ -37,7 +39,12 @@ const xtermStub = vi.hoisted(() => {
     }[],
     resultCb: null as ResultCb | null,
     /** Terminal 服务器（单渲染一个） */
-    terminals: [] as unknown[],
+    terminals: [] as {
+      buffer: { active: { baseY: number; viewportY: number } }
+      options: { theme?: unknown }
+    }[],
+    scrollToBottom: vi.fn(),
+    scrollToLine: vi.fn(),
     /** 渲染事件序列：write/clear 依序记录（JVM 切换全量重写断言用） */
     events: [] as TermEvent[],
   }
@@ -51,13 +58,15 @@ vi.mock('@xterm/xterm', () => ({
     buffer = { active: { baseY: 0, cursorY: 0, viewportY: 0 } }
     loadAddon() {}
     open() {}
-    write(t: string) {
-      xtermStub.events.push({ op: 'write', text: t })
+    write(t: string, done?: () => void) {
+      if (t) xtermStub.events.push({ op: 'write', text: t })
+      done?.()
     }
     clear() {
       xtermStub.events.push({ op: 'clear' })
     }
-    scrollToBottom() {}
+    scrollToBottom = xtermStub.scrollToBottom
+    scrollToLine = xtermStub.scrollToLine
     dispose() {}
     focus() {}
     onScroll() {
@@ -114,9 +123,12 @@ beforeEach(() => {
   xtermStub.resultCb = null
   xtermStub.terminals.length = 0
   xtermStub.events.length = 0
+  xtermStub.scrollToBottom.mockClear()
+  xtermStub.scrollToLine.mockClear()
+  useUiStore.setState({ theme: 'dark', terminalAutoScroll: true })
   useConnectionStore.setState({ baseUrl: '', apiKey: 'test-key', status: 'ready' })
   useServerStore.setState({
-    status: { isRunning: true } as never,
+    status: mockInstanceStatus,
     systemStats: null,
     instanceId: 'demo',
     socketConnected: true,
@@ -126,7 +138,7 @@ beforeEach(() => {
 })
 
 function renderTerminal() {
-  const qc = new QueryClient()
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
@@ -138,6 +150,111 @@ function renderTerminal() {
 }
 
 describe('ServerTerminal', () => {
+  it('没有崩溃记录也能从终端主动取样，目标是当前实例', () => {
+    useUiStore.getState().setPerfSheetInstanceId(null)
+    renderTerminal()
+    fireEvent.click(screen.getByRole('button', { name: '查卡顿' }))
+    expect(useUiStore.getState().perfSheetInstanceId).toBe('demo')
+  })
+
+  it('历史日志读取失败时可重试，实时日志仍可阅读', async () => {
+    server.use(http.get('*/api/v1/instances/:id/logs', () => HttpResponse.error(), { once: true }))
+    renderTerminal()
+    const retry = await screen.findByRole('button', { name: '重试读取日志' })
+    expect(screen.queryByText(/等待服务器日志/)).not.toBeInTheDocument()
+    act(() => useTerminalStore.getState().pushEntry('demo', '实时行', 'stdout'))
+    expect(screen.getByTestId('sr-live-mirror')).toHaveTextContent('实时行')
+    fireEvent.click(retry)
+    await waitFor(() => expect(screen.queryByText('历史日志加载失败')).not.toBeInTheDocument())
+    expect(screen.getByTestId('sr-live-mirror')).toHaveTextContent('实时行')
+  })
+
+  it('缓冲裁头仍只追加新行，同文日志不合并，配色切换不重放', () => {
+    const { pushEntry } = useTerminalStore.getState()
+    for (let i = 1; i <= MAX_BUFFER_ENTRIES; i++) pushEntry('demo', `line-${i}`, 'stdout')
+    renderTerminal()
+    const terminal = xtermStub.terminals[0]!
+    const theme = terminal.options.theme
+    xtermStub.events.length = 0
+    act(() => useUiStore.getState().setTheme('light'))
+    expect(terminal.options.theme).not.toBe(theme)
+    act(() => {
+      pushEntry('demo', '下一条', 'stdout')
+      pushEntry('demo', '下一条', 'stdout')
+      pushEntry('other', '其他实例', 'stdout')
+      pushEntry('demo', '末条', 'stderr')
+    })
+    expect(xtermStub.events).toEqual([
+      { op: 'write', text: expect.stringContaining('下一条') },
+      { op: 'write', text: expect.stringContaining('下一条') },
+      { op: 'write', text: expect.stringContaining('末条') },
+    ])
+    const mirror = screen.getByTestId('sr-live-mirror')
+    expect(mirror.textContent?.split('\n')).toEqual([
+      ...Array.from({ length: 17 }, (_, i) => `line-${MAX_BUFFER_ENTRIES - 16 + i}`),
+      '下一条',
+      '下一条',
+      '末条',
+    ])
+  })
+
+  it('重启与首条日志同批到达，清屏后画布和读屏都不残留', () => {
+    const { pushEntry, resetForRestart } = useTerminalStore.getState()
+    pushEntry('demo', '旧进程', 'stdout')
+    renderTerminal()
+    const mirror = screen.getByTestId('sr-live-mirror')
+    xtermStub.events.length = 0
+    act(() => {
+      resetForRestart()
+      pushEntry('demo', '新进程', 'stdout')
+    })
+    expect(xtermStub.events).toEqual([
+      { op: 'clear' },
+      { op: 'write', text: expect.stringContaining('新进程') },
+    ])
+    expect(mirror.textContent).toBe('新进程')
+    fireEvent.click(screen.getByRole('button', { name: '清空终端' }))
+    expect(mirror).toBeEmptyDOMElement()
+    act(() => pushEntry('demo', '继续', 'stdout'))
+    expect(mirror.textContent).toBe('继续')
+  })
+
+  it('从其他实例切回时不向画布写入旧缓冲', () => {
+    const { setInstance, pushEntry } = useTerminalStore.getState()
+    setInstance('other')
+    pushEntry('other', '别服日志', 'stdout')
+    renderTerminal()
+    act(() => pushEntry('demo', '本服日志', 'stdout'))
+    expect(xtermStub.events.filter((e) => e.op === 'write')).toEqual([
+      { op: 'write', text: expect.stringContaining('本服日志') },
+    ])
+  })
+
+  it('上滚时仍写日志但不抢回底部，返回底部才跟随', () => {
+    const { pushEntry } = useTerminalStore.getState()
+    renderTerminal()
+    const active = xtermStub.terminals[0]!.buffer.active
+    active.baseY = 40
+    active.viewportY = 30
+    xtermStub.scrollToBottom.mockClear()
+    act(() => pushEntry('demo', '上滚期间', 'stdout'))
+    expect(xtermStub.scrollToBottom).not.toHaveBeenCalled()
+    expect(screen.getByTestId('sr-live-mirror')).toHaveTextContent('上滚期间')
+    active.viewportY = active.baseY
+    act(() => pushEntry('demo', '回到底部', 'stdout'))
+    expect(xtermStub.scrollToBottom).toHaveBeenCalledTimes(1)
+  })
+
+  it('禁用自动滚动时即使位于底部也保留阅读位置', () => {
+    useUiStore.setState({ terminalAutoScroll: false })
+    renderTerminal()
+    const active = xtermStub.terminals[0]!.buffer.active
+    active.baseY = active.viewportY = 8
+    act(() => useTerminalStore.getState().pushEntry('demo', '新日志', 'stdout'))
+    expect(xtermStub.scrollToLine).toHaveBeenCalledWith(8)
+    expect(xtermStub.scrollToBottom).not.toHaveBeenCalled()
+  })
+
   it('Ctrl+L 清空终端缓冲（window 捕获，P0 快捷键）', async () => {
     renderTerminal()
     // 等历史日志回填（MSW logs 端点）后塞入缓冲，再验证清屏
@@ -360,16 +477,19 @@ describe('ServerTerminal JVM 眼睛切换（复现修复）', () => {
     expect(rewrittenBack.some((t) => t.includes('restricted method'))).toBe(false)
   })
 
-  it('停止态且缓冲非空 → 显示「服务器已停止」状态条；运行中不显示（DOM 状态条随运行态显隐，不再写画布残留）', async () => {
-    useServerStore.setState({ status: { isRunning: false } as never })
+  it('日志先于状态到达时不报停止，只有当前实例明确停止时才标为最后日志', () => {
+    useServerStore.setState({ status: null })
     useTerminalStore.setState({
-      buffer: [{ text: '[19:37:44] Stopping server', level: 'info', jvmWarning: false }],
-    } as never)
+      buffer: [{ text: '[19:37:44] Stopping server', level: 'INFO', jvmWarning: false }],
+    })
     renderTerminal()
-    expect(screen.getByRole('status').textContent).toContain('服务器已停止')
-
-    // 翻转为运行中 → 状态条随显隐消失（标记若写进 xterm 画布就无法擦除，刷新竞态下会残留停止标记）
-    useServerStore.setState({ status: { isRunning: true } as never })
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    expect(screen.queryByText(/服务器已停止/)).not.toBeInTheDocument()
+    const stopped = { ...mockInstanceStatus, isRunning: false, startupState: 'stopped' as const }
+    act(() => useServerStore.setState({ status: { ...stopped, id: 'other' } }))
+    expect(screen.queryByText(/服务器已停止/)).not.toBeInTheDocument()
+    act(() => useServerStore.setState({ status: stopped }))
+    expect(screen.getByRole('status')).toHaveTextContent('服务器已停止')
+    act(() => useServerStore.setState({ status: mockInstanceStatus }))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })

@@ -2,7 +2,7 @@
  * stats-collector 实例统计采集域模块行为级测试（补测）
  * - 调度链：串行化递归 setTimeout + 代际 epoch 防双链（fake timers 推钟）
  * - 系统采集：/proc fixture 驱动差分 CPU 计算 + win32 PowerShell 分支 + ps 兜底
- * - MSPT：tick query 主路径 + TPS 回退反推（真实 isRconConnected getter 链路）
+ * - MSPT：tick query 主路径 + TPS 回退（真实 isRconConnected getter 链路）
  * - 世界状态：三级时间 fallback 链 + weather.dat 真实 NBT fixture
  * - 玩家采集：RCON 响应解析 / 入睡事件 / 计数聚合 / 错误隔离
  * RCON 为外部 IO 边界（单测无法直连真实服务器），按既有范式在实例边界 stub，
@@ -179,6 +179,8 @@ describe('_stopStatsCollection 清理与代际推进', () => {
     inst._playerStatsEpoch = 2;
     inst._msptEpoch = 3;
     inst._worldStateEpoch = 4;
+    inst.tps = 12.7;
+    inst._mspt = 78.74015748031496;
     inst._stopStatsCollection();
     expect(inst._statsTimer).toBeNull();
     expect(inst._msptTimer).toBeNull();
@@ -187,6 +189,8 @@ describe('_stopStatsCollection 清理与代际推进', () => {
     expect(inst._playerStatsEpoch).toBe(3);
     expect(inst._msptEpoch).toBe(4);
     expect(inst._worldStateEpoch).toBe(5);
+    expect(inst.tps).toBeNull();
+    expect(inst._mspt).toBe(0);
     // 推进任意时间后预置定时器不再触发（clearInterval/clearTimeout 生效）
     const collect = vi.fn();
     inst._collectStats = collect;
@@ -647,18 +651,34 @@ describe('_collectMspt：tick query 主路径与 TPS 回退（真实 isRconConne
     expect(inst._mspt).toBe(0);
   });
 
-  it('tick query 命中 mean 字段：直接解析 MSPT，不再回退 tps', async () => {
+  it('tick query 命中 mean 字段：直接解析 MSPT，TPS 保持缺测', async () => {
     const inst = rconEnabledInstance();
+    inst.tps = 12.7;
     stubRconSend(inst, (cmd) => {
       expect(cmd).toBe('tick query');
       return 'Average tick time: 1173141590 ns. Running 2453 ticks behind. mean: 6.25 ms, median: 5.1 ms';
     });
     await inst._collectMspt();
     expect(inst._mspt).toBe(6.25);
+    expect(inst.tps).toBeNull();
     expect(inst._rconSend).toHaveBeenCalledTimes(1);
   });
 
-  it('tick query 无 mean：回退 tps 命令反推 MSPT（20 TPS = 50ms）', async () => {
+  it('原版 26.3 直接读取平均耗时，不把目标速率、预算或分位数当作测量值', async () => {
+    const inst = rconEnabledInstance();
+    const perf = collectPerf(inst);
+    inst.tps = 12.7;
+    stubRconSend(
+      inst,
+      () =>
+        'The game is running normallyTarget tick rate: 20.0 per second.\nAverage time per tick: 0.4ms (Target: 50.0ms)Percentiles: P50: 0.5ms P95: 0.6ms P99: 0.9ms. Sample: 100',
+    );
+    await inst._collectMspt();
+    expect(perf.at(-1)).toMatchObject({ mspt: 0.4, tps: null });
+    expect(inst._rconSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('只有 TPS 回执时保留实际速率，刻间隔不是每刻处理耗时', async () => {
     const inst = rconEnabledInstance();
     stubRconSend(inst, (cmd) =>
       cmd === 'tick query'
@@ -666,31 +686,69 @@ describe('_collectMspt：tick query 主路径与 TPS 回退（真实 isRconConne
         : 'TPS from last 5s, 1m, 5m: 20.0, 19.9, 19.8',
     );
     await inst._collectMspt();
-    expect(inst._mspt).toBe(50);
-  });
-
-  it('tps 为 0 不更新 MSPT；查询异常静默跳过待下轮重试', async () => {
-    const inst = rconEnabledInstance();
-    stubRconSend(inst, (cmd) =>
-      cmd === 'tick query' ? 'no mean here' : 'TPS from last 5s, 1m, 5m: 0.0, 0.0, 0.0',
-    );
-    await inst._collectMspt();
+    expect(inst.tps).toBe(20);
     expect(inst._mspt).toBe(0);
-    const inst2 = rconEnabledInstance();
-    inst2._mspt = 7.5;
-    stubRconSend(inst2, async () => {
-      throw new Error('rcon timeout');
-    });
-    await expect(inst2._collectMspt()).resolves.toBeUndefined();
-    expect(inst2._mspt).toBe(7.5);
   });
 
-  it('响应为 null/空：mean 与 tps 双双不匹配，MSPT 保持原值', async () => {
+  it('回退得到 TPS 后，下一轮 tick query 只更新 MSPT 且清除过期 TPS', async () => {
     const inst = rconEnabledInstance();
-    inst._mspt = 3.3;
-    stubRconSend(inst, () => null); // String(null || '') → 两级正则均不命中
+    const perf = collectPerf(inst);
+    stubRconSend(inst, () => 'mean: 7 ms');
+    inst._rconSend
+      .mockResolvedValueOnce('Unknown or incomplete command')
+      .mockResolvedValueOnce('TPS from last 5s, 1m, 5m: 12.7, 19.5, 18.9');
     await inst._collectMspt();
-    expect(inst._mspt).toBe(3.3);
+    expect(inst.tps).toBe(12.7);
+    expect(inst._mspt).toBe(0);
+
+    await inst._collectMspt();
+    expect(inst.tps).toBeNull();
+    expect(inst._mspt).toBe(7);
+    expect(perf.at(-1)).toMatchObject({ tps: null, mspt: 7 });
+  });
+
+  it.each(['zero', 'empty', 'timeout'])('采样缺失 %s 时清空读数并推送', async (kind) => {
+    const inst = rconEnabledInstance();
+    inst.tps = 12.7;
+    inst._mspt = 78;
+    const perf = collectPerf(inst);
+    stubRconSend(inst, (cmd) => {
+      if (kind === 'timeout') throw new Error('rcon timeout');
+      return kind === 'zero' && cmd === 'tps' ? 'TPS from last 5s, 1m, 5m: 0.0, 0.0, 0.0' : null;
+    });
+    await inst._collectMspt();
+    expect(inst.tps).toBeNull();
+    expect(inst._mspt).toBe(0);
+    expect(perf.at(-1)).toMatchObject({ tps: null, mspt: 0 });
+  });
+
+  it('重启后，迟到的失败不能清掉新读数', async () => {
+    const inst = rconEnabledInstance();
+    const response = Promise.withResolvers();
+    stubRconSend(inst, () => response.promise);
+    const pending = inst._collectMspt();
+    inst._stopStatsCollection();
+    inst.tps = 19;
+    inst._mspt = 5;
+    response.reject(new Error('timeout'));
+    await pending;
+    expect([inst.tps, inst._mspt]).toEqual([19, 5]);
+  });
+
+  it('停采后迟到的 RCON 回执不能恢复已清空的读数', async () => {
+    const inst = rconEnabledInstance();
+    inst.tps = 12.7;
+    inst._mspt = 3.2;
+    const response = Promise.withResolvers();
+    stubRconSend(inst, () => response.promise);
+    const pending = inst._collectMspt();
+
+    inst._stopStatsCollection();
+    response.resolve('mean: 7 ms');
+    await pending;
+
+    expect(inst.tps).toBeNull();
+    expect(inst._mspt).toBe(0);
   });
 });
 

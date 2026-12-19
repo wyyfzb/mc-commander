@@ -1,7 +1,7 @@
 /**
  * AppSidebar 服务器迷你卡的「是否实时」标记（刷新时机这条结果说明的落点）：
- * - 推送连通说「实时」，未连通说「每 N 秒刷新」；实时通道断开或详情未到时两者都不写
- * - 完整解释走 title 与 sr-only，可见文本只留短语（该行是 2xs mono 元数据档）
+ * - 推送连通说「实时」，未连通说「轮询」；实时通道断开或详情未到时两者都不写
+ * - 可见文本保留状态短语，完整解释走 title 与 sr-only
  * - 该卡只在展开态渲染（桌面收起时整块不渲染；移动抽屉恒展开态）
  * 这里直接渲染 AppSidebar 而不是整壳：AppShell 会挂 useServerSocket，jsdom 里连不上
  * mock 的 WS 会把 socketConnected 翻回 false，通道门控那几条会跟着随机转红。
@@ -38,7 +38,7 @@ function instancesOk(data: unknown) {
 }
 
 const rail = () => screen.getByRole('complementary', { name: '主导航' })
-const drawer = () => screen.getByRole('complementary', { name: '主导航（移动端）' })
+const drawer = () => screen.getByRole('dialog', { name: '主导航（移动端）' })
 
 function renderSidebar(props?: { collapsed?: boolean; mobileNavOpen?: boolean }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -98,14 +98,12 @@ describe('AppSidebar 服务器迷你卡的刷新时机标记', () => {
     renderSidebar()
 
     const line = await within(rail()).findByText('已就绪 · 3 人在线 · 实时')
-    // 句子不进可见文本（完整句会把这行 152px 内容宽撑到截断），但要真的可达：
-    // title 供指针悬停；aria-label 在 role=generic 上按规范被忽略（本仓已踩过）⇒ 挂 sr-only
+    // role=generic 不支持 aria-label，完整解释通过 sr-only 提供给读屏器。
     expect(line).toHaveAttribute('title', '实时推送已连通，服务器的状态变化会立即到达面板')
     expect(line.querySelector('.sr-only')?.textContent).toBe(
       '，实时推送已连通，服务器的状态变化会立即到达面板',
     )
-    // 字号沿用该行既有档位（2xs 只放可扫读的短标签），不得升成 12px 句子
-    expect(line).toHaveClass('font-mono', 'text-mcs-2xs')
+    expect(line).toHaveClass('text-mcs-xs', 'tabular-nums')
   })
 
   it('推送未连通：说「轮询」', async () => {
@@ -165,11 +163,16 @@ describe('AppSidebar 服务器迷你卡的刷新时机标记', () => {
 
   it('桌面侧栏收起：迷你卡整块不渲染（标记随之不出现）', async () => {
     readyWithMiniCard({ rcon: true, msmp: true, msmpPush: true })
-    // 抽屉打开：关闭态的抽屉 aria-hidden，按角色查不到；打开后它才是可查的第二副本
-    renderSidebar({ collapsed: true, mobileNavOpen: true })
-
-    // 抽屉那副本体恒展开 ⇒ 它出现即证明详情已到
-    expect(await within(drawer()).findByText('已就绪 · 3 人在线 · 实时')).toBeInTheDocument()
+    const qc = renderSidebar({ collapsed: true })
+    await waitFor(() =>
+      expect(qc.getQueryState(queryKeys.instance('demo-1'))?.status).toBe('success'),
+    )
     expect(within(rail()).queryByText(/人在线/)).toBeNull()
+  })
+
+  it('移动导航打开时显示当前实例的实时状态', async () => {
+    readyWithMiniCard({ rcon: true, msmp: true, msmpPush: true })
+    renderSidebar({ collapsed: true, mobileNavOpen: true })
+    expect(await within(drawer()).findByText('已就绪 · 3 人在线 · 实时')).toBeInTheDocument()
   })
 })

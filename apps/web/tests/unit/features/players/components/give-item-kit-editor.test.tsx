@@ -12,7 +12,7 @@ import type { KitPreset } from '@/lib/mc-kits'
 
 const INITIAL_KIT: KitPreset = {
   name: '新手起步包',
-  icon: '📦',
+  icon: 'bread',
   desc: '初始描述',
   items: [{ id: 'diamond', count: 1 }],
 }
@@ -84,7 +84,7 @@ describe('KitEditorDialog dirty 关闭拦截', { timeout: 15000 }, () => {
   it('图标改动后点遮罩需确认；放弃修改后关闭', async () => {
     const user = userEvent.setup()
     const { onClose } = renderEditor()
-    await user.click(screen.getByRole('radio', { name: '选择图标 ⭐' }))
+    await user.click(screen.getByRole('radio', { name: '选择图标 钻石' }))
     const overlay = document.querySelector('[data-slot="dialog-overlay"]')
     expect(overlay).not.toBeNull()
     await user.click(overlay!)
@@ -128,7 +128,10 @@ describe('KitEditorDialog dirty 关闭拦截', { timeout: 15000 }, () => {
       renderEditor()
       const group = screen.getByRole('radiogroup', { name: '礼包图标' })
       const icons = within(group).getAllByRole('radio')
-      // 初始礼包图标为 📦 → 选中项即停靠点
+      expect(within(group).getByRole('radio', { name: '选择图标 面包' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      )
       const selected = icons.findIndex((el) => el.getAttribute('aria-checked') === 'true')
       expect(selected).toBeGreaterThanOrEqual(0)
       expect(icons[selected]).toHaveAttribute('tabindex', '0')

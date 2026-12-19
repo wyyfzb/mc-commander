@@ -11,12 +11,9 @@ export function ProgressBar({ percent }: { percent: number }) {
       aria-valuenow={Math.round(p)}
       aria-valuemin={0}
       aria-valuemax={100}
-      className="h-1.5 w-full overflow-hidden rounded-full bg-mcs-bg-emphasis"
+      className="h-1.5 w-full overflow-hidden rounded-full bg-mcs-bg-secondary"
     >
-      <div
-        className="h-full rounded-full"
-        style={{ width: `${p}%`, background: 'var(--mcs-accent)' }}
-      />
+      <div className="h-full rounded-full bg-mcs-accent-fg" style={{ width: `${p}%` }} />
     </div>
   )
 }

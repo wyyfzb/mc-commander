@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterAll, beforeAll, vi } from 'vitest'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { setupServer } from 'msw/node'
 import { http, HttpResponse } from 'msw'
@@ -296,12 +296,12 @@ describe('TeleportTab', () => {
     )
     // 删除 → chip 消失 + 写入面板偏好
     fireEvent.click(screen.getByRole('button', { name: '删除主世界原点' }))
-    expect(screen.queryByText('主世界原点')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('主世界原点')).not.toBeInTheDocument())
     const saved = preferences.writes.at(-1)?.quickTeleports as { hideOrigin: boolean }
     expect(saved.hideOrigin).toBe(true)
     // 重新挂载后仍隐藏
     renderTab()
-    expect(screen.queryByText('主世界原点')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('主世界原点')).not.toBeInTheDocument())
   })
 
   it('自定义快捷点：弹窗添加 → 持久化 → 点击传送 → 删除', async () => {
@@ -315,7 +315,7 @@ describe('TeleportTab', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '添加' }))
 
     // chip 出现且写入面板偏好
-    expect(screen.getByText('基地')).toBeInTheDocument()
+    expect(await screen.findByText('基地')).toBeInTheDocument()
     const saved = preferences.writes.at(-1)?.quickTeleports as {
       items: Array<{ name: string; x: number; y: number; z: number }>
     }
@@ -329,19 +329,20 @@ describe('TeleportTab', () => {
 
     // 删除 → chip 消失 + 持久化清空
     fireEvent.click(screen.getByRole('button', { name: '删除基地' }))
-    expect(screen.queryByText('基地')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('基地')).not.toBeInTheDocument())
     const afterDelete = preferences.writes.at(-1)?.quickTeleports as { items: unknown[] }
     expect(afterDelete.items).toEqual([])
   })
 
-  it('偏好尚未拉回时保存快捷点：提示失败且服务端不变', async () => {
+  it('偏好未加载时禁止提交快捷点，保留重新加载入口', async () => {
     usePanelPreferencesStore.setState({ remote: null, saving: false })
     renderTab()
     fireEvent.click(screen.getByRole('button', { name: '添加快捷传送点' }))
     const dialog = await screen.findByRole('dialog', { name: /添加快捷传送点/ })
     fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: '基地' } })
     fireEvent.click(within(dialog).getByRole('button', { name: '添加' }))
-    expect(await screen.findByText('快捷传送点保存失败')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '添加' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: '重新加载' })).toBeEnabled()
     expect(preferences.writes).toEqual([])
     // 列表派生自快照：写入失败不会本地先加
     expect(screen.queryByText('基地')).not.toBeInTheDocument()

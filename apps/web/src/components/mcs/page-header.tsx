@@ -43,17 +43,22 @@ export function PageHeader({
   return (
     <>
       {banner}
-      <header className={cn('flex shrink-0 items-center justify-between gap-3', className)}>
+      <header
+        className={cn(
+          'flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2',
+          className,
+        )}
+      >
         <div
           className={cn(
-            'min-w-0 flex flex-col',
+            'flex min-w-0 flex-col gap-1',
             inlineDescription && '@xs:flex-row @xs:items-baseline @xs:gap-3',
           )}
         >
           <h2 className="text-mcs-xl font-semibold text-mcs-text-default">{title}</h2>
           {description != null && <p className="text-mcs-xs text-mcs-text-muted">{description}</p>}
         </div>
-        {actions != null && <div className="shrink-0">{actions}</div>}
+        {actions != null && <div className="min-w-0 max-w-full">{actions}</div>}
       </header>
     </>
   )

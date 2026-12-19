@@ -1,51 +1,117 @@
-/**
- * PlayerBadges —— 玩家名后的状态徽标组（OP / AFK / 白名单 / 封禁）
- * 表格玩家列与窄屏卡片共用一份标记：
- * 徽标样式为既有的行内小标签写法，与表格单元格保持同一视觉语言
- *
- * part 按「宽窄」拆两组，供承载面分开摆放（表格玩家列的窄列需要，卡片等宽裕面用默认 all）：
- * - `icons`（OP，14px）：从不挤压姓名，留在姓名同行
- * - `texts`（AFK/白名单/封禁，26–103px）：会在窄列里与 IP 争宽，独占姓名之下的次要行
- */
-import { ShieldCheck } from 'lucide-react'
+import { Flame, Snowflake } from 'lucide-react'
+import { StatusPill } from '@/components/mcs/status-pill'
+import { formatRelativeTime } from '@/lib/format'
 import { formatBanRemaining } from '@/lib/mc-ban'
 import type { Player } from '@/api/types'
+import { HeartsArmor } from './hearts-armor'
 
-export function PlayerBadges({
-  player: p,
-  part = 'all',
+const MARKER = 'gap-1 px-1.5 text-mcs-xs'
+
+/** 名字是键盘详情入口。封禁和连接状态相互独立。 */
+export function PlayerName({
+  player,
+  onOpenDetail,
 }: {
   player: Player
-  /** 只输出哪一组（默认两组都输出） */
-  part?: 'all' | 'icons' | 'texts'
+  onOpenDetail: (name: string) => void
 }) {
-  const banned = p.isBanned || p.isIpBanned
-  const withIcons = part !== 'texts'
-  const withTexts = part !== 'icons'
-  // 渲染期取当前时间为可接受权衡：剩余时间随列表数据刷新更新，非实时倒计时
-  // eslint-disable-next-line react/purity
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <button
+        type="button"
+        className="min-w-0 cursor-pointer truncate rounded-mcs-xs text-left text-mcs-md font-semibold text-mcs-text-default hover:underline underline-offset-4"
+        title={player.name}
+        aria-label={`查看 ${player.name} 详情`}
+        onClick={(event) => {
+          event.stopPropagation()
+          onOpenDetail(player.name)
+        }}
+      >
+        {player.name}
+      </button>
+      {player.isOp && (
+        <StatusPill tone="purple" className={MARKER} title="管理员">
+          OP
+        </StatusPill>
+      )}
+      {player.isFakePlayer && <StatusPill className={MARKER}>假人</StatusPill>}
+    </div>
+  )
+}
+
+export function PlayerPresence({ online }: { online: boolean }) {
+  return online ? (
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-mcs-xs font-medium text-mcs-success-fg">
+      <span className="size-1.5 rounded-full bg-current" aria-hidden />
+      在线
+    </span>
+  ) : (
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-mcs-xs text-mcs-text-muted">
+      <span className="size-1.5 rounded-full border border-current" aria-hidden />
+      离线
+    </span>
+  )
+}
+
+export function PlayerConnection({ player }: { player: Player }) {
+  if (!player.isOnline) {
+    return (
+      <span className="truncate text-mcs-xs text-mcs-text-muted">
+        最后在线 {formatRelativeTime(player.lastSeen)}
+      </span>
+    )
+  }
+  return player.ip ? (
+    <span className="min-w-0 truncate font-mono text-mcs-xs text-mcs-text-muted" title={player.ip}>
+      {player.ip}
+    </span>
+  ) : null
+}
+
+export function PlayerVitals({ player }: { player: Player }) {
+  if (!player.isOnline) return null
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-mcs-xs">
+      <HeartsArmor health={player.health} maxHealth={player.maxHealth} armor={player.armor} />
+      {player.isBurning && (
+        <span className="inline-flex shrink-0 items-center gap-1 font-medium text-mcs-error-fg">
+          <Flame className="size-3.5" aria-hidden />
+          燃烧
+        </span>
+      )}
+      {player.isFrozen && (
+        <span className="inline-flex shrink-0 items-center gap-1 font-medium text-mcs-info-fg">
+          <Snowflake className="size-3.5" aria-hidden />
+          冻结
+        </span>
+      )}
+    </div>
+  )
+}
+
+export function PlayerBadges({ player }: { player: Player }) {
+  // 剩余时长仅随名单刷新，不为每行单独启动计时器。
+  // oxlint-disable-next-line react/purity
   const nowMs = Date.now()
+  const ban =
+    player.isBanned && player.banExpiresAt
+      ? `封禁·${formatBanRemaining(player.banExpiresAt, nowMs) ?? '即将解封'}`
+      : '已封禁'
   return (
     <>
-      {withIcons && p.isOp && (
-        <ShieldCheck className="size-3.5 shrink-0 text-mcs-purple-fg" aria-label="OP" />
+      {(player.isBanned || player.isIpBanned) && (
+        <StatusPill tone="error" className="min-w-0 shrink px-1.5 text-mcs-xs" title={ban}>
+          <span className="truncate">{ban}</span>
+        </StatusPill>
       )}
-      {withTexts && p.isAfk && (
-        <span className="shrink-0 rounded-mcs-xs bg-mcs-bg-secondary px-1 text-mcs-2xs text-mcs-text-muted">
-          AFK
-        </span>
-      )}
-      {withTexts && p.isWhitelisted && (
-        <span className="shrink-0 rounded-mcs-xs bg-mcs-info-bg-subtle px-1 text-mcs-2xs text-mcs-info-fg">
+      {player.isWhitelisted && (
+        <StatusPill tone="info" className={MARKER}>
           白名单
-        </span>
+        </StatusPill>
       )}
-      {withTexts && banned && (
-        <span className="shrink-0 rounded-mcs-xs bg-mcs-error-bg-subtle px-1 text-mcs-2xs text-mcs-error-fg">
-          {p.isBanned && p.banExpiresAt
-            ? `封禁·${formatBanRemaining(p.banExpiresAt, nowMs) ?? '即将解封'}`
-            : '封禁'}
-        </span>
+      {player.isOnline && player.isAfk && <StatusPill className={MARKER}>AFK</StatusPill>}
+      {player.isOnline && player.isSleeping && (
+        <span className="truncate text-mcs-xs text-mcs-text-muted">入睡中</span>
       )}
     </>
   )

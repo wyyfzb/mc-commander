@@ -1,0 +1,185 @@
+/* 插画色只参与无文字的场景，不作为界面状态和交互色。 */
+.access-shell {
+  --sky: #060b16;
+  --dawn: #162e46;
+  --haze: #197662;
+  --sun: #edefff;
+  --cloud: #55718e;
+  --grass: #5dbe79;
+  --sod: #368065;
+  --earth: #755046;
+  --stone: #475572;
+  --deep: #1c2c45;
+  --shade: #06162d;
+  --shoot: #579e78;
+  --pine: #247863;
+  --fir: #13504c;
+  --timber: #ab5738;
+  --post: #542f32;
+  --wall: #e29655;
+  --eave: #301f31;
+  --roof: #28466a;
+  --tile: #355379;
+  --ridge: #142b48;
+  --edge: #7098b5;
+  --water: #299ee0;
+  --ice: #b8f6ff;
+  --signal: #70ffc1;
+  --lantern: #ffb347;
+  --light: #ffe999;
+  --path: #d3ae6c;
+  container: access / inline-size;
+  min-height: 100svh;
+  background-color: var(--mcs-bg-default);
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+}
+
+.light .access-shell {
+  --sky: #ebf4fb;
+  --dawn: #b0d9fa;
+  --haze: #8de3ca;
+  --sun: #ffbc40;
+  --cloud: #fff;
+  --grass: #93d75e;
+  --sod: #56b559;
+  --earth: #ab7145;
+  --stone: #8386a0;
+  --deep: #43556f;
+  --shade: #273363;
+  --shoot: #66c367;
+  --pine: #369660;
+  --fir: #206e58;
+  --roof: #466b89;
+  --tile: #5783a5;
+  --ridge: #254467;
+  --edge: #97bdd0;
+  --water: #27ace5;
+  --signal: #ecffff;
+}
+
+.access-sky.mcs-grain {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 27% 30% at 23% 56%, color-mix(in srgb, var(--haze) 64%, transparent), transparent),
+    radial-gradient(ellipse 55% 76% at 22% 38%, var(--dawn), transparent),
+    linear-gradient(120deg, var(--sky) 14%, var(--mcs-bg-default) 83%);
+}
+
+.dark .access-sky::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 30% 33%, var(--ice) 1px, transparent 1.5px) 0 0 / 103px 137px,
+    radial-gradient(circle at 69% 55%, var(--ice) 0.8px, transparent 1.4px) 0 0 / 167px 83px,
+    radial-gradient(circle at 21% 10%, var(--ice) 0.6px, transparent 1px) 0 0 / 71px 91px;
+  mask-image: radial-gradient(ellipse 51% 56% at 25% 42%, black, transparent);
+  opacity: 0.55;
+}
+
+.light .access-craters { display: none; }
+.access-header, .access-content {
+  position: relative;
+  width: 100%;
+  margin-inline: auto;
+}
+.access-header {
+  max-width: 100rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1.75rem clamp(1rem, 4cqw, 4rem);
+}
+.access-byline { margin-inline-start: 0.5rem; }
+.access-content {
+  flex: 1;
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(24rem, 30rem);
+  max-width: 86rem;
+  column-gap: clamp(2rem, 5cqw, 6rem);
+  padding: 1.5rem clamp(2rem, 7cqw, 6rem) clamp(2rem, 100svh - 42rem, 6rem) clamp(2rem, 4cqw, 4rem);
+}
+.access-world {
+  /* 展开部署说明时表单向下延伸，岛体仍以首屏为中心。 */
+  --scene-top: 7.5rem;
+  align-self: start;
+  position: sticky;
+  top: var(--scene-top);
+  min-height: calc(100svh - 2 * var(--scene-top));
+  display: grid;
+  align-content: center;
+  justify-items: center;
+}
+.access-scene { width: 100%; max-height: 60svh; overflow: visible; }
+.access-headline { margin-top: 0.5rem; text-align: center; text-wrap: balance; }
+.access-task { min-width: 0; }
+.access-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  padding: clamp(1.5rem, 3cqw, 2.5rem);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+  background-image: radial-gradient(ellipse 85% 12rem at 30% 0%, var(--mcs-bg-secondary), transparent);
+}
+.light .access-panel {
+  background-image: linear-gradient(165deg, var(--mcs-bg-field), transparent 11rem);
+}
+.access-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 1rem;
+  padding: 1.25rem 0.5rem 0;
+  text-align: center;
+}
+
+/* 928px 时左栏实宽 300px，能放下单行品牌标题和完整岛体，右侧表单宽 480px。 */
+@container access (width < 58rem) {
+  .access-content {
+    max-width: 33rem;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    padding: 0 1rem 2rem;
+  }
+  .access-header { padding-block: 1rem; }
+  .access-world {
+    position: relative;
+    top: auto;
+    display: flex;
+    min-height: 0;
+    height: clamp(7.5rem, min(26svh, 44cqw), 17rem);
+    margin-bottom: 0.875rem;
+    align-items: center;
+    justify-content: center;
+  }
+  .access-scene { width: auto; height: 100%; }
+  .access-headline { display: none; }
+  .access-panel { gap: 1.25rem; padding: clamp(1rem, 5cqw, 1.75rem); }
+  .access-sky.mcs-grain {
+    background: radial-gradient(ellipse 85% 24rem at 50% 0, var(--dawn), transparent), var(--mcs-bg-default);
+  }
+  .dark .access-sky::before { mask-image: linear-gradient(black, transparent 26rem); }
+}
+@container access (width < 36rem) {
+  .access-byline { display: none; }
+}
+@media (max-height: 42rem) {
+  .access-header { padding-block: 0.75rem; }
+  .access-content { padding-block: 0.5rem 1.5rem; }
+  .access-world { --scene-top: 4.5rem; }
+  .access-panel { gap: 1rem; padding-block: 1rem; }
+  .access-footer { padding-top: 0.75rem; }
+  @container access (width < 58rem) {
+    .access-world { display: none; }
+  }
+}

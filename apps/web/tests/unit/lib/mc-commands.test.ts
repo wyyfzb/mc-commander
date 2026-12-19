@@ -106,13 +106,12 @@ describe('默认快捷指令', () => {
     }
   })
 
-  it('不含面板已图形化的命令（时间/天气/保存/在线名单/玩家级操作）', () => {
-    // 仪表盘时间天气有预设按钮、保存有按钮、在线名单与玩家级操作在玩家页；
-    // 默认值里再放一份就是同一件事两个入口
+  it('初次打开只提供查询，不会一键改变世界或玩家状态', () => {
+    expect(DEFAULT_COMMAND_PRESETS.length).toBeGreaterThan(0)
     for (const preset of DEFAULT_COMMAND_PRESETS) {
-      expect(preset).not.toMatch(/^(time|weather|give|gamemode|effect|tp)\b.*@p/)
-      expect(preset).not.toBe('save-all')
-      expect(preset).not.toBe('list')
+      expect(preset).toMatch(
+        /^(help|list|difficulty|time query daytime|worldborder get|whitelist list)$/,
+      )
     }
   })
 })

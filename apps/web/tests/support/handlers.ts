@@ -133,7 +133,7 @@ export const mockInstanceStatus: InstanceStatus = {
   opNames: ['Steve'],
   sleepingPlayers: 1,
   sleepingPlayerNames: ['Alex'],
-  awakePlayerNames: ['Steve', 'Bob'],
+  awakePlayerNames: ['Steve', 'Bot_farm1'],
   totalUptime: 86400,
   startTime: new Date(Date.now() - 7200_000).toISOString(),
   startCommand: null,
@@ -559,7 +559,7 @@ export const mockTasks: ScheduledTask[] = [
   {
     id: 3,
     instanceId: 'demo',
-    name: '清理告示牌命令',
+    name: '每半小时自动公告',
     type: 'command',
     cronExpression: '*/30 * * * *',
     command: 'say 服务器每半小时自动公告',

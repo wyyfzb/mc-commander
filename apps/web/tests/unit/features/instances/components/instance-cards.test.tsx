@@ -110,13 +110,16 @@ describe('InstanceCards', () => {
     useUpgradeStore.setState({ progress: {} })
   })
 
-  it('渲染服务器卡：名称 + 状态文本（已就绪 · N 人在线 / 已停止）', () => {
+  it('就绪状态紧邻名称，在线人数只在指标中出现一次', () => {
     renderCards(<InstanceCards {...baseProps()} />)
 
     expect(screen.getByText('虚构甲服')).toBeInTheDocument()
     expect(screen.getByText('虚构乙服')).toBeInTheDocument()
-    expect(screen.getByText('已就绪 · 3 人在线')).toBeInTheDocument()
+    expect(screen.getByText('已就绪')).toBeInTheDocument()
     expect(screen.getByText('已停止')).toBeInTheDocument()
+    const card = within(screen.getByRole('group', { name: '虚构甲服' }))
+    expect(card.getByText('在线').parentElement).toHaveTextContent('3')
+    expect(card.queryByText(/人在线/)).not.toBeInTheDocument()
   })
 
   it.each([
@@ -555,7 +558,7 @@ describe('InstanceCards 详情失败', () => {
     expect(within(betaCard).queryByText('版本未知')).not.toBeInTheDocument()
   })
 
-  it('有旧值可留时不出失败提示：旧数据仍在卡上，加提示只会打断', () => {
+  it('有旧值时保留读数，并在故障卡上提示过期和重试', () => {
     const { container } = renderCards(
       <InstanceCards
         {...baseProps({
@@ -565,8 +568,8 @@ describe('InstanceCards 详情失败', () => {
     )
 
     const alphaCard = container.querySelector('[data-instance-id="alpha"]') as HTMLElement
-    expect(within(alphaCard).queryByText(/运行详情获取失败/)).not.toBeInTheDocument()
-    // 旧值照常渲染
+    expect(within(alphaCard).getByText('运行详情更新失败，显示上次读数')).toBeVisible()
+    expect(within(alphaCard).getByRole('button', { name: '重试' })).toBeEnabled()
     expect(within(alphaCard).getByText('1.21.4')).toBeInTheDocument()
   })
 })
@@ -629,7 +632,7 @@ describe('InstanceCards 服务器事实载体（刷新时机 / 低 TPS / 待重�
     renderOne({ capabilities: { rcon: true, msmp: true, msmpPush: true } })
 
     // 正向锚点：只有「都没出现」这类否定断言时，整卡不渲染（可编译变异）也会判绿
-    expect(screen.getByText('已就绪 · 3 人在线')).toBeInTheDocument()
+    expect(screen.getByText('已就绪')).toBeInTheDocument()
     expect(screen.queryByText('实时推送')).toBeNull()
     expect(screen.queryByText('轮询刷新')).toBeNull()
   })
@@ -638,7 +641,7 @@ describe('InstanceCards 服务器事实载体（刷新时机 / 低 TPS / 待重�
     // 「有详情但推送读数缺失」是卡片侧的独立门控（侧栏另有用例）；`?? false` 会把它说成「轮询刷新」
     renderOne({ capabilities: { rcon: true, msmp: false, msmpPush: undefined } as never })
 
-    expect(screen.getByText('已就绪 · 3 人在线')).toBeInTheDocument()
+    expect(screen.getByText('已就绪')).toBeInTheDocument()
     expect(screen.queryByText('轮询刷新')).toBeNull()
     expect(screen.queryByText('实时推送')).toBeNull()
   })

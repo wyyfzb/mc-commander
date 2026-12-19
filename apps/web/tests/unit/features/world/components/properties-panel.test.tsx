@@ -28,7 +28,7 @@ const mockProps: Record<string, string> = {
 function renderPanel(onSave = vi.fn().mockResolvedValue([])) {
   render(
     <TooltipProvider>
-      <PropertiesPanel properties={mockProps} isLoading={false} onSave={onSave} />
+      <PropertiesPanel properties={mockProps} isLoading={false} isRunning={false} onSave={onSave} />
       <Toaster />
     </TooltipProvider>,
   )
@@ -64,26 +64,23 @@ describe('PropertiesPanel 渲染', () => {
     const user = userEvent.setup()
     const { container } = render(
       <TooltipProvider>
-        <PropertiesPanel properties={mockProps} isLoading={false} onSave={vi.fn()} />
+        <PropertiesPanel
+          properties={{ ...mockProps, 'level-type': 'minecraft:normal' }}
+          isLoading={false}
+          onSave={vi.fn()}
+        />
         <Toaster />
       </TooltipProvider>,
     )
     const row = (name: string) => container.querySelector(`[data-prop="${name}"]`) as HTMLElement
 
-    // 例外：热改 4 键（difficulty 是其一）逐项挂「即时生效」
-    expect(within(row('difficulty')).getByText('即时生效')).toBeInTheDocument()
-    // 常态：可写但非热改的项不逐项挂标（320px 下会把键名挤到 2 字可见），由信息入口统一讲清
-    expect(within(row('max-players')).queryByText('重启生效')).not.toBeInTheDocument()
-    // 正文不常驻，点开入口才读到全文
-    expect(
-      screen.queryByText(/除标记「即时生效」的属性外，其余可写属性改动后需重启服务器生效/),
-    ).not.toBeInTheDocument()
+    expect(within(row('difficulty')).getByText('支持热改')).toBeInTheDocument()
+    expect(within(row('level-type')).queryByText('支持热改')).not.toBeInTheDocument()
+    expect(within(row('custom-unknown-key')).queryByText('支持热改')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '生效方式说明' }))
     expect(await screen.findByRole('dialog', { name: '生效方式说明' })).toHaveTextContent(
-      '除标记「即时生效」的属性外，其余可写属性改动后需重启服务器生效',
+      '是否需要重启以保存结果为准',
     )
-    // 不可写/未知键改不动，谈不上生效方式，也不该挂例外标
-    expect(within(row('custom-unknown-key')).queryByText('即时生效')).not.toBeInTheDocument()
   })
 
   it('分类筛选 + 搜索过滤', async () => {
@@ -114,7 +111,7 @@ describe('PropertiesPanel 编辑流程', () => {
     const onSave = vi.fn().mockResolvedValue([])
     renderPanel(onSave)
     await user.click(screen.getByRole('button', { name: '编辑' }))
-    expect(screen.getByText(/编辑模式已开启/)).toBeInTheDocument()
+    expect(screen.getByText(/编辑中|项未保存/)).toBeInTheDocument()
     // 修改 bool 开关
     await user.click(screen.getByLabelText('PvP 开关'))
     // 修改输入值
@@ -132,7 +129,7 @@ describe('PropertiesPanel 编辑流程', () => {
     expect(payload['rcon.password']).toBeUndefined()
     expect(payload['white-list']).toBeUndefined()
     expect(payload['custom-unknown-key']).toBeUndefined()
-    expect(await screen.findByText('规则已保存到服务器')).toBeInTheDocument()
+    expect(await screen.findByText('服务器属性已保存，下次启动时生效')).toBeInTheDocument()
   })
 
   it('restartRequired 非空：简化 toast + Dialog 清单展示', async () => {
@@ -140,6 +137,11 @@ describe('PropertiesPanel 编辑流程', () => {
     const onSave = vi.fn().mockResolvedValue(['pvp', 'motd', 'max-players'])
     renderPanel(onSave)
     await user.click(screen.getByRole('button', { name: '编辑' }))
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    await user.click(screen.getByLabelText('PvP 开关'))
+    await user.type(screen.getByLabelText('MOTD 输入'), '!')
+    await user.type(screen.getByLabelText('最大玩家数 输入'), '0')
+    expect(screen.getByText('3 项未保存')).toBeVisible()
     await user.click(screen.getByRole('button', { name: '保存' }))
     // 简化 toast
     expect(await screen.findByText(/已保存.*3 项需重启/)).toBeInTheDocument()
@@ -160,7 +162,7 @@ describe('PropertiesPanel 编辑流程', () => {
     await user.click(screen.getByRole('button', { name: '编辑' }))
     await user.click(screen.getByLabelText('PvP 开关'))
     await user.click(screen.getByRole('button', { name: '取消' }))
-    expect(screen.queryByText(/编辑模式已开启/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/编辑中|项未保存/)).not.toBeInTheDocument()
     // 重新进入编辑：pvp 恢复 true（快照）
     await user.click(screen.getByRole('button', { name: '编辑' }))
     expect(screen.getByLabelText('PvP 开关')).toHaveAttribute('data-state', 'checked')
@@ -186,9 +188,9 @@ describe('PropertiesPanel 编辑流程', () => {
     })
     expect(await screen.findByText('保存成功，但期间有新的修改，请再次保存')).toBeInTheDocument()
     // 退出编辑态会把刚改的 MOTD 连同输入框一起丢掉
-    expect(screen.getByText(/编辑模式已开启/)).toBeInTheDocument()
+    expect(screen.getByText(/编辑中|项未保存/)).toBeInTheDocument()
     expect(screen.getByLabelText('MOTD 输入')).toHaveValue('Hello MC')
-    expect(screen.queryByText('规则已保存到服务器')).not.toBeInTheDocument()
+    expect(screen.queryByText('服务器属性已保存，下次启动时生效')).not.toBeInTheDocument()
   })
 
   it('往返期间改了又改回提交值：不算新编辑，正常退出并成功 toast', async () => {
@@ -211,8 +213,8 @@ describe('PropertiesPanel 编辑流程', () => {
     await act(async () => {
       running.release([])
     })
-    expect(await screen.findByText('规则已保存到服务器')).toBeInTheDocument()
-    expect(screen.queryByText(/编辑模式已开启/)).not.toBeInTheDocument()
+    expect(await screen.findByText('服务器属性已保存，下次启动时生效')).toBeInTheDocument()
+    expect(screen.queryByText(/编辑中|项未保存/)).not.toBeInTheDocument()
     expect(screen.queryByText(/期间有新的修改/)).not.toBeInTheDocument()
   })
 
@@ -244,27 +246,31 @@ describe('PropertiesPanel 编辑流程', () => {
     })
 
     expect(await screen.findByText('保存成功，但期间有新的修改，请再次保存')).toBeInTheDocument()
-    expect(screen.getByText(/编辑模式已开启/)).toBeInTheDocument()
+    expect(screen.getByText(/编辑中|项未保存/)).toBeInTheDocument()
     expect(screen.getByLabelText('MOTD 输入')).toHaveValue('Goodbye')
 
     // 再次保存：下发的是 A→C（快照仍是 'Welcome'），用户的最后一次输入不丢
     await user.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2))
-    expect(onSave.mock.calls[1]![0]).toMatchObject({ motd: 'Goodbye', 'max-players': '30' })
+    expect(onSave.mock.calls[1]![0]).toEqual({ motd: 'Goodbye' })
     await act(async () => {
       second.release([])
     })
-    expect(await screen.findByText('规则已保存到服务器')).toBeInTheDocument()
+    expect(await screen.findByText('服务器属性已保存，下次启动时生效')).toBeInTheDocument()
   })
 
-  it('保存失败：错误 toast + 保持编辑态', async () => {
+  it('保存失败在原处说明，保留输入直至取消', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn().mockRejectedValue(new Error('boom'))
     renderPanel(onSave)
     await user.click(screen.getByRole('button', { name: '编辑' }))
+    await user.type(screen.getByLabelText('MOTD 输入'), '!')
     await user.click(screen.getByRole('button', { name: '保存' }))
-    expect(await screen.findByText(/保存失败/)).toBeInTheDocument()
-    expect(screen.getByText(/编辑模式已开启/)).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/保存失败.*草稿已保留/)
+    expect(screen.getByLabelText('MOTD 输入')).toHaveValue('Welcome!')
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    await user.click(screen.getByRole('button', { name: '编辑' }))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })
 
@@ -369,11 +375,11 @@ describe('已迁出的属性键按服务器版本锁定', () => {
       </TooltipProvider>,
     )
     expect(within(row(container, 'pvp')).getByRole('switch')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(screen.getByText(/此版本不读取 pvp/)).toBeVisible()
+    await user.type(screen.getByLabelText('MOTD 输入'), '!')
     await user.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(onSave).toHaveBeenCalled())
-    // 下发只会拿到 200 而服务器根本不读 ⇒ 必须滤掉（pvp 确实改过，不滤就会在里面）
-    // 上面的 toHaveBeenCalled 已保证调用发生，这里的兜底只是满足严格模式下的可选值类型
-    expect(onSave.mock.calls.at(0)?.at(0) ?? {}).not.toHaveProperty('pvp')
+    expect(onSave).toHaveBeenCalledWith({ motd: 'Welcome!' })
   })
 
   it('无接替规则的键：说明它被移除且没有替代项', async () => {

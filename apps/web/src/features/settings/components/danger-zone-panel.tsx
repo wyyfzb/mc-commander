@@ -1,13 +1,3 @@
-/**
- * 面板去留（设置页「危险区」）
- *
- * 三种用户意图必须分开入口，因为它们对数据的处置相反：暂时不用（全留）、
- * 换机器（全留且要能带走）、彻底不玩（全删）。合成一个「卸载」时，
- * 用户无法从名字判断存档会不会没。
- *
- * 「彻底删除」不在面板里执行：删掉自己正在运行的程序没有安全的收尾点，
- * 且删错无从回滚。面板只负责按真实内容列清「会删什么」，再给出那条命令。
- */
 import { useEffect, useState } from 'react'
 import {
   Download,
@@ -18,7 +8,8 @@ import {
   RotateCcw,
   TriangleAlert,
 } from 'lucide-react'
-import type { PanelDataItem } from './contracts'
+import type { PanelDataItem, RemovalPreview, RemovalRequest } from '@/api/panel'
+import type { PanelCheck } from './data-panel'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -28,12 +19,17 @@ import { NoticeBanner } from '@/components/mcs/notice-banner'
 import { CommandPreview } from '@/components/mcs/command-preview'
 import { InfoHint } from '@/components/mcs/info-hint'
 import { NoTranslate } from '@/components/mcs/no-translate'
-import { formatWorldSize } from '@/lib/format'
+import { formatBackupSize } from '@/lib/mc-backup'
 import { GAME_PORT_END, GAME_PORT_START, PANEL_PORT, RCON_PORT_START } from '@mc-commander/schemas'
 
 function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 B'
-  return formatWorldSize(bytes / (1024 * 1024 * 1024))
+  return formatBackupSize(bytes) || '0 B'
+}
+
+function isWithinDirectory(parent: string, child: string): boolean {
+  const root = parent.replace(/\/+$/, '') || '/'
+  const target = child.replace(/\/+$/, '') || '/'
+  return target === root || (root === '/' ? target.startsWith('/') : target.startsWith(`${root}/`))
 }
 
 /**
@@ -108,21 +104,13 @@ function clearBrowserData(): number {
 }
 
 export interface DangerZonePanelProps {
-  items: PanelDataItem[]
-  loading: boolean
+  inventory: PanelCheck<{ items: PanelDataItem[] }>
+  preview: PanelCheck<RemovalPreview>
   exporting: boolean
   stopping: boolean
   onExport: () => void
   onStop: () => void
-  /** 配了 2FA 才要求动态口令 */
-  totpEnabled?: boolean
-  /** 提交彻底删除（服务端校验密码 + 2FA + 确认文本） */
-  onRemove?: (payload: {
-    password: string
-    code: string
-    confirmText: string
-    keepData: boolean
-  }) => void
+  onRemove: (payload: RemovalRequest) => void
   removing?: boolean
   removeError?: string
   /**
@@ -133,64 +121,33 @@ export interface DangerZonePanelProps {
 }
 
 export function DangerZonePanel({
-  items,
-  loading,
+  inventory,
+  preview,
   exporting,
   stopping,
   onExport,
   onStop,
-  totpEnabled = false,
-  onRemove,
-  removing = false,
-  removeError = '',
   initialKeepData = false,
+  ...removal
 }: DangerZonePanelProps) {
-  const [password, setPassword] = useState('')
-  const [code, setCode] = useState('')
-  const [confirmText, setConfirmText] = useState('')
   const [keepData, setKeepData] = useState(initialKeepData)
-  const withData = items.filter((i) => i.entries > 0)
-  const hasData = withData.length > 0
+  const items = inventory.data?.items
+  const canExport = items?.some((item) => item.key !== 'data' && item.entries > 0)
+  const checked = inventory.data && preview.data
 
   return (
     <div className="flex flex-col gap-4">
       <Card>
         <CardHeader>
-          <CardTitle>停用面板</CardTitle>
-        </CardHeader>
-        <CardBody className="flex flex-col gap-3">
-          <p className="text-mcs-sm text-mcs-text-default">
-            停止面板服务。服务器、存档、备份、配置
-            <strong className="font-semibold">全部保留</strong>，随时可以重新启动。
-          </p>
-          <div>
-            <Button variant="outline" onClick={onStop} disabled={stopping}>
-              {stopping ? (
-                <Loader2 className="size-4 animate-spin" aria-hidden />
-              ) : (
-                <Power className="size-4" aria-hidden />
-              )}
-              停用面板
-            </Button>
-          </div>
-          <p className="text-mcs-xs text-mcs-text-muted">
-            停用后本页面会断开连接，需要到服务器上执行{' '}
-            <code className="font-mono">sudo systemctl start mc-commander</code> 才能重新打开。
-          </p>
-        </CardBody>
-      </Card>
-
-      <Card>
-        <CardHeader>
           <CardTitle>导出存档</CardTitle>
         </CardHeader>
-        <CardBody className="flex flex-col gap-3">
+        <CardBody className="mt-3 flex flex-col gap-3">
           <p className="text-mcs-sm text-mcs-text-default">
-            把全部服务器与备份打包成一个压缩包下载。换机器时把它拷到新机器解压即可，
-            原数据不受影响。
+            下载服务器实例、存档和备份快照的压缩包，不含面板数据库。导出不会删除原文件。
           </p>
+          {inventory.notice}
           <div>
-            <Button variant="outline" onClick={onExport} disabled={exporting || !hasData}>
+            <Button variant="outline" onClick={onExport} disabled={exporting || !canExport}>
               {exporting ? (
                 <Loader2 className="size-4 animate-spin" aria-hidden />
               ) : (
@@ -199,9 +156,9 @@ export function DangerZonePanel({
               下载完整备份
             </Button>
           </div>
-          {!loading && !hasData && (
+          {items && !canExport && (
             <p className="text-mcs-xs text-mcs-text-muted">
-              当前没有服务器或备份可导出。部署第一个服务器后这里会变成可下载。
+              本次未查到可导出的服务器或备份文件。如果你预期有存档，请核对下方目录和读取权限。
             </p>
           )}
         </CardBody>
@@ -218,36 +175,65 @@ export function DangerZonePanel({
             </InfoHint>
           </CardTitle>
         </CardHeader>
-        <CardBody className="flex flex-col gap-3">
-          {loading ? (
-            <p className="text-mcs-xs text-mcs-text-muted">正在读取…</p>
+        <CardBody className="mt-3 flex flex-col gap-3">
+          {!items ? (
+            <p className="text-mcs-sm text-mcs-text-muted">
+              目录和磁盘用量待核实，请先在上方读取数据清单。
+            </p>
           ) : (
             <ul className="flex flex-col gap-2">
               {items.map((item) => (
                 <li key={item.key} className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-baseline justify-between gap-x-2">
                     <span className="text-mcs-sm text-mcs-text-default">{item.label}所在目录</span>
-                    <span className="font-mono text-mcs-2xs text-mcs-text-muted">
+                    <span className="mcs-num text-mcs-xs text-mcs-text-muted">
                       {formatBytes(item.bytes)}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-baseline gap-x-2">
-                    <code className="break-all font-mono text-mcs-2xs text-mcs-text-muted">
+                    <code className="break-all font-mono text-mcs-xs text-mcs-text-muted">
                       {item.path}
                     </code>
-                    {item.freeBytes != null && item.freeBytes >= 0 && (
-                      <span className="text-mcs-2xs text-mcs-text-muted">
-                        所在磁盘剩余 {formatBytes(item.freeBytes)}
-                      </span>
-                    )}
+                    <span className="text-mcs-xs text-mcs-text-muted">
+                      所在磁盘剩余{' '}
+                      {item.freeBytes != null && item.freeBytes >= 0
+                        ? formatBytes(item.freeBytes)
+                        : '未知'}
+                    </span>
                   </div>
                 </li>
               ))}
             </ul>
           )}
           <p className="text-mcs-xs text-mcs-text-muted">
-            系统盘空间不足时，可把占空间最多的那一类搬到数据盘。迁移会暂停面板与运行中的服务器，失败会自动退回原目录。
+            清点可能不完整。无权读取的文件可能未计入，迁移或删除前请核对实际目录。
           </p>
+        </CardBody>
+      </Card>
+
+      <Card className="mt-2">
+        <CardHeader>
+          <CardTitle>停用面板</CardTitle>
+        </CardHeader>
+        <CardBody className="mt-3 flex flex-col gap-3">
+          <p className="text-mcs-sm text-mcs-text-default">
+            停止面板服务。服务器、存档、备份、配置
+            <strong className="font-semibold">全部保留</strong>，随时可以重新启动。
+          </p>
+          <p className="text-mcs-xs text-mcs-text-muted">
+            停用后本页面会断开连接，需要到服务器上执行{' '}
+            <code className="font-mono">sudo systemctl start mc-commander</code> 才能重新打开。
+          </p>
+          <div>
+            <Button variant="outline" onClick={onStop} disabled={stopping}>
+              {stopping ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden />
+              ) : (
+                <Power className="size-4" aria-hidden />
+              )}
+              停用面板
+            </Button>
+          </div>
         </CardBody>
       </Card>
 
@@ -256,16 +242,23 @@ export function DangerZonePanel({
           <CardTitle className="flex items-center gap-1.5">
             彻底删除面板
             <InfoHint label="彻底删除的后果">
-              删除面板程序与全部数据，不可恢复。要保留存档请先「导出存档」。
+              默认删除整个安装目录。勾选保留存档与备份可只删除程序，操作前仍建议另存一份备份。
             </InfoHint>
           </CardTitle>
         </CardHeader>
-        <CardBody className="flex flex-col gap-3">
-          <NoticeBanner variant="warning" icon={TriangleAlert}>
-            <span className="text-mcs-sm">
-              这一步会连同存档一起删除，无法恢复。需要保留时请先导出。
-            </span>
-          </NoticeBanner>
+        <CardBody className="mt-3 flex flex-col gap-3">
+          {!checked ? (
+            (inventory.notice ?? preview.notice)
+          ) : (
+            <NoticeBanner variant="warning" icon={TriangleAlert}>
+              <span className="text-mcs-sm">
+                {keepData
+                  ? '将删除面板程序并保留数据目录。'
+                  : '将删除安装目录及其中的存档和备份，无法撤销；安装目录外的数据路径不会随之删除。'}
+                重要存档请先导出并核对下载文件。
+              </span>
+            </NoticeBanner>
+          )}
 
           {/* 面板只能删掉服务器上的东西：云控制台的端口、设备里的证书、别的浏览器里的
               登录凭据都在它够不着的地方。删完才看到这些，等于没有预警 */}
@@ -281,125 +274,151 @@ export function DangerZonePanel({
             </ul>
           </div>
 
-          {/* 数据清单逐项核实：写死「数据已保留」在空目录上就是假话，
-              用户会据此判断「我的存档还在」，实际可能早就没了 */}
-          <div className="flex flex-col gap-1.5">
-            <p className="text-mcs-xs text-mcs-text-muted">将被删除的数据：</p>
-            {loading ? (
-              <p className="text-mcs-xs text-mcs-text-muted">正在清点…</p>
-            ) : hasData ? (
-              <ul className="flex flex-col gap-1">
-                {withData.map((item) => (
-                  <li key={item.key} className="flex items-baseline gap-2 text-mcs-xs">
-                    <span className="text-mcs-text-default">{item.label}</span>
-                    <span className="font-mono text-mcs-2xs text-mcs-text-muted">
-                      {item.entries} 个文件 · {formatBytes(item.bytes)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-mcs-xs text-mcs-text-muted">
-                当前没有任何服务器或备份数据，删除不会丢失存档。
-              </p>
-            )}
-          </div>
-
-          {/* 确认三件套：密码（防误点）、2FA（配了才要）、逐字输入（防手滑）。
-              面板可能在公网，一次误点就删光存档，故不设「一键删除」 */}
-          <div className="flex flex-col gap-2 border-t border-mcs-border-muted pt-3">
-            <Label htmlFor="removal-password">管理员密码</Label>
-            <Input
-              id="removal-password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
+          {checked && (
+            <RemovalForm
+              {...removal}
+              preview={checked}
+              keepData={keepData}
+              onKeepDataChange={setKeepData}
             />
-
-            {totpEnabled && (
-              <>
-                <Label htmlFor="removal-code">两步验证码</Label>
-                <Input
-                  id="removal-code"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  inputMode="numeric"
-                  placeholder="6 位动态口令或恢复码"
-                />
-              </>
-            )}
-
-            <NoTranslate className="flex flex-col gap-2">
-              <Label htmlFor="removal-confirm">输入「彻底删除」以确认</Label>
-              <Input
-                id="removal-confirm"
-                value={confirmText}
-                onChange={(e) => setConfirmText(e.target.value)}
-                placeholder="彻底删除"
-              />
-            </NoTranslate>
-
-            <label className="flex cursor-pointer items-center gap-2 text-mcs-xs text-mcs-text-default">
-              <Checkbox checked={keepData} onCheckedChange={(v) => setKeepData(v === true)} />
-              保留存档与备份（只删面板程序，之后可手动重新部署）
-            </label>
-
-            {removeError !== '' && (
-              <p role="alert" className="text-mcs-xs text-mcs-error-fg">
-                {removeError}
-              </p>
-            )}
-
-            <div>
-              <Button
-                variant="destructive"
-                disabled={removing || password === '' || confirmText !== '彻底删除'}
-                onClick={() => onRemove?.({ password, code, confirmText, keepData })}
-              >
-                {removing ? (
-                  <Loader2 className="size-4 animate-spin" aria-hidden />
-                ) : (
-                  <TriangleAlert className="size-4" aria-hidden />
-                )}
-                彻底删除面板
-              </Button>
-            </div>
-            <p className="text-mcs-xs text-mcs-text-muted">
-              删除开始后本页面会断开，届时面板已不存在，可直接关闭此页。
-            </p>
-          </div>
+          )}
         </CardBody>
       </Card>
     </div>
   )
 }
 
+// 预览失效时丢弃确认输入，但保留存档的选择不能被清空。
+function RemovalForm({
+  preview,
+  keepData,
+  onKeepDataChange,
+  removing,
+  removeError,
+  onRemove,
+}: Pick<DangerZonePanelProps, 'onRemove' | 'removing' | 'removeError'> & {
+  preview: RemovalPreview
+  keepData: boolean
+  onKeepDataChange: (value: boolean) => void
+}) {
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const [confirmText, setConfirmText] = useState('')
+  const totpEnabled = preview.totpEnabled
+  return (
+    <>
+      <div className="flex flex-col gap-1.5 text-mcs-sm text-mcs-text-default">
+        <p>
+          安装目录：<code className="break-all font-mono">{preview.installDir}</code>
+        </p>
+        <p className="text-mcs-xs font-medium">数据目录清点</p>
+        <ul className="flex flex-col gap-2">
+          {preview.items.map((item) => (
+            <li key={item.key} className="flex min-w-0 flex-col gap-0.5 text-mcs-xs">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+                <span>{item.label}</span>
+                <span className="text-mcs-text-muted">
+                  {item.entries} 个文件 · {formatBytes(item.bytes)}
+                </span>
+              </div>
+              <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2">
+                <code className="break-all font-mono text-mcs-text-muted">{item.path}</code>
+                <span className="text-mcs-text-muted">
+                  {keepData
+                    ? '保留'
+                    : isWithinDirectory(preview.installDir, item.path)
+                      ? '随安装目录删除'
+                      : '安装目录外，不会由本操作删除'}
+                </span>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <p className="text-mcs-xs text-mcs-text-muted">
+          本次清点未查到文件的目录仍会按所选方式处理。清点可能不完整；请核对实际目录，尤其是迁移过的存档和备份。无法确认时请勿删除。
+        </p>
+      </div>
+      <div className="flex flex-col gap-2 border-t border-mcs-border-muted pt-3">
+        <Label htmlFor="removal-password">管理员密码</Label>
+        <Input
+          id="removal-password"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="current-password"
+        />
+
+        {totpEnabled && (
+          <>
+            <Label htmlFor="removal-code">两步验证码</Label>
+            <Input
+              id="removal-code"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              inputMode="numeric"
+              placeholder="6 位动态口令或恢复码"
+            />
+          </>
+        )}
+
+        <NoTranslate className="flex flex-col gap-2">
+          <Label htmlFor="removal-confirm">输入「彻底删除」以确认</Label>
+          <Input
+            id="removal-confirm"
+            value={confirmText}
+            onChange={(e) => setConfirmText(e.target.value)}
+            placeholder="彻底删除"
+          />
+        </NoTranslate>
+
+        <label className="flex cursor-pointer items-center gap-2 text-mcs-xs text-mcs-text-default">
+          <Checkbox
+            checked={keepData}
+            disabled={removing}
+            onCheckedChange={(v) => onKeepDataChange(v === true)}
+          />
+          保留存档与备份（只删面板程序，保留数据目录）
+        </label>
+
+        {removeError && (
+          <p role="alert" className="text-mcs-xs text-mcs-error-fg">
+            {removeError}
+          </p>
+        )}
+
+        <div>
+          <Button
+            variant="destructive"
+            disabled={
+              removing ||
+              password === '' ||
+              (totpEnabled && code.trim() === '') ||
+              confirmText !== '彻底删除'
+            }
+            onClick={() => onRemove({ password, code, confirmText, keepData })}
+          >
+            {removing ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden />
+            ) : (
+              <TriangleAlert className="size-4" aria-hidden />
+            )}
+            {keepData ? '只删除面板程序' : '彻底删除面板和数据'}
+          </Button>
+        </div>
+        <p className="text-mcs-xs text-mcs-text-muted">
+          删除时本页面会断开。断开后请到服务器上核对清理结果。
+        </p>
+      </div>
+    </>
+  )
+}
+
 /** 探测节奏：3 秒一次，与用户对「马上有反应」的预期匹配 */
 const PROBE_INTERVAL_MS = 3000
-/**
- * 连续失败几次才认定面板已消失。
- *
- * 单次失败就下结论是假成功：网络抖一下、手机切个网，用户就会看到「面板已删除」，
- * 从而跳过根证书、云控制台端口、别的浏览器凭据这三件只能由他做的事。
- * 多等一个周期（3 秒）换一个不会错的结论。
- */
-const GONE_AFTER_FAILURES = 2
-/**
- * 面板还活着但已经过去这么久 ⇒ 这次删除没有生效。
- *
- * 清理脚本先停服务器（最多等 20 秒落盘）再停面板，正常情况下两分钟内页面必然断开；
- * 超过这个时长还在，就不是「还在跑」而是「没跑起来」。
- */
+// /health 只能证明能否访问。连续失败用于过滤瞬时断网，不是删除回执。
+const UNREACHABLE_AFTER_FAILURES = 2
 const STUCK_AFTER_MS = 90_000
 
-/**
- * 删除进行中的收尾页。
- *
- * 用户判断「删干净了吗」的自然方式是「再打开一次面板还能不能进」，
- * 而不是去服务器看日志——目标用户不碰终端。故这里轮询 /health：
- * 连续探测不到即确认删除成功；面板一直在，说明这次删除没有生效，要给出重试的出口。
- */
 export function RemovalProgress({
   baseUrl,
   keepData = false,
@@ -411,8 +430,7 @@ export function RemovalProgress({
   /** 面板还在运行时回到确认表单，让用户重新发起一次 */
   onRetry?: () => void
 }) {
-  const [gone, setGone] = useState(false)
-  const [stuck, setStuck] = useState(false)
+  const [phase, setPhase] = useState<'waiting' | 'unreachable' | 'delayed'>('waiting')
   const [cleared, setCleared] = useState<number | null>(null)
 
   useEffect(() => {
@@ -421,37 +439,36 @@ export function RemovalProgress({
     const startedAt = Date.now()
     const probe = async () => {
       try {
-        await fetch(baseUrl + '/health', { cache: 'no-store' })
-        failures = 0
-        // 还能连上：清理尚未完成，也可能压根没起来——超过时限就如实说没完成
-        if (!cancelled && Date.now() - startedAt >= STUCK_AFTER_MS) setStuck(true)
+        const response = await fetch(baseUrl + '/health', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(PROBE_INTERVAL_MS),
+        })
+        failures = response.ok ? 0 : failures + 1
       } catch {
         failures += 1
-        if (!cancelled && failures >= GONE_AFTER_FAILURES) setGone(true)
       }
+      if (cancelled) return
+      if (failures >= UNREACHABLE_AFTER_FAILURES) setPhase('unreachable')
+      else if (!failures) setPhase(Date.now() - startedAt >= STUCK_AFTER_MS ? 'delayed' : 'waiting')
+      timer = setTimeout(probe, PROBE_INTERVAL_MS)
     }
-    const timer = setInterval(probe, PROBE_INTERVAL_MS)
+    let timer = setTimeout(probe, PROBE_INTERVAL_MS)
     return () => {
       cancelled = true
-      clearInterval(timer)
+      clearTimeout(timer)
     }
   }, [baseUrl])
 
-  if (stuck && !gone) {
+  if (phase === 'delayed') {
     const unit = keepData ? 'mc-commander-removal-keep.service' : 'mc-commander-removal.service'
     return (
       <div className="flex flex-col gap-3">
         <NoticeBanner variant="error" form="card" icon={TriangleAlert} role="alert">
-          <p className="font-medium">删除没有完成</p>
+          <p className="font-medium">尚未确认删除完成</p>
           <p className="mt-1 text-mcs-sm">
-            面板还在运行，说明这次删除没有生效，你的面板与数据都没有被删除。
+            面板地址仍有响应。请先在服务器上核对安装目录和数据目录，确认清理任务已经停止，再决定是否重新发起。
           </p>
         </NoticeBanner>
-
-        <p className="text-mcs-xs text-mcs-text-muted">
-          可以再发起一次。如果反复失败，说明这台机器上的删除执行单元没能启动，
-          需要在服务器的终端里手动执行一条命令——面板自己删不掉自己。
-        </p>
 
         <div className="flex flex-wrap items-center gap-2">
           {onRetry && (
@@ -464,7 +481,8 @@ export function RemovalProgress({
 
         <div className="flex flex-col gap-1.5">
           <p className="text-mcs-xs text-mcs-text-muted">
-            在服务器终端里执行下面这条命令，效果与面板内点击相同：
+            若确认需手动删除，以下命令会直接
+            {keepData ? '删除程序并保留数据目录' : '删除安装目录及其中的存档和备份'}，无法撤销：
           </p>
           <CommandPreview command={`sudo systemctl start ${unit}`} />
         </div>
@@ -472,13 +490,16 @@ export function RemovalProgress({
     )
   }
 
-  if (gone) {
+  if (phase === 'unreachable') {
     return (
       <div className="flex flex-col gap-3">
-        <p className="text-mcs-sm text-mcs-text-default">面板已删除。</p>
-        <p className="text-mcs-xs text-mcs-text-muted">
-          现在再打开面板地址应该已经打不开了。这个页面可以直接关闭。
-        </p>
+        <NoticeBanner variant="warning" form="card" role="alert">
+          <p className="font-medium">面板连接已断开，无法确认删除结果。</p>
+          <p className="mt-1">
+            请检查网络，并在服务器上核对安装目录{keepData ? '及需要保留的存档与备份' : '和数据目录'}
+            。确认删除后再做以下清理。
+          </p>
+        </NoticeBanner>
 
         <div className="flex flex-col gap-3 rounded-mcs-sm border border-mcs-border-muted p-3">
           <p className="flex items-center gap-1.5 text-mcs-sm font-medium text-mcs-text-default">
@@ -515,7 +536,7 @@ export function RemovalProgress({
         正在删除面板…
       </p>
       <p className="text-mcs-xs text-mcs-text-muted">
-        删除完成后本页面会自动更新。若 90 秒后还停在这里，会给出重新发起的入口。
+        正在检查面板是否仍可访问。90 秒后仍有响应时，可以重新核对并发起删除。
       </p>
     </div>
   )

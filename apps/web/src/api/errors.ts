@@ -4,7 +4,15 @@
  * 策略：服务端 message 已本地化的（40902 等）直接透传，
  *       英文默认文案的用本地友好文案覆盖
  */
-import { ApiError } from './client'
+import { ApiError, NetworkError } from './client'
+
+/** 断网或丢失回执时游戏仍可能已执行，不能提示用户直接重发。 */
+export function isCommandUnconfirmed(err: unknown): boolean {
+  return (
+    err instanceof NetworkError ||
+    (err instanceof ApiError && err.code === ErrorCode.COMMAND_UNCONFIRMED)
+  )
+}
 
 /** 服务端错误码枚举（与 ErrorCodes 对齐） */
 export const ErrorCode = {

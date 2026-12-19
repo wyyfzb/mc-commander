@@ -15,7 +15,9 @@ describe('Pagination 当前页语义', () => {
   it('numbers：当前页带 aria-current=page，其余页不带', () => {
     render(<Pagination page={2} totalPages={3} onPageChange={() => {}} variant="numbers" />)
 
-    expect(screen.getByRole('button', { name: '第 2 页' })).toHaveAttribute('aria-current', 'page')
+    const current = screen.getByRole('button', { name: '第 2 页' })
+    expect(current).toHaveAttribute('aria-current', 'page')
+    expect(current).toHaveAttribute('data-variant', 'selected')
     expect(screen.getByRole('button', { name: '第 1 页' })).not.toHaveAttribute('aria-current')
     expect(screen.getByRole('button', { name: '第 3 页' })).not.toHaveAttribute('aria-current')
   })

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { defaultFilter } from 'cmdk'
+import type { Player } from '@/api/types'
 import {
   BellRing,
   CalendarClock,
@@ -71,9 +73,71 @@ interface PaletteAction {
   run: () => void
 }
 
+const PLAYER_LIMIT = 50
+
+function commandScore(value: string, search: string, keywords?: string[]) {
+  // 玩家名独立作 value，避免同前缀的在线玩家挤掉精确命中的离线玩家。
+  if (value.toLowerCase() === search.toLowerCase()) return 1
+  return defaultFilter(value, search, keywords)
+}
+
+function PlayerCommands({ players, search }: { players: Player[]; search: string }) {
+  const navigate = useNavigate()
+  const openPlayerDetail = usePlayersUiStore((s) => s.openPlayerDetail)
+  const setOpen = useUiStore((s) => s.setCommandPaletteOpen)
+  const candidates = useMemo(
+    () =>
+      [...players]
+        .sort((a, b) => Number(b.isOnline) - Number(a.isOnline))
+        .map((p) => {
+          const status = `${p.isOnline ? '' : '（离线）'}${p.isOp ? ' · OP' : ''}${p.isBanned || p.isIpBanned ? ' · 已封禁' : ''}`
+          return {
+            name: p.name,
+            label: p.name + status,
+            keywords: [
+              `${status} 玩家 player ${p.name} ${p.isOnline ? '在线' : '离线'} 封禁 ban 传送 tp 给予 give`,
+            ],
+          }
+        }),
+    [players],
+  )
+  const matches = useMemo(() => {
+    if (!search) return candidates.slice(0, PLAYER_LIMIT)
+    return candidates
+      .map((item) => ({ item, score: commandScore(item.name, search, item.keywords) }))
+      .filter(({ score }) => score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, PLAYER_LIMIT)
+      .map(({ item }) => item)
+  }, [candidates, search])
+
+  return (
+    <CommandGroup heading="玩家（点选打开详情）">
+      {matches.map(({ name, label, keywords }) => (
+        <CommandItem
+          key={name}
+          value={name}
+          keywords={keywords}
+          onSelect={() => {
+            navigate(`/players?player=${encodeURIComponent(name)}`)
+            openPlayerDetail(name)
+            setOpen(false)
+          }}
+        >
+          <Users className="size-4" aria-hidden />
+          {label}
+        </CommandItem>
+      ))}
+    </CommandGroup>
+  )
+}
+
 export function CommandPalette() {
   const open = useUiStore((s) => s.commandPaletteOpen)
   const setOpen = useUiStore((s) => s.setCommandPaletteOpen)
+  // 输入受控，让新候选先注册，再由 cmdk 选择首项，避免回车命中上一批玩家。
+  const [search, setSearch] = useState('')
+  if (!open && search) setSearch('')
   const theme = useResolvedTheme()
   const navigate = useNavigate()
   // 双槽消费：仪表盘终端回显优先，否则全局执行器
@@ -85,15 +149,19 @@ export function CommandPalette() {
   const instanceStatus = useServerStore((s) => s.status)
   const instanceName = instanceStatus ? instanceLabel(instanceStatus) : null
   const isInstanceRunning = useServerStore((s) => s.status?.isRunning ?? false)
-  const openPlayerDetail = usePlayersUiStore((s) => s.openPlayerDetail)
 
   // 服务器操作：重启/备份/停止；破坏性操作关面板后二次确认
   const queryClient = useQueryClient()
   const config = useConnectionStore()
   const stopMutation = useStopInstance()
   const createBackupMutation = useCreateBackup(instanceId)
-  const [pendingAction, setPendingAction] = useState<'重启' | '停止' | null>(null)
+  const [pendingAction, setPendingAction] = useState<{
+    action: '重启' | '停止'
+    instanceId: string
+    instanceName: string
+  } | null>(null)
   const [confirmExecuting, setConfirmExecuting] = useState(false)
+  const targetChanged = pendingAction !== null && pendingAction.instanceId !== instanceId
 
   const restartMutation = useMutation({
     mutationFn: async (id: string) => {
@@ -112,14 +180,13 @@ export function CommandPalette() {
 
   /** 破坏性操作确认回调（面板已关，ConfirmDialog 独立挂载） */
   const executePendingAction = async () => {
-    if (!pendingAction || !instanceId) return
+    if (!pendingAction || targetChanged || confirmExecuting) return
     setConfirmExecuting(true)
     try {
-      if (pendingAction === '停止') {
-        stopMutation.mutate(instanceId)
-      } else {
-        await restartMutation.mutateAsync(instanceId)
-      }
+      const mutation = pendingAction.action === '停止' ? stopMutation : restartMutation
+      await mutation.mutateAsync(pendingAction.instanceId)
+    } catch {
+      // 两个 mutation 的 onError 各自负责失败提示。
     } finally {
       setConfirmExecuting(false)
       setPendingAction(null)
@@ -141,12 +208,13 @@ export function CommandPalette() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        setOpen(!open)
+        if (useUiStore.getState().mobileNavOpen) useUiStore.getState().setMobileNavOpen(false)
+        if (!pendingAction) setOpen(!open)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, setOpen])
+  }, [open, pendingAction, setOpen])
 
   const go = (path: string) => {
     navigate(path)
@@ -272,29 +340,18 @@ export function CommandPalette() {
   /* 取不到玩家列表与「确实没有玩家」在 UI 上都是空列表，必须分开呈现：
      失败时给一条说明项，否则用户搜不到会以为是自己记错了名字 */
   const playersFailed = queryFailed(playersQuery) && playersQuery.data === undefined
-  const playerActions: PaletteAction[] = useMemo(() => {
-    const players = playersQuery.data ?? []
-    return [...players]
-      .sort((a, b) => Number(b.isOnline) - Number(a.isOnline))
-      .slice(0, 50)
-      .map((p) => ({
-        label: `${p.name}${p.isOnline ? '' : '（离线）'}${p.isOp ? ' · OP' : ''}${p.isBanned || p.isIpBanned ? ' · 已封禁' : ''}`,
-        icon: Users,
-        keywords: `玩家 player ${p.name} ${p.isOnline ? '在线' : '离线'} 封禁 ban 传送 tp 给予 give`,
-        run: () => {
-          navigate(`/players?player=${encodeURIComponent(p.name)}`)
-          openPlayerDetail(p.name)
-          setOpen(false)
-        },
-      }))
-  }, [playersQuery.data, navigate, openPlayerDetail, setOpen])
+  const players = playersQuery.data
 
   return (
     <>
       <CommandDialog open={open} onOpenChange={setOpen}>
         {/* shadcn 4.x：CommandDialog 仅提供 Dialog 外壳，cmdk 根必须显式包裹 */}
-        <Command>
-          <CommandInput placeholder="输入页面名称或命令…" />
+        <Command filter={commandScore}>
+          <CommandInput
+            value={search}
+            onValueChange={setSearch}
+            placeholder="输入页面名称或命令…"
+          />
           <CommandList>
             <CommandEmpty>未找到匹配项</CommandEmpty>
             <CommandGroup heading="页面">
@@ -310,21 +367,10 @@ export function CommandPalette() {
                 </CommandItem>
               ))}
             </CommandGroup>
-            {instanceId && playerActions.length > 0 && (
+            {instanceId && players && players.length > 0 && (
               <>
                 <CommandSeparator />
-                <CommandGroup heading="玩家（点选打开详情）">
-                  {playerActions.map((action) => (
-                    <CommandItem
-                      key={action.label}
-                      value={`${action.label} ${action.keywords ?? ''}`}
-                      onSelect={action.run}
-                    >
-                      <action.icon className="size-4" aria-hidden />
-                      {action.label}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
+                <PlayerCommands players={players} search={search} />
               </>
             )}
             {/* 玩家列表取不到时必须说一句：否则搜玩家名得零结果，会被读成「没有这个玩家」。
@@ -379,7 +425,7 @@ export function CommandPalette() {
                     disabled={!isInstanceRunning}
                     onSelect={() => {
                       setOpen(false)
-                      setPendingAction('重启')
+                      setPendingAction({ action: '重启', instanceId, instanceName })
                     }}
                   >
                     <RefreshCw className="size-4 text-mcs-info-fg" aria-hidden />
@@ -400,7 +446,7 @@ export function CommandPalette() {
                     disabled={!isInstanceRunning}
                     onSelect={() => {
                       setOpen(false)
-                      setPendingAction('停止')
+                      setPendingAction({ action: '停止', instanceId, instanceName })
                     }}
                   >
                     <Square className="size-4 text-mcs-error-fg" aria-hidden />
@@ -426,14 +472,20 @@ export function CommandPalette() {
         onOpenChange={(o) => {
           if (!o) setPendingAction(null)
         }}
-        title={pendingAction ? `${pendingAction}服务器` : ''}
+        title={pendingAction ? `${pendingAction.action}服务器` : ''}
         description={
-          pendingAction === '重启'
-            ? '确定要重启服务器吗？重启期间玩家将断开连接。'
-            : '确定要关闭服务器吗？'
+          pendingAction?.action === '重启'
+            ? `确定要重启「${pendingAction.instanceName}」吗？重启期间玩家将断开连接。`
+            : `确定要停止「${pendingAction?.instanceName ?? ''}」吗？`
         }
-        confirmText={pendingAction ?? '确定'}
-        danger={pendingAction === '停止'}
+        warning={
+          targetChanged && !confirmExecuting
+            ? '当前服务器已切换，请取消后重新选择操作。'
+            : undefined
+        }
+        confirmDisabled={targetChanged}
+        confirmText={pendingAction?.action ?? '确定'}
+        danger={pendingAction?.action === '停止'}
         loading={confirmExecuting}
         onConfirm={() => void executePendingAction()}
       />

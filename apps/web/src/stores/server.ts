@@ -32,6 +32,8 @@ interface ServerState {
   systemStats: SystemStats | null
   /** 当前订阅服务器 id */
   instanceId: string | null
+  /** 本机记住的选择，列表确认前不用于请求或操作。 */
+  pendingInstanceId: string | null
   /** WS 连接态 */
   socketConnected: boolean
   /** 是否曾成功连接过 WS（区分"初次连接中"与"实时通道断开"） */
@@ -62,16 +64,20 @@ export const useServerStore = create<ServerState>()(
       status: null,
       systemStats: null,
       instanceId: null,
+      pendingInstanceId: null,
       socketConnected: false,
       hasConnectedOnce: false,
       lastStatusEvent: null,
       phase: {},
 
-      setStatus: (status) => set({ status }),
+      // 同一轮提交中，列表校正选择可能先于旧服务器的详情 effect。
+      setStatus: (status) => set((s) => (status && status.id !== s.instanceId ? s : { status })),
       setSystemStats: (systemStats) => set({ systemStats }),
       setInstanceId: (instanceId) =>
         set((s) =>
-          s.instanceId === instanceId ? s : { instanceId, status: null, lastStatusEvent: null },
+          s.instanceId === instanceId && !s.pendingInstanceId
+            ? s
+            : { instanceId, pendingInstanceId: null, status: null, lastStatusEvent: null },
         ),
       setSocketConnected: (socketConnected) => set({ socketConnected }),
       setHasConnectedOnce: (hasConnectedOnce) => set({ hasConnectedOnce }),
@@ -97,6 +103,7 @@ export const useServerStore = create<ServerState>()(
                   isRunning: snapshot.isRunning,
                   startupState: snapshot.startupState,
                   tps: snapshot.tps,
+                  mspt: snapshot.isRunning && snapshot.startupState === 'ready' ? s.status.mspt : 0,
                   players: snapshot.players,
                   playerCount: snapshot.players.length,
                 }
@@ -134,11 +141,11 @@ export const useServerStore = create<ServerState>()(
        * （面板明明停了，界面还显示运行中），比短暂空白更有害。
        * phase 是启停中间态，跨刷新已无意义。
        */
-      partialize: (state) => ({ instanceId: state.instanceId }),
-      /** 读回时归一：非字符串（损坏/手改的载荷）一律当未选择 */
+      // 列表仍在加载或失败时，面板连接等状态变化也会触发持久化。
+      partialize: (state) => ({ instanceId: state.instanceId ?? state.pendingInstanceId }),
       merge: (persisted, current) => {
         const raw = (persisted as { instanceId?: unknown } | undefined)?.instanceId
-        return { ...current, instanceId: typeof raw === 'string' && raw ? raw : null }
+        return { ...current, pendingInstanceId: typeof raw === 'string' && raw ? raw : null }
       },
     },
   ),

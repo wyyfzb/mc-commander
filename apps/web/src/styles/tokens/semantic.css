@@ -1,13 +1,14 @@
 /**
  * Semantic 层 —— --mcs-* 语义 token
  * 命名公式：[category]-[semantic]-[variant]（Primer 法）
- * 层级词表固定：inset / default / muted / subtle / emphasis / secondary，禁同义词混用
+ * 画布、字段、深嵌编辑区与浮起面分开取色，避免同一个深底同时表达可输入和只读。
  * 组件代码只允许消费本层；深色为默认（P4 深色优先），.light 为亮色覆盖
  */
 :root {
   /* ── 背景（明度层级词表）── */
-  --mcs-bg-inset: var(--ref-dark-inset);        /* 深嵌底：编辑器/代码块/输入控件（全站最深；只落在浮起面内） */
-  --mcs-bg-default: var(--ref-dark-canvas);     /* 页面底（v2 深空画布） */
+  --mcs-bg-inset: var(--ref-dark-inset);        /* 深嵌底：编辑器与代码块 */
+  --mcs-bg-field: var(--ref-dark-field);        /* 常规输入与选择控件，交互边界由描边承担 */
+  --mcs-bg-default: var(--ref-dark-canvas);     /* 画布 */
   --mcs-bg-muted: var(--ref-dark-card);         /* 卡片/容器 */
   --mcs-bg-subtle: var(--ref-dark-base);        /* 次级面（比画布亮一档） */
   --mcs-bg-emphasis: var(--ref-dark-popover);   /* 弹窗/下拉 */
@@ -18,8 +19,7 @@
   --mcs-text-default: var(--ref-dark-text-default);
   --mcs-text-muted: var(--ref-dark-text-muted);
 
-  /* ── 边框（三档分工：default=交互控件边界 ≥3:1；container=容器外沿（≥1.3 轮廓）；
-        muted/subtle=分隔线与装饰，不承担可辨识信息）── */
+  /* 只有交互边框承担控件辨识；容器轮廓和分隔线不承担状态信息。 */
   --mcs-border-default: var(--ref-border-interactive);    /* 交互组件边界（≥3:1） */
   --mcs-border-container: var(--ref-border-container);    /* 容器外沿（卡片/壳体/弹层） */
   --mcs-border-muted: var(--ref-border-hairline);         /* 装饰发丝线（豁免） */
@@ -46,16 +46,16 @@
   --mcs-purple-bg-subtle: color-mix(in oklch, var(--ref-purple) 12%, var(--ref-dark-base));
   --mcs-purple-border: color-mix(in oklch, var(--ref-purple) 25%, transparent);
 
-  /* ── 品牌 accent（P6 品牌克制：全界面彩色像素 <5%，只给 CTA/激活态/品牌元素）── */
+  /* 品牌实底突出当前任务的主要操作；选中态通过底色与强边界共同表达。 */
   --mcs-accent: var(--ref-accent);
   --mcs-accent-hover: var(--ref-accent-hover);       /* CTA hover 底色（同色相提亮 5%） */
   --mcs-on-accent: var(--ref-on-accent-dark);        /* accent 实底上的文字 */
   --mcs-accent-fg: var(--ref-accent);                /* accent 做文字/图标 */
   --mcs-accent-bg-subtle: color-mix(in oklch, var(--ref-accent) 12%, var(--ref-dark-base)); /* 激活态容器底（不透明，同状态色族） */
   --mcs-accent-border: color-mix(in oklch, var(--ref-accent) 25%, transparent);    /* 装饰描边：不承担可辨识信息 */
-  --mcs-accent-border-strong: color-mix(in oklch, var(--ref-accent) 70%, transparent); /* 交互边界/状态描边：最差 4.32:1（对 bg-emphasis） */
+  --mcs-accent-border-strong: color-mix(in oklch, var(--ref-accent) 70%, transparent); /* 交互边界与选中态 */
 
-  /* ── 焦点指示（≥3:1 实测：info 对暗底 9.0:1）── */
+  /* 焦点轮廓与实际宿主面至少保持 3:1。 */
   --mcs-focus-ring: var(--ref-info);
 
   /* ── 维度色（玩家页领域色：8px 色点 + 中文标签三重编码之一，色点 ≥3:1）── */
@@ -110,42 +110,33 @@
   --mcs-shadow-overlay: inset 0 1px 0 var(--ref-highlight-top-strong), 0 16px 48px -12px var(--ref-shadow-ink), 0 32px 96px -24px var(--ref-shadow-ink);
   --mcs-shadow-thumb: 0 1px 2px var(--ref-shadow-ink-soft);   /* 小控件浮起（开关柄/滑块柄） */
   --mcs-shadow-accent-button: inset 0 1px 0 var(--ref-highlight-on-accent), 0 1px 2px var(--ref-shadow-ink-soft);
-  --mcs-glow-error: 0 0 16px color-mix(in oklch, var(--ref-error) 28%, transparent);
+  --mcs-glow-error: 0 2px 8px -2px color-mix(in oklch, var(--ref-error) 22%, transparent);
 
-  /* 间距不设 token：统一走 Tailwind 默认 4px 刻度（--spacing 0.25rem），
-     结构间距必须 4px 倍数、组件内微节奏允许 2px 档 */
-
-  /* ── 圆角（4 档：6 / 8 / 12 / 16）
-        档位按「离内容多近」取，不按组件名硬记（shadcn 的 --radius-* 逐档错位绑定，
-        `rounded-lg` 落在 --radius-lg ← --mcs-radius-md = 12px，见 index.css 的映射表）：
-          6px  内嵌微件（chip 内层、角标、行内小按钮）
-          8px  控件（ui/input、ui/textarea、ui/button、ui/select、chip、导航项）
-          12px 容器与小浮层（Card/面板/popover/dropdown/select）
-          16px 全屏浮层（ui/dialog、ui/sheet、命令面板）
-        嵌套：贴边共享外沿的等半径是正确形态（命令面板 16 贴对话框 16）；有内距的容器
-        再收一档，控件按 8 档、不与卡片同档——同半径容器嵌套会让两圈角线互相挤压。 */
+  /* 微件、控件、卡片、入口主面与浮层。贴边共享外沿，有内距时内圈顺势收小。 */
   --mcs-radius-xs: 6px;
   --mcs-radius-sm: 8px;
   --mcs-radius-md: 12px;
   --mcs-radius-lg: 16px;
 
-  /* ── 字体（CJK 规范：正文行高 1.6；字重走 Tailwind font-medium/semibold、行高覆盖走 leading-*）
-        文字档 6 档 = 22 / 18 / 14 / 14 / 12 / 10；两个 14px 档语义不同（正文基准 vs 强调正文），
-        16px 与 24px 档已删——文字档上限 22px。display 是**非文字数字档**：
-        mono + tnum + `.mcs-num` 专用（30px），与 --mcs-terminal-* 同理不占文字档位。
-        故「偶数字号 ≤7 档」仍成立（6 文字档 + 1 数字档）── */
+  /* 排版按阅读任务分组。入口的品牌与任务标题独立于工作区，避免放大登录标题时牵动数据密度。 */
   --mcs-font-sans: 'Noto Sans SC Subset', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
   /* mono 栈必须带项目 CJK 族（排在 JetBrains Mono 之后，只接中文与标点）：
      缺了它，落进 mono 上下文的中文逐字回退到系统字体，同一屏出现两套字形与字重 */
   --mcs-font-mono: 'JetBrains Mono', 'Noto Sans SC Subset', 'PingFang SC', 'Microsoft YaHei', ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  --mcs-font-size-2xs: 10px;  /* 角标/单位/短标签/mono 元数据；含分句标点或中文 ≥15 字者按句子，最低 xs */
+  --mcs-font-size-2xs: 10px;  /* 仅角标、短单位与非关键元数据 */
   --mcs-font-size-xs: 12px;   /* 辅助 */
   --mcs-font-size-sm: 14px;   /* 正文基准（唯一行高 1.6 的档） */
   --mcs-font-size-md: 14px;   /* 强调正文：与正文同尺寸，靠字重 + 收紧行高（1.5）区分 */
   --mcs-font-size-lg: 18px;   /* 模块标题 */
-  --mcs-font-size-xl: 22px;   /* 页面标题（文字档上限） */
+  --mcs-font-size-xl: 22px;   /* 工作区页面标题 */
+  --mcs-font-size-access: 28px;
+  --mcs-font-size-brand: clamp(2rem, 3.2vw, 3rem);
   --mcs-font-size-display: 30px; /* 数字 display 档（mono + tnum，仅 KPI 等数字面板，非文字档位） */
   --mcs-line-height-body: 1.6;
+
+  /* 游戏场景的文字区始终为深色，不随工作区主题反转。 */
+  --mcs-scene-ink: var(--ref-light-card);
+  --mcs-scene-shade: var(--ref-dark-canvas);
 
   /* ── 终端专用（ServerTerminal 独立深底，与基面同阶，主题无关）── */
   --mcs-terminal-bg: oklch(0.1663 0.0262 269.37);     /* 终端专用深底（主题无关；与暗色基面解耦） */
@@ -171,11 +162,9 @@
 }
 
 .light {
-  /* 亮色主题独立映射（换档不换色，明暗独立验证）
-     六个面必须彼此可区分：暗色靠「越浮起越亮」形成阶梯，亮色靠「越浮起越白」，
-     而画布必须比卡片暗，否则 bg-default 与 bg-muted 同值 ⇒ 组件无法表达层级。
-     深嵌档 inset 比画布再深一档，编辑器/代码块落在它上面才看得出凹陷。 */
-  --mcs-bg-inset: var(--ref-light-inset); /* 深嵌底：比画布再深一档，编辑器/代码块/输入控件落在浮起面内 */
+  /* 亮色字段接近白色，深嵌面仅用于需要凹陷感的编辑区。 */
+  --mcs-bg-inset: var(--ref-light-inset);
+  --mcs-bg-field: var(--ref-light-field);
   --mcs-bg-default: var(--ref-light-bg); /* 画布 */
   /* 涟漪在亮色面上升档：同一 0.6 在亮色面上合成后只有 2.63:1（图形口径要 ≥3:1） */
   --mcs-ripple-opacity: 0.75;
@@ -212,10 +201,10 @@
   --mcs-accent: var(--ref-accent-light);
   --mcs-accent-hover: color-mix(in oklch, var(--ref-accent-light) 88%, var(--ref-success-light)); /* CTA hover 底色（同色相压深） */
   --mcs-on-accent: var(--ref-on-accent);           /* 深绿黑字（10.6:1） */
-  --mcs-accent-fg: var(--ref-success-light);       /* 绿做文字时换深档（5.0:1） */
+  --mcs-accent-fg: var(--ref-success-light);       /* 绿做文字时换深档 */
   --mcs-accent-bg-subtle: color-mix(in oklch, var(--ref-accent-light) 15%, var(--ref-light-card)); /* 不透明容器底 */
   --mcs-accent-border: color-mix(in oklch, var(--ref-accent-light) 30%, transparent);  /* 装饰描边：不承担可辨识信息 */
-  /* 交互边界/状态描边：亮色 accent 过浅（实心也仅 1.33:1），必须换深绿系才可能 ≥3:1（最差 4.14:1，对 bg-secondary） */
+  /* 亮色品牌实底过浅，承担选中态辨识的描边须取深绿。 */
   --mcs-accent-border-strong: color-mix(in oklch, var(--ref-success-light) 80%, transparent);
 
   --mcs-focus-ring: var(--ref-info-light);
@@ -248,6 +237,6 @@
   --mcs-shadow-overlay: 0 12px 32px -8px var(--ref-shadow-ink-light), 0 24px 64px -16px var(--ref-shadow-ink-light);
   --mcs-shadow-thumb: 0 1px 2px var(--ref-shadow-ink-light-soft);
   --mcs-shadow-accent-button: inset 0 1px 0 var(--ref-highlight-on-accent), 0 1px 2px var(--ref-shadow-ink-light-soft);
-  --mcs-glow-error: 0 0 16px color-mix(in oklch, var(--ref-error-light) 28%, transparent);
+  --mcs-glow-error: 0 2px 8px -2px color-mix(in oklch, var(--ref-error-light) 18%, transparent);
 }
 

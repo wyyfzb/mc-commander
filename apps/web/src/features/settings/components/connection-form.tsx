@@ -1,7 +1,7 @@
 /**
  * ConnectionForm —— 连接配置表单
  * - 设置页（settings）：顶部状态行（真实连通证据 → success 状态点）+ 中性容器表单
- * - onboarding：大标题布局（标题+副标题）复用同一表单，保存后由 onSaved 回调跳转
+ * - onboarding：任务标题与面板由入口外壳提供，保存后调用 onSaved
  * - 单输入语义：面板地址为含协议端口的完整 URL
  * - 公网 http 明文传输警告（needsHttpPlaintextWarning → ConfirmDialog danger，
  *   用户确认后仍可继续；局域网/本机地址不打扰）
@@ -11,7 +11,7 @@
  *   开关关闭时隐藏入口，未知态（加载中/探测失败）保持可见
  * - 设计纪律：实底卡片（bg-mcs-bg-muted）+ --mcs-* token；禁硬编码色值/间距/圆角
  */
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import {
   ClipboardPaste,
@@ -36,7 +36,7 @@ import { Card } from '@/components/mcs/card'
 import { InfoHint } from '@/components/mcs/info-hint'
 import { SettingsSectionCard as SectionCard, SettingsSectionHeader } from './settings-section-card'
 import { cn } from '@/lib/utils'
-import { ApiError, apiPost, apiRequest } from '@/api/client'
+import { ApiError, apiPost, apiRequest, type ConnectionConfig } from '@/api/client'
 import type { OverviewData } from '@/api/types'
 import { ErrorCode, getFriendlyErrorText } from '@/api/errors'
 import { useApiKeyCapabilities } from '@/api/queries'
@@ -57,8 +57,12 @@ import { useServerStore } from '@/stores/server'
 import { useConnectionStore } from '@/stores/connection'
 import type { ConnectionFormProps } from './contracts'
 
-/** 明文警告确认后待执行的挂起动作（null = 无弹窗） */
-type PendingAction = 'save' | 'test' | null
+type ConnectionAction = 'save' | 'test'
+type ConnectionFeedback =
+  | { kind: 'tested'; latencyMs: number }
+  | { kind: 'connected'; latencyMs?: number }
+  | { kind: 'unsaved' }
+  | { kind: 'error'; message: string }
 
 /** 地址停止输入后多久视为落定（能力探测的取值点；见 formFields 上方注释） */
 const ADDRESS_SETTLE_DELAY_MS = 300
@@ -73,33 +77,34 @@ const API_KEY_MODEL_HINT =
 export function ConnectionForm({
   variant = 'settings',
   bare = false,
-  headingAs = 'h1',
   onSaved,
 }: ConnectionFormProps) {
-  /** 标题标签由调用点决定：同屏是否已有别的 h1 只有页面知道，组件内不能写死 */
-  const HeadingTag = headingAs
   const storedBaseUrl = useConnectionStore((s) => s.baseUrl)
   const storedApiKey = useConnectionStore((s) => s.apiKey)
   const status = useConnectionStore((s) => s.status)
   /** 浏览器登录会话（与 API Key 并列的第二条凭据；**属于本地址时**才具备连接能力） */
   const session = useAuthStore((s) => s.session)
 
-  const [url, setUrl] = useState(storedBaseUrl)
+  const [{ baseUrl: url, apiKey }, setDraft] = useState({
+    baseUrl: storedBaseUrl,
+    apiKey: storedApiKey,
+  })
   /**
    * 能力探测专用的稳定地址：逐击键的中间态（`h`、`192.168.1.100:` …）各自都是一个新
    * query key，逐击键取值最坏发「按键数」发（27 字符地址：门槛挡掉 scheme 前 8 个中间态后实发 19 发）。
    * 停止输入 ADDRESS_SETTLE_DELAY_MS 后落定。
    */
   const settledUrl = useDebouncedValue(url, ADDRESS_SETTLE_DELAY_MS)
-  const [apiKey, setApiKey] = useState(storedApiKey)
   const [showApiKey, setShowApiKey] = useState(false)
-  const [testing, setTesting] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [rotating, setRotating] = useState(false)
-  const [testedOk, setTestedOk] = useState(false)
-  const [latencyMs, setLatencyMs] = useState<number | null>(null)
-  const [pendingAction, setPendingAction] = useState<PendingAction>(null)
-  const [keyError, setKeyError] = useState('')
+  const [activeAction, setActiveAction] = useState<ConnectionAction | 'rotate' | null>(null)
+  const [pendingAction, setPendingAction] = useState<ConnectionAction | null>(null)
+  const [feedback, setFeedback] = useState<ConnectionFeedback | null>(null)
+  const [rotationUnsaved, setRotationUnsaved] = useState(false)
+  const [showKeyError, setShowKeyError] = useState(false)
+  const busy = activeAction !== null
+  const testing = activeAction === 'test'
+  const saving = activeAction === 'save'
+  const rotating = activeAction === 'rotate'
   /** 粘贴导入区是否展开（默认收起：它是「换设备/帮别人配」的旁路，不是每次配置都要走） */
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
@@ -107,8 +112,35 @@ export function ConnectionForm({
 
   /** 未保存修改（与 store 对比） */
   const dirty = url !== storedBaseUrl || apiKey !== storedApiKey
-  // 未保存守卫：切子页/切页面时弹确认，避免静默丢失
-  const guard = useUnsavedGuard(dirty)
+  // 轮换已生效时内存与表单一致，但刷新仍可能丢掉新 Key。
+  const guard = useUnsavedGuard(dirty || rotationUnsaved)
+
+  // 确认离开到路由卸载之间仍可能收到回执；只作废普通保存，服务端轮换必须兑现。
+  const saveVersion = useRef(0)
+  const leaveDecision = useRef<Promise<void> | null>(null)
+  function discardSave() {
+    saveVersion.current += 1
+  }
+  useLayoutEffect(() => discardSave, [])
+
+  // 确认框关闭后再提交，避免成功回执替用户作决定。
+  useLayoutEffect(() => {
+    if (!guard.isBlocked || !saving) return
+    let resume: () => void
+    leaveDecision.current = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    return () => {
+      leaveDecision.current = null
+      resume()
+    }
+  }, [guard.isBlocked, saving])
+
+  function editDraft(next: ConnectionConfig) {
+    setDraft(next)
+    setFeedback(null)
+    setShowKeyError(false)
+  }
 
   /**
    * 会话对本表单地址是否有效（令牌只对签发它的面板发；换地址即改用 API Key 通道）。
@@ -138,14 +170,24 @@ export function ConnectionForm({
   /** 实时通道在线状态——与顶栏状态点同源（见 layouts/app-topbar.tsx 的 indicator） */
   const socketConnected = useServerStore((s) => s.socketConnected)
 
-  /**
-   * 状态行三档。connection store 的 `ready` 只表示**凭据存在**（见
-   * stores/connection.ts 的 hasCredentials），服务端整体不可达时它同样为 ready，
-   * 撑不起「已连接」这个词——设置页与顶栏用同一个词说两件不同的事会让用户对不上。
-   * 「已连接」只由真实连通证据给出：实时通道在线，或本次测试连接拿到结果。
-   */
-  const isConnected = socketConnected || testedOk || latencyMs != null
-  const statusLabel = isConnected ? '已连接' : status === 'ready' ? '凭据已配置' : '未连接'
+  // 实时通道和凭据状态属于已应用的配置，不能替未保存的草稿证明连通性。
+  const tested = feedback?.kind === 'tested'
+  const unsaved = feedback?.kind === 'unsaved'
+  const isConnected = tested || feedback?.kind === 'connected' || (!dirty && socketConnected)
+  const idleLabel = !dirty && status === 'ready' ? '凭据已配置' : '未连接'
+  const statusLabel = tested
+    ? '连接成功'
+    : isConnected
+      ? '已连接'
+      : unsaved
+        ? '配置未保存'
+        : idleLabel
+  const keyMissing = !sessionApplies && apiKey.trim() === ''
+  const keyError = showKeyError && keyMissing
+  const saveLabels =
+    variant === 'onboarding'
+      ? { idle: '连接并进入面板', busy: '连接中...' }
+      : { idle: '保存连接', busy: '保存中...' }
 
   /**
    * 当前站点的面板身份（会话签发面板用的同一口径）。
@@ -165,98 +207,68 @@ export function ConnectionForm({
       ? '当前地址只有这台机器能打开，其他设备需要一个服务器地址'
       : '在手机、另一台电脑的浏览器里打开下面这个地址，即可管理同一个面板'
 
-  /**
-   * 空值校验（测试/保存前置）——行内提示，对齐 deploy-dialog 范式。
-   * 地址留空合法：它表示同源，请求走相对路径，换个地址访问照样对——按「没填」拦下会把
-   * 同源部署的用户（默认形态）挡在保存之外。
-   * API Key 只在该地址没有可用登录会话时必填：有会话时客户端走 Bearer（双通道互斥，Key 不参与请求），
-   * 仍强制填写会把密码登录用户挡在门外——他们手上没有服务端 .env 里的 Key，连地址都改不了
-   */
   function ensureFilled(): boolean {
-    let valid = true
-    if (!sessionApplies && apiKey.trim() === '') {
-      setKeyError('请填写 API Key')
-      valid = false
-    } else {
-      setKeyError('')
-    }
-    return valid
+    setShowKeyError(keyMissing)
+    return !keyMissing
   }
 
-  /**
-   * 测试连接：表单值临时构造 config，成功后不写 store（保存才持久化）。
-   * 返回结果对象；silentFailure=true 时不弹失败细节 toast（保存路径由调用方统一提示）
-   */
-  async function runTest(
-    base: string,
-    opts?: { silentFailure?: boolean },
-  ): Promise<{ ok: boolean; error?: string }> {
-    setTesting(true)
+  async function runConnection(action: ConnectionAction) {
+    const config = { baseUrl: normalizeBaseUrl(url), apiKey }
+    const version = saveVersion.current
+    setActiveAction(action)
+    setFeedback(null)
+    const t0 = performance.now()
+    let latencyMs: number
     try {
-      const t0 = performance.now()
-      // 探测语义：目标可能是别的面板，不因它返回 40103 就拆掉当前会话（见 client.ignoreSessionExpiry）
-      await apiRequest<OverviewData>(
-        '/api/v1/overview',
-        { baseUrl: base, apiKey },
-        { method: 'GET', ignoreSessionExpiry: true },
-      )
-      setLatencyMs(Math.round(performance.now() - t0))
-      setTestedOk(true)
-      return { ok: true }
+      // 探测目标可能是别的面板，不因它返回 40103 就拆掉当前会话。
+      await apiRequest<OverviewData>('/api/v1/overview', config, {
+        method: 'GET',
+        ignoreSessionExpiry: true,
+      })
+      latencyMs = Math.round(performance.now() - t0)
+      if (action === 'save' && leaveDecision.current) await leaveDecision.current
+      if (version !== saveVersion.current) return
     } catch (e) {
-      setTestedOk(false)
-      // 服务端返回错误信封（如 API Key 无效）→ 友好文案；网络/超时 → 通用失败提示。
-      // 40103 只可能出现在「会话属于本地址」时（异地址不发 Bearer，见 api/client.ts），
-      // 即这条会话真的过期了；此时填 Key 也没用（有可用会话时只发 Bearer），
-      // 故只给可兑现的下一步：退出登录后重新登录
       const reason =
         e instanceof ApiError
           ? e.code === ErrorCode.AUTH_SESSION_EXPIRED && sessionApplies
             ? '当前地址的登录会话已过期：退出登录后重新登录该面板即可继续'
             : getFriendlyErrorText(e)
           : '连接失败，请检查配置'
-      if (!opts?.silentFailure) {
-        toast.error(`连接测试失败：${reason}`)
-      }
-      return { ok: false, error: reason }
+      setFeedback({
+        kind: 'error',
+        message: `${action === 'test' ? '连接测试' : '保存'}失败：${reason}`,
+      })
+      return
     } finally {
-      setTesting(false)
+      setActiveAction(null)
     }
-  }
 
-  /**
-   * 保存：先强制测试连接（杜绝「告知失败但已生效」）——
-   * 成功才写 store + 提示已保存 + onSaved；失败提示「保存失败：连接测试未通过」且不写入
-   */
-  async function doSave(base: string) {
-    setSaving(true)
-    const result = await runTest(base, { silentFailure: true })
-    setSaving(false)
-    if (!result.ok) {
-      toast.error(`保存失败：${result.error ?? '连接测试未通过'}`)
+    if (action === 'test') {
+      setFeedback({ kind: 'tested', latencyMs })
       return
     }
-    useConnectionStore.getState().setConfig({ baseUrl: base, apiKey })
-    // flushSync 同步本地态：onSaved 的立即导航（如 onboarding 跳 /dashboard）在同一 tick 发生，
-    // 不先解除 dirty 会被 useUnsavedGuard 以「未保存」拦截（时序 bug，E2E 捕获）
+    if (!useConnectionStore.getState().setConfig(config, 'required')) {
+      setFeedback({ kind: 'unsaved' })
+      return
+    }
+    // onSaved 会立即导航，须先让未保存守卫看到规范化后的地址和写入结果。
     flushSync(() => {
-      setUrl(base)
-      setApiKey(apiKey)
+      setDraft(config)
+      setRotationUnsaved(false)
+      setFeedback({ kind: 'connected', latencyMs })
     })
     toast.success('连接配置已保存')
     onSaved?.()
   }
 
-  function handleTest() {
+  function handleConnection(action: ConnectionAction) {
     if (!ensureFilled()) return
-    const base = normalizeBaseUrl(url)
-    if (needsHttpPlaintextWarning(base)) {
-      setPendingAction('test')
+    if (needsHttpPlaintextWarning(normalizeBaseUrl(url))) {
+      setPendingAction(action)
       return
     }
-    void runTest(base).then((r) => {
-      if (r.ok) toast.success('连接成功')
-    })
+    void runConnection(action)
   }
 
   /**
@@ -311,17 +323,14 @@ export function ConnectionForm({
       </div>
     )
 
-  /** 粘贴导入：填入表单但**不自动保存**——走既有的「测试连接 → 保存」链路，用户仍有确认机会 */
+  /** 导入只填表，提交时自动测试。 */
   function handleImport() {
     const parsed = parseConnectionConfig(importText)
     if (!parsed) {
       setImportError('没找到面板地址：粘贴的内容里要有一行「面板地址: https://…」')
       return
     }
-    setUrl(parsed.baseUrl)
-    setApiKey(parsed.apiKey)
-    setTestedOk(false)
-    setKeyError('')
+    editDraft(parsed)
     setImportError('')
     setImportText('')
     setImportOpen(false)
@@ -342,18 +351,8 @@ export function ConnectionForm({
 
     toast.success(
       parsed.apiKey === '' ? '已填入面板地址（未含 API Key）' : '已填入面板地址与 API Key',
-      { description: '请先「测试连接」，确认可用后再保存', duration: 4000 },
+      { description: `尚未保存。点击「${saveLabels.idle}」会自动测试连接并保存。`, duration: 4000 },
     )
-  }
-
-  function handleSave() {
-    if (!ensureFilled()) return
-    const base = normalizeBaseUrl(url)
-    if (needsHttpPlaintextWarning(base)) {
-      setPendingAction('save')
-      return
-    }
-    void doSave(base)
   }
 
   /**
@@ -362,49 +361,29 @@ export function ConnectionForm({
    */
   async function handleRotate() {
     if (!ensureFilled()) return
-    setRotating(true)
+    setActiveAction('rotate')
+    setFeedback(null)
     try {
-      const base = normalizeBaseUrl(url)
-      const res = await apiPost<{ apiKey: string }>(
-        '/api/v1/rotate-key',
-        { baseUrl: base, apiKey },
-        {},
-      )
-      const newKey = res.apiKey
-      setApiKey(newKey)
-      setTestedOk(true)
-      flushSync(() => {
-        useConnectionStore.getState().setConfig({ baseUrl: base, apiKey: newKey })
-        setUrl(base)
-      })
-      toast.success('新 API Key 已生成并启用，旧 Key 已失效')
+      const baseUrl = normalizeBaseUrl(url)
+      const res = await apiPost<{ apiKey: string }>('/api/v1/rotate-key', { baseUrl, apiKey }, {})
+      const next = { baseUrl, apiKey: res.apiKey }
+      const persisted = useConnectionStore.getState().setConfig(next)
+      setDraft(next)
+      setFeedback({ kind: 'connected' })
+      setRotationUnsaved(!persisted)
+      if (persisted) toast.success('新 API Key 已生成并启用，旧 Key 已失效')
     } catch (e) {
       if (e instanceof ApiError) toast.error(`生成失败：${getFriendlyErrorText(e)}`)
       else toast.error('重新生成失败，请检查连接配置')
     } finally {
-      setRotating(false)
+      setActiveAction(null)
     }
   }
 
-  /** 明文警告确认后继续挂起动作（取消走 onOpenChange(false) 直接中止）；警告已确认，直接执行不再复检 */
   function confirmContinue() {
-    const action = pendingAction
     setPendingAction(null)
-    const base = normalizeBaseUrl(url)
-    if (action === 'test') {
-      void runTest(base).then((r) => {
-        if (r.ok) toast.success('连接成功')
-      })
-    } else if (action === 'save') {
-      void doSave(base)
-    }
+    if (pendingAction) void runConnection(pendingAction)
   }
-
-  // onboarding 语境下保存即跨入面板，按钮文案对齐行为；settings 语境存完留在原地
-  const saveLabels =
-    variant === 'onboarding'
-      ? { idle: '连接并进入面板', busy: '连接中...' }
-      : { idle: '保存连接', busy: '保存中...' }
 
   const formFields = (
     <>
@@ -413,16 +392,15 @@ export function ConnectionForm({
         <Input
           id="connection-url"
           value={url}
-          onChange={(e) => {
-            setUrl(e.target.value)
-            setTestedOk(false)
-          }}
+          disabled={busy}
+          onChange={(e) => editDraft({ baseUrl: e.target.value, apiKey })}
+          aria-describedby="connection-url-hint"
           placeholder="https://192.168.1.100:25566"
           autoComplete="off"
           spellCheck={false}
         />
-        <p className="text-mcs-xs text-mcs-text-muted">
-          留空即用当前地址；连其他面板才需填完整地址（支持 http/https，局域网推荐内网地址）
+        <p id="connection-url-hint" className="text-mcs-xs text-mcs-text-muted">
+          留空即用当前地址。连接其他面板时，填写完整的 HTTP 或 HTTPS 地址。
         </p>
         {foreignSession && (
           <NoticeBanner variant="info" icon={Info}>
@@ -434,7 +412,7 @@ export function ConnectionForm({
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1">
             <Label htmlFor="connection-api-key">API Key</Label>
             {!apiKeyChannelDisabled && (
@@ -447,15 +425,16 @@ export function ConnectionForm({
             )}
           </div>
           {!apiKeyChannelDisabled && variant !== 'onboarding' && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
               onClick={() => void handleRotate()}
-              disabled={rotating || testing || saving}
-              className="inline-flex items-center gap-1 rounded-mcs-sm text-mcs-2xs font-medium text-mcs-text-muted transition-colors hover:text-mcs-text-default disabled:opacity-50"
+              disabled={busy}
             >
-              <RefreshCw className={cn('size-3', rotating && 'animate-spin')} aria-hidden />
+              <RefreshCw className={cn('size-3.5', rotating && 'animate-spin')} aria-hidden />
               {rotating ? '生成中...' : '重新生成'}
-            </button>
+            </Button>
           )}
         </div>
         <div className="relative">
@@ -463,11 +442,11 @@ export function ConnectionForm({
             id="connection-api-key"
             type={showApiKey ? 'text' : 'password'}
             value={apiKey}
-            onChange={(e) => {
-              setApiKey(e.target.value)
-              setTestedOk(false)
-              setKeyError('')
-            }}
+            disabled={busy}
+            aria-required={!sessionApplies}
+            aria-invalid={keyError || undefined}
+            aria-describedby={keyError ? 'connection-api-key-error' : undefined}
+            onChange={(e) => editDraft({ baseUrl: url, apiKey: e.target.value })}
             placeholder="输入 API Key"
             autoComplete="off"
             spellCheck={false}
@@ -486,7 +465,11 @@ export function ConnectionForm({
             )}
           </button>
         </div>
-        {keyError !== '' && <p className="text-mcs-xs text-mcs-error-fg">{keyError}</p>}
+        {keyError && (
+          <p id="connection-api-key-error" role="alert" className="text-mcs-xs text-mcs-error-fg">
+            请填写 API Key
+          </p>
+        )}
         {apiKeyChannelDisabled && (
           <p className="flex items-center gap-1 text-mcs-xs text-mcs-text-muted">
             当前面板的部署配置已关闭 API Key 通道：Key 在 HTTP 与 WebSocket 上一律被拒绝。
@@ -500,26 +483,66 @@ export function ConnectionForm({
         )}
       </div>
 
-      <div className="flex gap-3">
+      {rotationUnsaved && (
+        <NoticeBanner variant="warning" role="alert">
+          新 API Key 已生效，旧 Key 已失效，但新 Key 未能保存到此浏览器。
+          {unsaved && !dirty && '重试保存仍未成功。'}
+          {dirty ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => editDraft({ baseUrl: storedBaseUrl, apiKey: storedApiKey })}
+            >
+              恢复新 Key 和地址
+            </Button>
+          ) : (
+            '请在刷新前备份新 Key，检查网站存储权限和剩余空间后点击「保存连接」，无需重新生成。'
+          )}
+        </NoticeBanner>
+      )}
+      {unsaved && (!rotationUnsaved || dirty) && (
+        <NoticeBanner variant="error" role="alert">
+          连接测试通过，但配置未能保存到此浏览器。请检查网站存储权限和剩余空间，再点「
+          {saveLabels.idle}」。
+        </NoticeBanner>
+      )}
+      {feedback?.kind === 'error' && (
+        <NoticeBanner variant="error" role="alert">
+          {feedback.message}
+        </NoticeBanner>
+      )}
+      {variant === 'onboarding' && tested && (
+        <NoticeBanner variant="success">
+          <span>连接成功</span>，尚未保存。点击「{saveLabels.idle}」继续。
+        </NoticeBanner>
+      )}
+
+      <div
+        className={
+          variant === 'onboarding' ? 'flex flex-col gap-2 @xs:flex-row' : 'flex flex-wrap gap-2'
+        }
+      >
         <Button
           type="button"
           variant="outline"
-          className="flex-1"
-          onClick={handleTest}
-          disabled={testing || saving}
+          className={variant === 'onboarding' ? '@xs:flex-1' : 'flex-1'}
+          onClick={() => handleConnection('test')}
+          disabled={busy}
         >
-          {testing && !saving ? (
+          {testing ? (
             <Loader2 className="size-4 animate-spin" aria-hidden />
           ) : (
             <Wifi className="size-4" aria-hidden />
           )}
-          {testing && !saving ? '测试中...' : '测试连接'}
+          {testing ? '测试中...' : '测试连接'}
         </Button>
         <Button
           type="button"
-          className="flex-1"
-          onClick={() => void handleSave()}
-          disabled={testing || saving}
+          className={variant === 'onboarding' ? '@xs:flex-1' : 'flex-1'}
+          onClick={() => handleConnection('save')}
+          disabled={busy}
         >
           {saving ? (
             <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -538,7 +561,7 @@ export function ConnectionForm({
           variant="ghost"
           size="sm"
           onClick={() => void handleCopyConfig()}
-          disabled={testing || saving}
+          disabled={busy}
         >
           <Copy className="size-3.5" aria-hidden />
           复制配置
@@ -551,6 +574,7 @@ export function ConnectionForm({
             setImportOpen((v) => !v)
             setImportError('')
           }}
+          disabled={busy}
           aria-expanded={importOpen}
         >
           <ClipboardPaste className="size-3.5" aria-hidden />
@@ -567,6 +591,9 @@ export function ConnectionForm({
           <Textarea
             id="connection-import"
             value={importText}
+            disabled={busy}
+            aria-invalid={importError ? true : undefined}
+            aria-describedby={importError ? 'connection-import-error' : undefined}
             onChange={(e) => {
               setImportText(e.target.value)
               setImportError('')
@@ -575,14 +602,22 @@ export function ConnectionForm({
             spellCheck={false}
             className="min-h-16 font-mono"
           />
-          {importError !== '' && <p className="text-mcs-xs text-mcs-error-fg">{importError}</p>}
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={handleImport}>
+          {importError && (
+            <p id="connection-import-error" role="alert" className="text-mcs-xs text-mcs-error-fg">
+              {importError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleImport}
+              disabled={busy}
+            >
               填入表单
             </Button>
-            <span className="text-mcs-xs text-mcs-text-muted">
-              只填入，不会自动保存——可先「测试连接」确认
-            </span>
+            <span className="text-mcs-xs text-mcs-text-muted">只填入，不会自动保存。</span>
           </div>
         </div>
       )}
@@ -590,20 +625,11 @@ export function ConnectionForm({
   )
 
   return (
-    <div className={variant === 'onboarding' ? 'mx-auto w-full max-w-md' : 'w-full'}>
-      {variant === 'onboarding' ? (
-        <header className="mb-8 text-center">
-          <HeadingTag className="text-mcs-xl font-semibold text-mcs-text-default">
-            连接你的服务器
-          </HeadingTag>
-          <p className="mt-2 text-mcs-sm text-mcs-text-muted">
-            输入 MC Commander 面板地址与 API Key，测试并保存连接配置后即可开始使用。
-          </p>
-        </header>
-      ) : (
+    <div className="w-full">
+      {variant === 'settings' && (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-mcs-sm border border-mcs-border-container bg-mcs-bg-subtle px-4 py-2.5"
+          className="flex flex-wrap items-center gap-2 rounded-mcs-sm border border-mcs-border-container bg-mcs-bg-subtle px-4 py-2.5"
         >
           <span
             className={cn(
@@ -613,8 +639,10 @@ export function ConnectionForm({
             aria-hidden
           />
           <span className="text-mcs-sm font-medium text-mcs-text-default">{statusLabel}</span>
-          {isConnected && latencyMs != null && (
-            <span className="text-mcs-2xs text-mcs-text-muted">连接正常 · 延迟 {latencyMs}ms</span>
+          {feedback && 'latencyMs' in feedback && feedback.latencyMs != null && (
+            <span className="text-mcs-xs text-mcs-text-muted">
+              延迟 {feedback.latencyMs}ms{tested && dirty && ' · 尚未保存'}
+            </span>
           )}
         </div>
       )}
@@ -680,7 +708,10 @@ export function ConnectionForm({
         confirmText="放弃修改并离开"
         cancelText="留下"
         danger
-        onConfirm={guard.proceed}
+        onConfirm={() => {
+          discardSave()
+          guard.proceed()
+        }}
       />
     </div>
   )

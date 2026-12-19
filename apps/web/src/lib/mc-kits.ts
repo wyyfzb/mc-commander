@@ -4,32 +4,42 @@
  * - 持久化 schema：{name, icon, desc, items:[{id,count}]}
  * - 礼包中可能存在不在物品目录中的 id（如 quartz_block），应用时"找不到则跳过"的容错由调用方保留
  */
-import type { PanelPreferences } from '@mc-commander/schemas'
+import type { KitItem, KitPreset, PanelPreferences } from '@mc-commander/schemas'
 import { writePreference } from '@/stores/panel-preferences'
+import { MINECRAFT_ITEMS, itemImageUrl } from './mc-items'
+export type { KitItem, KitPreset } from '@mc-commander/schemas'
 
-export interface KitItem {
-  /** 物品 ID（无命名空间前缀） */
-  id: string
-  /** 数量 */
-  count: number
-}
-
-export interface KitPreset {
-  /** 礼包名 */
-  name: string
-  /** emoji 图标 */
-  icon: string
-  /** 描述 */
-  desc: string
-  /** 物品列表（按 id 去重合并，同 id 多次出现只累加数量） */
-  items: KitItem[]
+export const DEFAULT_KIT_ICON = 'bread'
+const iconIds = new Set([
+  DEFAULT_KIT_ICON,
+  'diamond',
+  'bricks',
+  'netherite_ingot',
+  'cooked_beef',
+  'golden_apple',
+  'shield',
+  'bow',
+  'iron_sword',
+  'iron_pickaxe',
+  'torch',
+  'red_bed',
+  'ender_pearl',
+  'oak_log',
+  'stone',
+  'apple',
+])
+export const KIT_ICONS = MINECRAFT_ITEMS.filter(
+  (item) => iconIds.has(item.id) && itemImageUrl(item.id),
+)
+function kitIcon(icon: unknown): string {
+  return KIT_ICONS.find((item) => item.id === icon)?.id ?? DEFAULT_KIT_ICON
 }
 
 /** 默认礼包列表（从未配置过礼包时使用） */
 export const DEFAULT_KITS: KitPreset[] = [
   {
     name: '新手起步包',
-    icon: '🌱',
+    icon: DEFAULT_KIT_ICON,
     desc: '木镐+石剑+面包×16+床',
     items: [
       { id: 'wooden_pickaxe', count: 1 },
@@ -40,7 +50,7 @@ export const DEFAULT_KITS: KitPreset[] = [
   },
   {
     name: '钻石套装',
-    icon: '💎',
+    icon: 'diamond',
     desc: '全套钻石甲+剑+工具+钻×16+面包×32',
     items: [
       { id: 'diamond_helmet', count: 1 },
@@ -57,7 +67,7 @@ export const DEFAULT_KITS: KitPreset[] = [
   },
   {
     name: '下界合金套装',
-    icon: '🔥',
+    icon: 'netherite_ingot',
     desc: '全套下界合金甲+重锤+工具',
     items: [
       { id: 'netherite_helmet', count: 1 },
@@ -72,7 +82,7 @@ export const DEFAULT_KITS: KitPreset[] = [
   },
   {
     name: '建材包',
-    icon: '🧱',
+    icon: 'bricks',
     desc: '64×常用建筑方块10种',
     items: [
       { id: 'stone', count: 64 },
@@ -91,7 +101,7 @@ export const DEFAULT_KITS: KitPreset[] = [
   },
   {
     name: '食物包',
-    icon: '🍖',
+    icon: 'cooked_beef',
     desc: '64×牛排/面包/金苹果',
     items: [
       { id: 'cooked_beef', count: 64 },
@@ -126,7 +136,7 @@ export function kitFromJson(json: unknown): KitPreset | null {
   if (items.length === 0 && !(typeof obj.name === 'string' && obj.name.length > 0)) return null
   return {
     name: typeof obj.name === 'string' ? obj.name : '',
-    icon: typeof obj.icon === 'string' ? obj.icon : '📦',
+    icon: kitIcon(obj.icon),
     desc: typeof obj.desc === 'string' ? obj.desc : '',
     items,
   }
@@ -140,7 +150,7 @@ export function kitFromJson(json: unknown): KitPreset | null {
  * 删除看起来就像没生效。只有从未写过这一项才用默认礼包。
  */
 export function kitsFromPreferences(remote: PanelPreferences | null): KitPreset[] {
-  return remote?.kits ?? DEFAULT_KITS
+  return remote?.kits?.map((kit) => ({ ...kit, icon: kitIcon(kit.icon) })) ?? DEFAULT_KITS
 }
 
 /** 写入礼包列表（整份替换）；失败抛出，由调用方提示 */

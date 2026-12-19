@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react'
+import type { ComponentProps, ReactElement, ReactNode } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -16,8 +16,7 @@ import { LoadingButton } from '@/components/mcs/loading-button'
  * - danger：破坏性操作（停止服务器等）确认按钮走 destructive 深红实底
  * - warning：不可逆提示小字（「此操作不可撤销」）
  * - children：自定义内容插槽（表单类确认，如消息输入）
- * - 操作在途（loading）时阻止点击遮罩与 Esc 关闭：否则用户在结果返回前关掉对话框，
- *   会以为操作已取消，而请求仍在继续
+ * - 关闭弹窗不会取消请求；在途时仅允许调用方根据执行结果收起弹窗。
  */
 interface ConfirmDialogProps {
   open: boolean
@@ -39,6 +38,7 @@ interface ConfirmDialogProps {
   confirmDisabled?: boolean
   /** 由 Radix 关联触发按钮，取消后将焦点还给该按钮。 */
   trigger?: ReactElement
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus']
 }
 
 export function ConfirmDialog({
@@ -56,19 +56,20 @@ export function ConfirmDialog({
   children,
   confirmDisabled = false,
   trigger,
+  onCloseAutoFocus,
 }: ConfirmDialogProps) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next || !loading) onOpenChange(next)
+      }}
+    >
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         className="sm:max-w-sm"
-        onInteractOutside={(e) => {
-          // 在途时禁止点遮罩关闭；空闲时保持既有行为（点遮罩＝取消）
-          if (loading) e.preventDefault()
-        }}
-        onEscapeKeyDown={(e) => {
-          if (loading) e.preventDefault()
-        }}
+        showCloseButton={!loading}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>

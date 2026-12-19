@@ -34,6 +34,7 @@ import { queryFailed } from '@/lib/query-phase'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { Chip } from '@/components/mcs/chip'
 import { Card, CardBody, CardHeader, CardTitle } from '@/components/mcs/card'
 import { CountBadge } from '@/components/mcs/count-badge'
 import { EmptyState } from '@/components/mcs/empty-state'
@@ -70,9 +71,152 @@ import { useUiStore } from '@/stores/ui'
 import { instanceLabel } from '@/lib/instance-label'
 import { CrashReportView, RECENT_CRASH_MS } from '@/features/dashboard/components/crash-report-card'
 
+const ISSUES = [
+  {
+    id: 'start',
+    label: '启动失败',
+    hint: '先看服务器运行状态。若连续退出，先查末尾日志和崩溃报告，再决定是否重启。',
+    links: [
+      ['检查运行状态', '#self-check'],
+      ['查退出记录', '#crash-history'],
+    ],
+  },
+  {
+    id: 'join',
+    label: '玩家进不去',
+    hint: '先探测游戏端口。面板能收到响应，不代表玩家的网络可达；再核对地址、端口与客户端版本。',
+    links: [
+      ['检查游戏端口', '#server-ping'],
+      ['查登录日志', '#log-search'],
+    ],
+  },
+  {
+    id: 'lag',
+    label: '服务器卡顿',
+    hint: '卡顿时取一次性能快照。若进程卡死、命令无响应，可改查线程转储。',
+    links: [['查看线程工具', '#thread-dump']],
+  },
+  {
+    id: 'crash',
+    label: '意外崩溃',
+    hint: '按退出时间匹配报告。历史报告不等于当前故障，没有对应报告时再查归档日志。',
+    links: [
+      ['核对崩溃报告', '#crash-history'],
+      ['查归档日志', '#log-search'],
+    ],
+  },
+  {
+    id: 'command',
+    label: '命令没反应',
+    hint: '在命令历史中核对服务器与时间。仅投递不代表执行成功，重发前先核对游戏内结果。',
+    links: [
+      ['核对命令历史', '/audit?tab=commands'],
+      ['检查命令通道', '#self-check'],
+    ],
+  },
+  {
+    id: 'backup',
+    label: '备份异常',
+    hint: '核对失败原因和磁盘余量。备份仍在创建或恢复时，先等任务结束。',
+    links: [
+      ['检查磁盘余量', '#self-check'],
+      ['查看面板日志', '#panel-errors'],
+    ],
+  },
+] as const
+
+function Troubleshooting({
+  instanceId,
+  instanceName,
+}: {
+  instanceId: string | null
+  instanceName?: string
+}) {
+  const [selected, setSelected] = useState<string | null>(null)
+  const issue = ISSUES.find((item) => item.id === selected)
+  const openPerf = useUiStore((s) => s.setPerfSheetInstanceId)
+  return (
+    <Card surface="plain" size="flush" className="flex flex-col gap-3">
+      <CardHeader className="flex-wrap justify-between gap-2">
+        <CardTitle>遇到了什么问题？</CardTitle>
+        <span className="min-w-0 text-mcs-sm text-mcs-text-muted wrap-anywhere">
+          {instanceId ? `排查对象：${instanceName ?? instanceId}` : '请在顶栏选择服务器'}
+        </span>
+      </CardHeader>
+      <div role="group" aria-label="按问题排查" className="flex flex-wrap gap-2">
+        {ISSUES.map(({ id, label }) => (
+          <Chip
+            key={id}
+            className="h-9 px-3 text-mcs-sm"
+            selected={id === selected}
+            onClick={() => setSelected(id === selected ? null : id)}
+          >
+            {label}
+          </Chip>
+        ))}
+      </div>
+      {issue && (
+        <div className="flex flex-col gap-2 border-l-2 border-mcs-accent-border-strong pl-3">
+          <p className="text-mcs-sm text-mcs-text-default">{issue.hint}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {issue.id === 'lag' && (
+              <Button size="sm" disabled={!instanceId} onClick={() => openPerf(instanceId)}>
+                打开性能诊断
+              </Button>
+            )}
+            {issue.id === 'backup' && instanceId && (
+              <Button size="sm" asChild>
+                <Link to={`/backups?instance=${encodeURIComponent(instanceId)}`}>查看备份记录</Link>
+              </Button>
+            )}
+            {issue.links.map(([label, to]) => (
+              <CheckLink key={to} action={{ label, to }} />
+            ))}
+            {issue.id === 'start' && (
+              <CheckLink
+                action={{
+                  label: '管理服务器',
+                  to: instanceId
+                    ? `/instances?focus=${encodeURIComponent(instanceId)}`
+                    : '/instances',
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      <nav
+        aria-label="排障工具"
+        className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-mcs-border-muted pt-2"
+      >
+        {(
+          [
+            ['自检', '#self-check'],
+            ['端口探测', '#server-ping'],
+            ['线程转储', '#thread-dump'],
+            ['归档日志', '#log-search'],
+            ['崩溃历史', '#crash-history'],
+            ['面板错误', '#panel-errors'],
+          ] as const
+        ).map(([label, to]) => (
+          <CheckLink key={to} action={{ label, to }} />
+        ))}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!instanceId}
+          onClick={() => openPerf(instanceId)}
+        >
+          性能取样
+        </Button>
+      </nav>
+    </Card>
+  )
+}
+
 // ── 自检 ────────────────────────────────────────────────────────────────────
 
-type CheckTone = 'ok' | 'warn' | 'bad' | 'unknown'
+type CheckTone = 'ok' | 'warn' | 'bad' | 'unknown' | 'history'
 
 export interface Check {
   key: string
@@ -93,6 +237,7 @@ const TONE_ICON: Record<CheckTone, { icon: LucideIcon; className: string }> = {
   bad: { icon: CircleX, className: SEMANTIC_TONE_CLASSES.error.text },
   // 未知不染语义色：它不是「轻微的问题」，而是「这条判不出来」
   unknown: { icon: CircleHelp, className: 'text-mcs-text-muted' },
+  history: { icon: History, className: 'text-mcs-text-muted' },
 }
 
 const NO_INSTANCE: Pick<Check, 'tone' | 'verdict' | 'basis'> = {
@@ -367,7 +512,7 @@ export function buildChecks(input: {
     checks.push({
       key: 'crash',
       name: '崩溃记录',
-      tone: recent ? 'warn' : 'ok',
+      tone: 'history',
       verdict: recent
         ? `最近 24 小时内有崩溃报告（共 ${history.total} 份）`
         : `有历史崩溃报告（共 ${history.total} 份）`,
@@ -415,9 +560,9 @@ export function buildChecks(input: {
     checks.push({
       key: 'panel',
       name: '面板自身错误',
-      tone: 'warn',
+      tone: 'history',
       verdict: `记录 ${errorCount} 条`,
-      basis: `${formatRelativeTime(latest.time, nowMs, '时间未知')}：${latest.message.split('\n')[0]}`,
+      basis: `历史记录，不代表当前故障。最近一条：${formatRelativeTime(latest.time, nowMs, '时间未知')} · ${latest.message.split('\n')[0]}`,
       action: { label: '看错误列表', to: '#panel-errors' },
     })
   }
@@ -495,7 +640,7 @@ async function copySelfCheck(
 }
 
 /** 排序：有事的排前面。自检的价值是「哪一项要处理」，把它埋在六行绿灯之后等于没有 */
-const TONE_ORDER: Record<CheckTone, number> = { bad: 0, warn: 1, unknown: 2, ok: 3 }
+const TONE_ORDER: Record<CheckTone, number> = { bad: 0, warn: 1, unknown: 2, history: 3, ok: 4 }
 
 function SelfCheckCard({
   checks,
@@ -526,14 +671,16 @@ function SelfCheckCard({
       ? { tone: 'warning', text: `${warn} 项注意` }
       : unknown
         ? { tone: 'muted', text: `${unknown} 项未能判定` }
-        : { tone: 'success', text: '全部正常' }
+        : attention.length
+          ? { tone: 'muted', text: '有历史记录' }
+          : { tone: 'success', text: '全部正常' }
   // 聚合结论要指名：只有数字的话，用户还得回去逐行比对
   if (attention.length > 0 && attention.length <= 3) {
     summary.title = attention.map((c) => c.name).join('、')
   }
 
   return (
-    <Card size="default" data-testid="self-check" className="flex flex-col gap-3">
+    <Card size="default" id="self-check" data-testid="self-check" className="flex flex-col gap-3">
       <CardHeader className="flex-row items-center justify-between gap-2">
         <CardTitle className="flex items-center gap-2">
           <Stethoscope className="size-4 text-mcs-text-muted" aria-hidden="true" />
@@ -632,7 +779,7 @@ function ServerPingCard({
   const mismatch = versionCmp !== null && versionCmp !== 0
 
   return (
-    <Card data-testid="server-ping" className="flex flex-col gap-3">
+    <Card id="server-ping" data-testid="server-ping" className="flex flex-col gap-3">
       <CardHeader className="flex-row items-center justify-between gap-2">
         <CardTitle className="flex items-center gap-2">
           <Radar className="size-4 text-mcs-text-muted" aria-hidden="true" />
@@ -769,7 +916,7 @@ function ThreadDumpCard({
   }
 
   return (
-    <Card data-testid="thread-dump" className="flex flex-col gap-3">
+    <Card id="thread-dump" data-testid="thread-dump" className="flex flex-col gap-3">
       <CardHeader className="flex-row items-center justify-between gap-2">
         <CardTitle className="flex items-center gap-2">
           <FileWarning className="size-4 text-mcs-text-muted" aria-hidden="true" />
@@ -868,7 +1015,7 @@ function LogSearchCard({ instanceId }: { instanceId: string | null }) {
   }
 
   return (
-    <Card data-testid="log-search" className="flex flex-col gap-3">
+    <Card id="log-search" data-testid="log-search" className="flex flex-col gap-3">
       <CardHeader className="flex-row items-center justify-between gap-2">
         <CardTitle className="flex items-center gap-2">
           <Search className="size-4 text-mcs-text-muted" aria-hidden="true" />
@@ -991,11 +1138,15 @@ function CrashArtifactDetail({ instanceId, fileName }: { instanceId: string; fil
  * 诊断呈现复用仪表盘的 `CrashReportView`：同一套解析只有一份渲染实现，两处同源。
  */
 function CrashHistorySection({
+  failed,
+  onRetry,
   instanceId,
   status,
   history,
   nowMs,
 }: {
+  failed: boolean
+  onRetry: () => void
   instanceId: string | null
   status?: InstanceStatus
   history?: CrashArtifactHistory
@@ -1035,12 +1186,27 @@ function CrashHistorySection({
           </div>
         </CardHeader>
         <CardBody className="flex flex-col gap-3">
+          {failed && history && (
+            <NoticeBanner variant="warning">
+              历史更新失败，显示上次结果。
+              <Button size="xs" variant="outline" onClick={onRetry}>
+                重试读取崩溃历史
+              </Button>
+            </NoticeBanner>
+          )}
           {!instanceId ? (
             <EmptyState
               icon={History}
               title="未选择服务器"
               hint="崩溃历史按服务器记录，先在顶栏选一个"
             />
+          ) : !history && failed ? (
+            <NoticeBanner role="alert" variant="error">
+              崩溃历史读取失败。
+              <Button size="xs" variant="outline" onClick={onRetry}>
+                重试读取崩溃历史
+              </Button>
+            </NoticeBanner>
           ) : !history ? (
             <p className="text-mcs-xs text-mcs-text-muted">读取中…</p>
           ) : history.total === 0 ? (
@@ -1285,6 +1451,7 @@ export function DiagnosticsPanel({ targetInstanceId }: { targetInstanceId?: stri
 
   return (
     <div className="flex flex-col gap-4">
+      <Troubleshooting instanceId={instanceId} instanceName={instanceName} />
       <SelfCheckCard
         checks={checks}
         instanceName={instanceName}
@@ -1307,6 +1474,8 @@ export function DiagnosticsPanel({ targetInstanceId }: { targetInstanceId?: stri
         key={instanceId}
         instanceId={instanceId}
         status={statusQuery.data}
+        failed={historyQuery.isError}
+        onRetry={() => void historyQuery.refetch()}
         history={historyQuery.data}
         nowMs={nowMs}
       />
