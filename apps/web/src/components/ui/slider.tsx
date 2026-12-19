@@ -2,12 +2,12 @@
 
 /**
  * Slider —— shadcn/ui radix-nova 滑块基座（radix-ui Slider 封装，服务器内存分配用）
- * 消费 Component 层映射 token（theme.css：primary=--mcs-accent / secondary=--mcs-bg-secondary），组件内无硬编码
  */
 import * as React from 'react'
 import { Slider as SliderPrimitive } from 'radix-ui'
 
 import { cn } from '@/lib/utils'
+import { CONTROL_HIT_AREA } from '@/components/ui/button'
 
 function Slider({
   className,
@@ -17,20 +17,29 @@ function Slider({
   return (
     <SliderPrimitive.Root
       data-slot="slider"
-      className={cn('relative flex w-full touch-none items-center select-none', className)}
+      className={cn(
+        'relative flex h-6 w-full touch-none items-center select-none data-disabled:pointer-events-none data-disabled:opacity-70',
+        className,
+      )}
       {...props}
     >
       <SliderPrimitive.Track
         data-slot="slider-track"
-        className="relative h-1.5 w-full grow overflow-hidden rounded-full bg-primary/20"
+        className="relative h-1.5 w-full grow overflow-hidden rounded-full bg-mcs-bg-secondary"
       >
-        <SliderPrimitive.Range data-slot="slider-range" className="absolute h-full bg-primary" />
+        <SliderPrimitive.Range
+          data-slot="slider-range"
+          className="absolute h-full bg-mcs-accent-fg"
+        />
       </SliderPrimitive.Track>
       {/* radix 1.x：role=slider 与可访问名在 Thumb 上，Root 不接受 aria-label */}
       <SliderPrimitive.Thumb
         data-slot="slider-thumb"
         aria-label={ariaLabel}
-        className="block size-4 shrink-0 rounded-full border border-primary/50 bg-background shadow-xs transition-[color,box-shadow] outline-none hover:bg-background focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+        className={cn(
+          CONTROL_HIT_AREA,
+          'block size-6 shrink-0 rounded-full border-2 border-mcs-accent-fg bg-mcs-bg-field shadow-mcs-thumb transition-colors duration-mcs-fast hover:border-mcs-text-default',
+        )}
       />
     </SliderPrimitive.Root>
   )

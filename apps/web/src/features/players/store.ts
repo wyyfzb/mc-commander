@@ -1,6 +1,6 @@
 /**
  * 玩家页 UI 态（zustand）
- * - 选中集按 uuid；切换服务器清空
+ * - 选中集按玩家身份键；切换服务器清空
  * - 筛选/排序规则为纯函数（matchesSearch/matchesModeFilter/sortPlayers，applyPlayersFilter 供表格数据源）
  * - 详情面板状态（单个玩家 / 批量模式）
  * 列表数据本体走 TanStack Query（usePlayers），本 store 不存数据。
@@ -8,6 +8,7 @@
 import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type { Player } from '@/api/types'
+import { useServerStore } from '@/stores/server'
 
 export type PlayersFilterMode = 'all' | 'online' | 'offline' | 'op' | 'whitelist' | 'banned'
 
@@ -126,8 +127,13 @@ export interface PlayersDetailState {
   batchMode: boolean
 }
 
+/** 名单可含多个尚无 UUID 的玩家；名字前缀使临时键与 UUID 不相撞。 */
+export function playerSelectionKey(player: Pick<Player, 'uuid' | 'name'>) {
+  return player.uuid || `name:${player.name}`
+}
+
 interface PlayersUiState {
-  /** 选中玩家 uuid 集合（有序数组保证批量目标顺序稳定） */
+  /** 按 playerSelectionKey 勾选，不把临时键回写至玩家数据。 */
   selectedUuids: string[]
   filter: PlayersFilter
   /**
@@ -155,6 +161,14 @@ interface PlayersUiState {
   closeDetail: () => void
   /** 服务器切换时重置（清空选中+重置筛选） */
   resetForInstance: () => void
+}
+
+/** 列表核实选择前，筛选偏好归属本机记住的实例；不据此发请求。 */
+function filterOwner({
+  instanceId,
+  pendingInstanceId,
+}: ReturnType<typeof useServerStore.getState>) {
+  return instanceId ?? pendingInstanceId
 }
 
 export const usePlayersUiStore = create<PlayersUiState>()(
@@ -223,14 +237,20 @@ export const usePlayersUiStore = create<PlayersUiState>()(
     {
       name: 'mcs-players-ui',
       storage: createJSONStorage(() => localStorage),
-      /** 仅持久化筛选偏好（刷新/重开浏览器不丢筛选条件）；选中集与详情面板是会话态 */
-      partialize: (state) => ({ filter: state.filter }),
-      // 旧存储缺新字段时以默认值兜底（默认浅合并会让新字段 undefined，
-      // applyPlayersFilter 会把列表静默过滤成空）
+      partialize: (state) => ({
+        instanceId: filterOwner(useServerStore.getState()),
+        filter: state.filter,
+      }),
       merge: (persisted, current) => {
-        const stored = (persisted ?? {}) as { filter?: Partial<PlayersFilter> }
+        const stored = persisted as { instanceId: string | null; filter: PlayersFilter } | undefined
+        if (stored?.instanceId !== filterOwner(useServerStore.getState())) return current
         return { ...current, filter: { ...DEFAULT_PLAYERS_FILTER, ...stored.filter } }
       },
     },
   ),
 )
+
+// 命令面板和筛选偏好跨路由存活，离开玩家页后切服也必须同步清场。
+useServerStore.subscribe((next, prev) => {
+  if (filterOwner(next) !== filterOwner(prev)) usePlayersUiStore.getState().resetForInstance()
+})

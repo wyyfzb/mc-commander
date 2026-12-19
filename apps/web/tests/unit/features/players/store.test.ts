@@ -9,6 +9,7 @@ import {
   matchesSearch,
   sortPlayers,
   DEFAULT_PLAYERS_FILTER,
+  playerSelectionKey,
   usePlayersUiStore,
   type PlayersFilter,
 } from '@/features/players/store'
@@ -189,6 +190,14 @@ describe('applyPlayersFilter（完整流水线）', () => {
   })
 })
 
+describe('玩家选择身份', () => {
+  it('UUID 为空时用玩家名区分身份，与已有 UUID 前缀隔离', () => {
+    expect(playerSelectionKey(basePlayer({ uuid: '', name: 'Alpha' }))).toBe('name:Alpha')
+    expect(playerSelectionKey(basePlayer({ uuid: '', name: 'Beta' }))).toBe('name:Beta')
+    expect(playerSelectionKey(basePlayer({ uuid: 'name:Alpha', name: 'Beta' }))).toBe('name:Alpha')
+  })
+})
+
 describe('usePlayersUiStore persist（筛选状态记忆）', () => {
   const STORAGE_KEY = 'mcs-players-ui'
 
@@ -233,21 +242,15 @@ describe('usePlayersUiStore persist（筛选状态记忆）', () => {
     expect(stored.state.filter).toEqual(DEFAULT_PLAYERS_FILTER)
   })
 
-  it('旧存储缺新字段时以默认值兜底（防止列表被静默过滤成空）', async () => {
-    // 模拟「未来版本新增筛选字段、旧 localStorage 只有 q」的存储形态
+  it('不载入缺少实例归属的旧筛选快照', async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({ state: { filter: { q: 'Steve' } }, version: 0 }),
     )
 
-    // 动态 import 触发 store 重建 + 重合并
     vi.resetModules()
     const { usePlayersUiStore: reloaded } = await import('@/features/players/store')
-    const filter = reloaded.getState().filter
 
-    expect(filter.q).toBe('Steve')
-    expect(filter.mode).toBe('all')
-    expect(filter.gameMode).toBe('')
-    expect(filter.dimension).toBe('')
+    expect(reloaded.getState().filter).toEqual(DEFAULT_PLAYERS_FILTER)
   })
 })

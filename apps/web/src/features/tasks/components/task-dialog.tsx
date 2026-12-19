@@ -53,7 +53,7 @@ export interface TaskDialogProps {
 
 export function TaskDialog({ task, onClose, onSave, saving }: TaskDialogProps) {
   const isEdit = task !== null
-  /** 初始值（新建=空表单默认：类型重启、未启用） */
+  /** 新建时默认启用重启计划。 */
   const initial = {
     name: task?.name ?? '',
     type: (task?.type ?? 'restart') as TaskType,
@@ -208,7 +208,7 @@ export function TaskDialog({ task, onClose, onSave, saving }: TaskDialogProps) {
                   <span>{cronDesc}</span>
                 </p>
               )}
-              {nextRunHint.length > 0 && (
+              {enabled && nextRunHint.length > 0 && (
                 <p className="flex items-start gap-1 text-mcs-xs text-mcs-text-muted">
                   <Info className="mt-0.5 size-3 shrink-0" aria-hidden />
                   <span>下次运行约 {nextRunHint}</span>
@@ -255,7 +255,12 @@ export function TaskDialog({ task, onClose, onSave, saving }: TaskDialogProps) {
 
             {/* 启用 */}
             <div className="flex items-center justify-between">
-              <Label htmlFor="task-enabled">启用</Label>
+              <div className="space-y-1">
+                <Label htmlFor="task-enabled">启用定时执行</Label>
+                <p className="text-mcs-xs text-mcs-text-muted">
+                  {enabled ? '保存后按计划运行。' : '不会自动运行，仍可手动执行一次。'}
+                </p>
+              </div>
               <Switch
                 id="task-enabled"
                 checked={enabled}
@@ -314,7 +319,7 @@ const RUN_STATUS_META: Record<
 
 /**
  * 最近执行时间线（编辑模式）：倒序最近 10 条，
- * 状态语义色圆点 + 触发时间 + 耗时 + 失败原因（截断，悬停看全文）。
+ * 状态语义色圆点 + 触发时间 + 耗时 + 失败原因。
  */
 function TaskRunHistory({ taskId }: { taskId: number }) {
   const { data: runs, isLoading, isError, error, refetch } = useTaskHistory(taskId)
@@ -333,12 +338,7 @@ function TaskRunHistory({ taskId }: { taskId: number }) {
             <CircleAlert className="size-3.5 shrink-0" aria-hidden />
             执行历史加载失败：{getFriendlyErrorText(error)}
           </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-6 text-mcs-2xs"
-            onClick={() => void refetch()}
-          >
+          <Button variant="outline" size="sm" className="h-6" onClick={() => void refetch()}>
             重试
           </Button>
         </div>
@@ -364,9 +364,7 @@ function TaskRunHistory({ taskId }: { taskId: number }) {
                   )}
                 </div>
                 {run.error && (
-                  <p className="truncate pl-3 text-mcs-xs text-mcs-error-fg" title={run.error}>
-                    {run.error}
-                  </p>
+                  <p className="pl-3 wrap-anywhere text-mcs-xs text-mcs-error-fg">{run.error}</p>
                 )}
               </li>
             )

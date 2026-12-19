@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Eye, EyeOff, TriangleAlert } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
@@ -48,21 +49,23 @@ export function PasswordInput({
           autoFocus={autoFocus}
           className={cn('pr-10 font-mono', className)}
         />
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={() => setVisible((v) => !v)}
           aria-label={visible ? revealLabels.hide : revealLabels.show}
-          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-mcs-sm p-1.5 text-mcs-text-muted transition-colors hover:bg-mcs-state-hover hover:text-mcs-text-default"
+          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-mcs-xs"
         >
           {visible ? (
             <EyeOff className="size-4" aria-hidden />
           ) : (
             <Eye className="size-4" aria-hidden />
           )}
-        </button>
+        </Button>
       </div>
       {showCapsLock && capsLock && (
-        <p className="flex items-center gap-1 text-mcs-2xs text-mcs-warning-fg" role="status">
+        <p className="flex items-center gap-1 text-mcs-xs text-mcs-warning-fg" role="status">
           <TriangleAlert className="size-3" aria-hidden />
           大写锁定已开启
         </p>

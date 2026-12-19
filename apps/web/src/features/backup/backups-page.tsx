@@ -11,6 +11,9 @@
 import { useEffect } from 'react'
 import { useSearchParams } from 'react-router'
 import { PageHeader } from '@/components/mcs/page-header'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
+import { instanceLabel } from '@/lib/instance-label'
+import { queryPhase } from '@/lib/query-phase'
 import { useInstances } from '@/api/queries'
 import { InstanceRequiredState } from '@/features/instances/components/instance-required-state'
 import { useServerStore } from '@/stores/server'
@@ -25,34 +28,26 @@ export function BackupsPage() {
   const instancesQuery = useInstances()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedInstanceId = searchParams.get('instance')
-  /* 入口可能来自另一台服务器的异常现场：先按 URL 指定的服务器出内容，再把全局选择切过去。
-     只滚动不切换会让用户对着当前服务器的回退卡操作——那是在回退另一份存档。
-     列表已回但目标不在其中（如入口是旧链接、服务器已卸载）⇒ 不切全局选择，避免把整个面板
-     指到一台不存在的服务器上。 */
-  const requestedMissing =
-    requestedInstanceId !== null &&
-    instancesQuery.data !== undefined &&
-    !instancesQuery.data.some((i) => i.id === requestedInstanceId)
-  const instanceId = requestedMissing
-    ? selectedInstanceId
-    : (requestedInstanceId ?? selectedInstanceId)
-  const instanceName = instancesQuery.data?.find((i) => i.id === instanceId)?.name ?? ''
+  const targetId = requestedInstanceId ?? selectedInstanceId
+  const instance = instancesQuery.data?.find((i) => i.id === targetId)
+  const instanceId = instance?.id ?? null
+  const instanceName = instance ? instanceLabel(instance) : ''
+  const listReady = queryPhase(instancesQuery) === 'ready' && !instancesQuery.isPaused
+  const requestedMissing = requestedInstanceId !== null && listReady && !instance
   const focusRollback = searchParams.get('rollback') === '1'
 
   useEffect(() => {
-    // 等服务器列表回来再判定目标是否存在；等不到就不消费参数，页面仍按 URL 那台出内容
-    if (!requestedInstanceId || !instancesQuery.data) return
-    const targetExists = instancesQuery.data.some((i) => i.id === requestedInstanceId)
-    if (targetExists && requestedInstanceId !== selectedInstanceId) {
-      setInstanceId(requestedInstanceId)
-    }
+    // 失效深链不自动回退到另一台服务器，须由用户重新选择。
+    if (!requestedInstanceId || !instanceId || !listReady) return
+    if (instanceId !== selectedInstanceId) setInstanceId(instanceId)
     // 参数只表达一次性的「从哪台来」：不清掉会把用户之后在顶栏切的服务器又拽回来
     const next = new URLSearchParams(searchParams)
     next.delete('instance')
     setSearchParams(next, { replace: true })
   }, [
     requestedInstanceId,
-    instancesQuery.data,
+    instanceId,
+    listReady,
     selectedInstanceId,
     setInstanceId,
     searchParams,
@@ -65,7 +60,7 @@ export function BackupsPage() {
     if (!focusRollback || !instanceId) return
     const target = document.getElementById('world-rollback')
     if (typeof target?.scrollIntoView === 'function') {
-      target.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      target.scrollIntoView({ block: 'start' })
     }
   }, [focusRollback, instanceId])
 
@@ -73,22 +68,46 @@ export function BackupsPage() {
     <div className="@container flex h-full min-h-0 flex-col gap-4 p-4">
       <PageHeader
         title="备份"
-        description="备份就是这个服务器在某一刻的存档：世界、插件、配置一起被打包，恢复会整体回到那一刻。"
+        description={
+          instance && (
+            <span className="break-all">
+              <strong className="text-mcs-sm text-mcs-text-default">{instanceName}</strong> ·
+              整份恢复会覆盖世界、插件和配置；上一代存档只回退 level.dat。
+            </span>
+          )
+        }
       />
       {/* 内容区独立滚动：备份列表可长到 10 条 + 归档快照，让页头跟着滚会让「这是哪个服务器的
           备份」在滚动后消失 */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="flex flex-col gap-3">
-          {instanceId ? (
+          {requestedMissing ? (
+            <NoticeBanner variant="warning" role="alert">
+              <span className="flex flex-wrap items-center justify-between gap-2 break-all">
+                找不到目标服务器「{requestedInstanceId}」，未打开其他存档。
+                <NoticeBannerAction onClick={() => setSearchParams({}, { replace: true })}>
+                  查看当前服务器
+                </NoticeBannerAction>
+              </span>
+            </NoticeBanner>
+          ) : instanceId ? (
             <>
               <AutoBackupSummary instanceId={instanceId} />
-              <BackupPanel instanceId={instanceId} />
-              <WorldRollbackCard instanceId={instanceId} />
+              <BackupPanel key={instanceId} instanceId={instanceId} />
+              <WorldRollbackCard
+                key={`rollback:${instanceId}`}
+                instanceId={instanceId}
+                instanceName={instanceName}
+              />
             </>
           ) : (
             <InstanceRequiredState />
           )}
-          <ArchivedSnapshotsCard instanceId={instanceId} instanceName={instanceName} />
+          <ArchivedSnapshotsCard
+            key={`archive:${instanceId}`}
+            instanceId={listReady ? instanceId : null}
+            instanceName={instanceName}
+          />
         </div>
       </div>
     </div>

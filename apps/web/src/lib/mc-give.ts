@@ -1,30 +1,23 @@
-/**
- * 给予物品的领域逻辑（与界面无关）
- *
- * 命令拼装失败是**预期状态**而非异常：目标版本没有这件物品时 `buildGiveCommand` 会抛错，
- * 而清单在渲染期就要显示「为什么不能发」。故此处提供 `tryBuildGiveCommand` 把异常收敛成
- * 可渲染的结果，并给出「这件物品在该版本可用吗」的唯一判据 `giveEntryBlockReason`。
- * 面板只消费这两个函数，不在渲染期直接调用会抛错的 `buildGiveCommand`。
- */
-import { buildGiveCommand, getEnchantmentById, type GiveCommandParams } from './mc-enchantments'
+import {
+  buildGiveCommand,
+  getEnchantmentById,
+  toRoman,
+  type GiveCommandParams,
+} from './mc-enchantments'
 import { isItemAvailableIn, requiredVersionFor } from './mc-item-versions'
 import type { MinecraftItem } from './mc-items'
 import { POTION_LEVEL_ROMAN, type PotionConfig } from './mc-potions'
 
-/** 单条发放项（一件物品 + 数量 + 属性） */
 export interface GiveEntry {
   item: MinecraftItem
   count: number
-  /** 附魔 id → 等级 */
   enchants: Record<string, number>
-  /** 效果药水配置；普通物品为 null */
   potion: PotionConfig | null
 }
 
-/** 数量上限：单条命令一次能给出的最大数量（面板口径，非游戏协议上限） */
+/** 面板单项数量上限，不代表服务器的协议上限。 */
 export const MAX_GIVE_COUNT = 6400
 
-/** 该物品在目标版本不可用的原因；可用或无版本信息时返回 null */
 export function itemAvailabilityError(item: MinecraftItem, mcVersion: string): string | null {
   if (!mcVersion) return null
   const need = requiredVersionFor(item.id)
@@ -32,16 +25,9 @@ export function itemAvailabilityError(item: MinecraftItem, mcVersion: string): s
   return `「${item.name}」需要 MC ${need}+，当前服务器是 ${mcVersion}`
 }
 
-/** 该发放项能否生成命令；不能时给出给用户看的原因 */
-export function giveEntryBlockReason(entry: GiveEntry, mcVersion: string): string | null {
-  // 药水虚拟物品的 id 是效果 id，不在物品注册表里
-  if (entry.potion !== null) return null
-  return itemAvailabilityError(entry.item, mcVersion)
-}
-
 export type GiveCommandResult = { ok: true; command: string } | { ok: false; error: string }
 
-/** `buildGiveCommand` 的不抛错包装（渲染期命令预览与执行前校验共用） */
+/** 版本不支持是清单可恢复的状态，不能让渲染中断。 */
 export function tryBuildGiveCommand(params: GiveCommandParams): GiveCommandResult {
   try {
     return { ok: true, command: buildGiveCommand(params) }
@@ -50,7 +36,6 @@ export function tryBuildGiveCommand(params: GiveCommandParams): GiveCommandResul
   }
 }
 
-/** tick → 「m:ss」/「N秒」（药水时长摘要用） */
 function formatDuration(ticks: number): string {
   const seconds = Math.round(ticks / 20)
   const minutes = Math.floor(seconds / 60)
@@ -58,10 +43,6 @@ function formatDuration(ticks: number): string {
   return minutes > 0 ? `${minutes}:${String(rest).padStart(2, '0')}` : `${seconds}秒`
 }
 
-/**
- * 超过一组时补「≈N组」，让 640 这类数字有可感知的量级。
- * 单件/未满一组返回空串（「1 个钻石」不需要换算）。
- */
 export function stackHint(item: MinecraftItem, count: number): string {
   if (item.stackSize <= 1 || count <= item.stackSize) return ''
   const stacks = Math.floor(count / item.stackSize)
@@ -69,15 +50,15 @@ export function stackHint(item: MinecraftItem, count: number): string {
   return rest > 0 ? `≈${stacks}组+${rest}` : `=${stacks}组`
 }
 
-/**
- * 清单行的属性摘要（人读的一句话）：附魔名 / 药水瓶型·等级·时长 / 堆叠组数。
- * 命令是结果、摘要才是用户在清单里要核对的信息。
- */
 export function summarizeGiveEntry(entry: GiveEntry): string {
   const parts: string[] = []
-  const enchantIds = Object.keys(entry.enchants)
-  if (enchantIds.length > 0) {
-    parts.push(enchantIds.map((id) => getEnchantmentById(id)?.name ?? id).join('、'))
+  const enchants = Object.entries(entry.enchants)
+  if (enchants.length > 0) {
+    parts.push(
+      enchants
+        .map(([id, level]) => `${getEnchantmentById(id)?.name ?? id} ${toRoman(level)}`)
+        .join('、'),
+    )
   }
   if (entry.potion !== null) {
     const { effect, bottle, level, duration } = entry.potion
@@ -96,4 +77,117 @@ export function summarizeGiveEntry(entry: GiveEntry): string {
   const stacks = stackHint(entry.item, entry.count)
   if (stacks) parts.push(stacks)
   return parts.join(' · ')
+}
+
+export interface GiveTarget {
+  key: string
+  name: string
+  isOnline: boolean
+}
+
+export interface GiveLine {
+  key: string
+  target: GiveTarget
+  entry: GiveEntry
+  command: string
+}
+
+export interface GiveReceipt extends GiveLine {
+  status: 'success' | 'failed' | 'unconfirmed'
+  error?: string
+}
+
+export interface GivePlanInput {
+  instanceId: string
+  mcVersion: string
+  batch: boolean
+  targets: GiveTarget[]
+  entries: GiveEntry[]
+  disabledReason?: string
+  receipts: GiveReceipt[]
+}
+
+export type GivePlan = ReturnType<typeof buildGivePlan>
+
+/** 重试以玩家身份和物品 ID 配对，不能用姓名、行号或整位玩家的成败代替。 */
+export function buildGivePlan(input: GivePlanInput) {
+  const { instanceId, mcVersion, batch, entries, receipts } = input
+  const targets = Array.from(new Map(input.targets.map((t) => [t.key, t])).values())
+  const retry = receipts.length > 0
+  const failed = new Set(receipts.filter((r) => r.status === 'failed').map((r) => r.key))
+  const recipients: GiveTarget[] = []
+  const offline: GiveTarget[] = []
+  const skipped: GiveTarget[] = []
+  const counts: number[] = []
+  const pending: GiveLine[] = []
+  let blocked = input.disabledReason
+  for (const target of targets) {
+    const items = entries.flatMap((entry) => {
+      const key = JSON.stringify([target.key, entry.item.id])
+      return retry && !failed.has(key) ? [] : [{ key, entry }]
+    })
+    if (retry && items.length === 0) {
+      skipped.push(target)
+      continue
+    }
+    if (!target.isOnline) {
+      offline.push(target)
+      continue
+    }
+    recipients.push(target)
+    counts.push(items.reduce((sum, { entry }) => sum + entry.count, 0))
+    for (const { key, entry } of items) {
+      if (blocked) break
+      const built = tryBuildGiveCommand({ ...entry, playerName: target.name, mcVersion })
+      if (!built.ok) blocked = `${built.error}，请移除该项或核对服务器版本。`
+      else pending.push({ key, target, entry, command: built.command })
+    }
+  }
+  if (!targets.length || targets.some((target) => !target.name.trim())) {
+    blocked = '玩家状态未确认，请刷新名单后重试。'
+  } else if (!recipients.length) {
+    blocked =
+      retry && !failed.size
+        ? '没有可重试的命令，请先在游戏内核对未确认项。'
+        : retry
+          ? '待重试的玩家已离线，请等待上线。'
+          : batch
+            ? '所选玩家均已离线，无法执行'
+            : `${targets[0]!.name} 已离线，无法发放。`
+  }
+  // 有一项不合法时整单阻断，避免复制或提交一份静默缺项的计划。
+  const lines = blocked ? [] : pending
+  const commands = lines.map((line) => line.command).join('\n')
+  const total = lines.reduce((sum, line) => sum + line.entry.count, 0)
+  const each = counts.every((count) => count === counts[0]) ? counts[0] : undefined
+  const summary = !entries.length
+    ? '清单为空'
+    : blocked
+      ? '暂停发放'
+      : `${each === undefined ? '按人补发' : `每人 ${each} 个`} · 共 ${total} 个 · ${lines.length} 条命令`
+  const scope = batch
+    ? `已选 ${targets.length} 人 · 发给 ${recipients.length} 人`
+    : targets[0]?.isOnline
+      ? `发放给 ${targets[0].name}`
+      : `目标：${targets[0]?.name ?? '待确认玩家'}`
+  const action =
+    blocked && !recipients.length
+      ? '无法发放'
+      : `${retry ? '重试' : '给予'} ${batch ? `${recipients.length} 名玩家` : targets[0]?.name}`
+  const fingerprint = JSON.stringify([instanceId, mcVersion, batch, targets, blocked, commands])
+  return {
+    ...input,
+    targets,
+    recipients,
+    offline,
+    skipped,
+    lines,
+    commands,
+    summary,
+    scope,
+    action,
+    blocked,
+    retry,
+    fingerprint,
+  }
 }

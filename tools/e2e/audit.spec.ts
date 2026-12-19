@@ -127,6 +127,78 @@ test.describe('审计页', () => {
     await expect(page.getByRole('button', { name: '打开日历' }).first()).toBeVisible()
   })
 
+  test('审计记录表按容器实宽 768px 切换卡片与表格，两侧均可读', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/audit')
+
+    for (const [width, compact] of [
+      [1007, true],
+      [1008, false],
+    ] as const) {
+      await page.setViewportSize({ width, height: 844 })
+      const layout = await page.locator('main table').evaluate((table) => {
+        const root = table.closest('[class*="@container"]')!
+        const rootStyle = getComputedStyle(root)
+        const row = table.querySelector('tbody tr')!
+        const contentWidth =
+          root.getBoundingClientRect().width -
+          Number.parseFloat(rootStyle.paddingLeft) -
+          Number.parseFloat(rootStyle.paddingRight)
+        return { contentWidth, rowDisplay: getComputedStyle(row).display }
+      })
+
+      expect(Math.abs(layout.contentWidth - (width - 240))).toBeLessThanOrEqual(2)
+      expect(layout.contentWidth < 768).toBe(compact)
+      expect(layout.rowDisplay).toBe(compact ? 'grid' : 'table-row')
+    }
+  })
+
+  test('窄屏审计行标清时间、操作、对象与详情，完整内容在独立详情区', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    await page.goto('/audit')
+
+    const auditRow = page.getByRole('row').filter({ hasText: '创建备份' })
+    for (const label of ['时间', '操作', '对象']) {
+      await expect(auditRow.getByText(label, { exact: true })).toBeVisible()
+    }
+    await expect(auditRow.getByText('详情', { exact: true }).first()).toBeVisible()
+    await auditRow.getByRole('button', { name: '查看详情 创建备份 备份：backup-demo' }).click()
+    const auditDialog = page.getByRole('dialog', { name: '创建备份' })
+    await expect(auditDialog.getByText('服务器', { exact: true })).toBeVisible()
+    await expect(auditDialog.getByText('操作对象', { exact: true })).toBeVisible()
+    await expect(auditDialog.getByText('详情', { exact: true })).toBeVisible()
+    await expect(auditDialog.getByText(/来源：定时任务/)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await maybeShot(page, 'audit-record-mobile.png')
+
+    await page.getByRole('tab', { name: '命令历史' }).click()
+
+    const row = page.getByRole('row').filter({ hasText: 'list' })
+    await expect(row.getByText('时间')).toBeVisible()
+    await expect(row.getByText('服务器')).toBeVisible()
+    await expect(row.getByText('结果')).toBeVisible()
+    await expect(row.getByText('来源')).toBeVisible()
+    await expect(row.getByText('耗时')).toBeVisible()
+
+    const details = row.getByRole('button', { name: '查看详情 命令详情 list' })
+    await details.click()
+    const dialog = page.getByRole('dialog', { name: '命令详情' })
+    await expect(dialog.getByText('服务器', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('命令', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('结果', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('耗时', { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: '重发命令 list' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(row.getByRole('button', { name: '重发命令 list' })).toBeVisible()
+    const failure = page.getByRole('row').filter({ hasText: 'No player was found' })
+    await expect(failure.getByText('No player was found')).toBeVisible()
+    await failure.getByRole('button', { name: /查看详情 命令详情/ }).click()
+    await expect(dialog.getByText('No player was found')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await maybeShot(page, 'audit-command-mobile.png')
+  })
+
   test('视觉截图：筛选栏与日历弹层（暗色/亮色）', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await setupConnection(page)

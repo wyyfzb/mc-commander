@@ -20,7 +20,7 @@ export function DevicePanel() {
       <SettingsSectionCard
         icon={Laptop}
         title="面板连接"
-        description="面板地址与访问凭据；只存在这台电脑上，换设备要重新填"
+        description="连接配置只保存在此浏览器。重新生成 API Key 会让所有设备的旧 Key 立即失效。"
       >
         <ConnectionForm variant="settings" bare />
       </SettingsSectionCard>
@@ -28,7 +28,7 @@ export function DevicePanel() {
       <SettingsSectionCard
         icon={Laptop}
         title="界面外观"
-        description="主题与终端行为；同样只存在这台电脑上，换设备回到默认值"
+        description="主题与终端偏好仅对当前设备的此浏览器有效，修改后立即生效。"
       >
         <GeneralPreferencesFields />
       </SettingsSectionCard>

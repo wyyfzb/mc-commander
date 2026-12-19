@@ -101,8 +101,12 @@ test.describe('世界页', () => {
     expect(split.rightOfLeft).toBe(true)
     expect(split.leftW).toBe(320)
 
-    // 堆叠：右栏落到左栏下方
+    // 堆叠时默认留给编辑器；展开后才在上方显示世界信息。
     await page.setViewportSize({ width: 900, height: 900 })
+    const overview = page.getByRole('button', { name: '世界概览' })
+    await expect(overview).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByRole('heading', { name: '世界信息' })).toBeHidden()
+    await overview.click()
     await expect(page.getByRole('heading', { name: '世界信息' })).toBeVisible()
     const stacked = await page.evaluate(() => {
       const left = document.querySelector('main .overflow-y-auto')!
@@ -167,15 +171,12 @@ test.describe('世界页', () => {
     // motd 为 Input 控件（值在 value 属性，非文本节点）
     await expect(page.getByLabel('MOTD 输入')).toHaveValue('E2E 演示服务器')
     await expect(page.getByText('********').first()).toBeVisible()
-    // 进入编辑 → 提示条出现
     await page.getByRole('button', { name: '编辑' }).click()
-    await expect(
-      page.getByText('编辑模式已开启 — 你可以修改服务器属性，完成后点击「保存」或「取消」'),
-    ).toBeVisible()
+    await expect(page.getByRole('button', { name: '保存' })).toBeDisabled()
     // 切 pvp 开关并保存 → PUT /properties（mock 返回 restartRequired: []）
     await page.getByRole('switch', { name: 'PvP 开关' }).click()
     await page.getByRole('button', { name: '保存' }).click()
-    await expect(page.getByText('规则已保存到服务器')).toBeVisible()
+    await expect(page.getByText('服务器属性已保存')).toBeVisible()
     await maybeShot(page, 'world-properties-dark.png')
   })
 
@@ -299,11 +300,37 @@ test.describe('世界页', () => {
     await expect(page.locator('[data-testid^="gamerule-row-"]')).toHaveCount(0)
   })
 
+  test('390px 默认保留属性工作区，概览开合不重建草稿，短屏可取消', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    await page.goto('/world')
+    const overview = page.getByRole('button', { name: '世界概览' })
+    const workspace = page.getByRole('tabpanel', { name: '服务器属性' })
+    const editor = page.getByLabel('MOTD 输入')
+    await expect(editor).toHaveValue('E2E 演示服务器')
+    await expect(overview).toHaveAttribute('aria-expanded', 'false')
+    const height = await workspace.evaluate((el) => el.clientHeight)
+    expect(height).toBeGreaterThan(500)
+    await page.getByRole('button', { name: '编辑' }).click()
+    await editor.fill('测试草稿')
+    await overview.click()
+    await expect(page.getByRole('heading', { name: '世界信息' })).toBeVisible()
+    expect(await workspace.evaluate((el) => el.clientHeight)).toBeLessThan(height)
+    await overview.click()
+    await expect(editor).toHaveValue('测试草稿')
+    await page.setViewportSize({ width: 390, height: 375 })
+    await expect(workspace.getByRole('button', { name: '保存' })).toBeInViewport()
+    await workspace.getByRole('button', { name: '取消' }).click()
+    await expect(editor).toHaveValue('E2E 演示服务器')
+  })
+
   test('属性面板窄屏（375px）：键名与值上下堆叠，全部键名不再被裁', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 })
     await setupConnection(page)
     await page.goto('/world')
-    await expect(page.getByRole('heading', { name: '世界信息' })).toBeVisible()
+    const overview = page.getByRole('button', { name: '世界概览' })
+    await expect(overview).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByRole('heading', { name: '世界信息' })).toBeHidden()
 
     const rows = page.locator('[data-prop]')
     // 属性清单来自 GET /properties，等首行落定再量（空集合会让下面两条断言空转）

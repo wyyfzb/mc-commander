@@ -6,11 +6,7 @@ import { setupServer } from 'msw/node'
 import { Toaster } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { handlers } from '@tests/support/handlers'
-import {
-  McClockCard,
-  dayCycle,
-  interpolateTick,
-} from '@/features/dashboard/components/mc-clock-card'
+import { McClockCard, worldClock } from '@/features/dashboard/components/mc-clock-card'
 import { AnnouncementCard } from '@/features/dashboard/components/announcement-card'
 import { useServerStore } from '@/stores/server'
 import { useConnectionStore } from '@/stores/connection'
@@ -64,65 +60,78 @@ beforeEach(() => {
   useHealthAlertStore.setState({ activeAlerts: new Set() })
 })
 
-describe('MC 时钟纯函数', () => {
-  it('dayCycle：昼夜边界 13000（与 worldTimePhase 对齐）+ 半段进度', () => {
-    expect(dayCycle(0)).toEqual({ day: true, progress: 0 })
-    expect(dayCycle(6000).day).toBe(true)
-    expect(dayCycle(6000).progress).toBeCloseTo(6000 / 13000, 10)
-    expect(dayCycle(12000).day).toBe(true) // 黄昏仍属白天弧
-    expect(dayCycle(12000).progress).toBeCloseTo(12000 / 13000, 10)
-    expect(dayCycle(13000)).toEqual({ day: false, progress: 0 }) // 夜晚起点与相位一致
-    const night = dayCycle(20000)
-    expect(night.day).toBe(false)
-    expect(night.progress).toBeCloseTo(7000 / 11000, 10)
-  })
+function openControls() {
+  fireEvent.click(screen.getByRole('button', { name: '天气与时间' }))
+}
 
-  it('interpolateTick：运行中 20 tick/秒推进，停止时冻结', () => {
-    expect(interpolateTick(6000, 10_000, 10_500, true)).toBe(6010)
-    expect(interpolateTick(20000, 0, 100_000, true)).toBe((20000 + 2000) % 24000)
-    expect(interpolateTick(6000, 10_000, 99_999, false)).toBe(6000)
+describe('MC 时钟纯函数', () => {
+  it.each([
+    [0, '06:00'],
+    [6000, '12:00'],
+    [12999, '18:59'],
+    [13000, '19:00'],
+    [18000, '00:00'],
+    [24000, '06:00'],
+  ] as const)('世界时间 %i tick 对应 %s', (tick, time) => {
+    expect(worldClock(tick)).toBe(time)
   })
 })
 
 describe('McClockCard 世界控制', () => {
-  it('渲染昼夜弧标尺、天气/时间 chips 与选中态（正午 + 晴天）', () => {
-    renderWithProviders(<McClockCard />)
+  it('收起控制时仍可读世界时间与天气，展开可见选中态', () => {
+    const { container } = renderWithProviders(<McClockCard />)
     expect(screen.getByText('第 42 天')).toBeInTheDocument()
     expect(screen.getByText(/6000 tick/)).toBeInTheDocument()
-    expect(screen.getAllByText('正午').length).toBeGreaterThan(0)
+    expect(screen.getByText('12:00')).toBeVisible()
+    expect(container.querySelector('[data-world]')).toHaveAttribute('data-world', 'overworld')
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+    openControls()
     expect(screen.getByRole('radio', { name: '晴天' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('radio', { name: '雨天' })).toHaveAttribute('aria-checked', 'false')
     const noon = screen.getAllByRole('radio', { name: '正午' }).pop()!
     expect(noon).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('昼夜交界以推送值为准，晴夜不用太阳图标，缺测后不保留日月位置', () => {
+    useServerStore.setState({ status: { ...mockInstanceStatus, worldTime: 12999 } })
+    const { container } = renderWithProviders(<McClockCard />)
+    const scene = () => container.querySelector('[data-world]')
+    expect(scene()).toHaveAttribute('data-world', 'overworld')
+    act(() => useServerStore.setState({ status: { ...mockInstanceStatus, worldTime: 13000 } }))
+    expect(scene()).toHaveAttribute('data-world', 'night')
+    expect(container.querySelector('.lucide-moon')).toBeInTheDocument()
+    act(() => useServerStore.setState({ status: { ...mockInstanceStatus, worldTime: null } }))
+    expect(scene()).toBeNull()
+  })
+
   it('点击雨天发送 weather rain 并回显终端（成功不弹 toast，终端为反馈源）', async () => {
     renderWithProviders(<McClockCard />)
+    openControls()
     fireEvent.click(screen.getByRole('radio', { name: '雨天' }))
     await waitFor(() =>
       expect(useTerminalStore.getState().buffer.some((e) => e.text === 'weather rain')).toBe(true),
     )
   })
 
-  it('embedded：分区不再套一层卡片面，只保留内距（父面板承担面与圆角）', () => {
-    renderWithProviders(<McClockCard embedded />)
-    const root = screen
-      .getByRole('heading', { name: 'MC 时钟 · 世界控制' })
-      .closest('section') as HTMLElement
-    expect(root.className).not.toContain('shadow-mcs-card')
-    expect(root.className).not.toContain('bg-mcs-bg-muted')
-    expect(root.className).toContain('p-4')
+  it('实例快照未到，不画推测的日月位置或天气', () => {
+    useServerStore.setState({ status: null })
+    const { container } = renderWithProviders(<McClockCard />)
+    expect(screen.getByText('世界时间未知')).toBeInTheDocument()
+    expect(screen.getByText('天气未知')).toBeInTheDocument()
+    expect(container.querySelector('[data-world]')).toBeNull()
   })
 
   it('进程启动中不可调整天气或时间，就绪未确认时按可用通道操作', () => {
     useServerStore.setState({ status: { ...mockInstanceStatus, startupState: 'starting' } })
     const { unmount } = renderWithProviders(<McClockCard />)
+    openControls()
     expect(screen.getByRole('radio', { name: '晴天' })).toBeDisabled()
     expect(screen.getByRole('radio', { name: '白天' })).toBeDisabled()
 
     unmount()
     useServerStore.setState({ status: { ...mockInstanceStatus, startupState: 'unknown' } })
     renderWithProviders(<McClockCard />)
+    openControls()
     expect(screen.getByRole('radio', { name: '晴天' })).toBeEnabled()
   })
 
@@ -131,6 +140,7 @@ describe('McClockCard 世界控制', () => {
       status: { ...mockInstanceStatus, isRunning: false, weather: null, worldTime: null },
     })
     renderWithProviders(<McClockCard />)
+    openControls()
     expect(screen.getByRole('radio', { name: '晴天' })).toBeDisabled()
     expect(screen.getByRole('radio', { name: '白天' })).toBeDisabled()
   })
@@ -166,7 +176,7 @@ describe('AnnouncementCard 公告发送', () => {
     fireEvent.change(screen.getByLabelText('预设名'), { target: { value: '活动预告' } })
     fireEvent.change(screen.getByLabelText('公告文案'), { target: { value: '周末活动即将开始' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(screen.getByRole('button', { name: '活动预告' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '活动预告' })).toBeInTheDocument()
     // 落点是服务端偏好（换设备一致），不是本机 localStorage
     await waitFor(() => {
       const saved = usePanelPreferencesStore.getState().remote?.announcementPresets ?? []
@@ -175,7 +185,9 @@ describe('AnnouncementCard 公告发送', () => {
     // 删除预设：经二次确认
     fireEvent.click(screen.getByRole('button', { name: '删除预设 活动预告' }))
     fireEvent.click(screen.getByRole('button', { name: /^删除$/ }))
-    expect(screen.queryByRole('button', { name: '活动预告' })).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '活动预告' })).not.toBeInTheDocument(),
+    )
   })
 
   it('确认弹窗取消：不发送命令', () => {
@@ -193,7 +205,7 @@ describe('AnnouncementCard 公告发送', () => {
     // jsdom 平台为 Linux：提示须与 handler 接受的修饰键（ctrl||meta）一致
     expect(screen.getByLabelText('公告内容')).toHaveAttribute(
       'placeholder',
-      '输入公告内容…（Ctrl+Enter 发送，支持多行）',
+      '输入公告，Ctrl+Enter 发送',
     )
 
     unmount()
@@ -201,7 +213,7 @@ describe('AnnouncementCard 公告发送', () => {
     renderWithProviders(<AnnouncementCard />)
     expect(screen.getByLabelText('公告内容')).toHaveAttribute(
       'placeholder',
-      '输入公告内容…（⌘+Enter 发送，支持多行）',
+      '输入公告，⌘+Enter 发送',
     )
   })
 
@@ -228,6 +240,7 @@ describe('AnnouncementCard 公告发送', () => {
 
   it('天气/时间方向键移动焦点，游戏响应后选中目标值', async () => {
     renderWithProviders(<McClockCard />)
+    openControls()
     const weatherGroup = screen.getByRole('radiogroup', { name: '天气' })
     const weathers = within(weatherGroup).getAllByRole('radio')
     expect(weathers[0]).toHaveAttribute('aria-checked', 'true') // mock 天气为 clear

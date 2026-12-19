@@ -14,6 +14,15 @@ import WebhookPage from '@/features/webhooks/webhook-page'
 import { useConnectionStore } from '@/stores/connection'
 
 const server = setupServer(
+  http.get('*/api/v1/instances', () =>
+    HttpResponse.json({
+      status: 'ok',
+      code: 0,
+      message: 'ok',
+      data: [],
+      timestamp: new Date().toISOString(),
+    }),
+  ),
   http.get('*/api/v1/webhooks', () =>
     HttpResponse.json(
       {

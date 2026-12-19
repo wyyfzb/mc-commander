@@ -5,12 +5,14 @@
  * - 推进类：部署方式切换——指南块内容随选择渲染（Windows 手动步骤 / Linux 一键脚本+要点）
  * - 边界类：Docker 不占卡片位，只在卡片区下方一行说明（不提供镜像、不给跑不通的命令）
  * - 单选组类：三张卡是同一 radiogroup 下的 radio（aria-checked + roving tabindex + 方向键）
- * - 完成类：连接表单保存成功 → 欢迎 toast + navigate('/dashboard')
+ * - 完成类：表单反馈保存结果，页面只负责进入仪表盘
  * - 部署后清单类：连接成功后三步（部署服务器 / 确认 RCON / 加首位白名单）——恰好三条、
  *   无「邀请」残留、且不是分步向导（不出现下一步/上一步导航）
  * - 附属：命令复制成功/失败反馈、ConnectionForm variant 透传
  * ConnectionForm 以轻量桩替代（其自身行为由 settings 域测试覆盖）；数据全虚构
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
@@ -19,7 +21,7 @@ import { OnboardingPage } from '@/features/onboarding/onboarding-page'
 const { toastSuccess, toastError, copyTextMock, navigateSpy } = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
-  copyTextMock: vi.fn<() => Promise<boolean>>(),
+  copyTextMock: vi.fn<(text: string) => Promise<boolean>>(),
   navigateSpy: vi.fn(),
 }))
 
@@ -41,17 +43,12 @@ vi.mock('react-router', async (importOriginal) => {
 })
 
 vi.mock('@/lib/clipboard', () => ({
-  copyText: () => copyTextMock(),
+  copyText: (text: string) => copyTextMock(text),
 }))
 
-// ConnectionForm 重表单组件桩：暴露 variant / headingAs 与保存成功入口
 vi.mock('@/features/settings/components/connection-form', () => ({
-  ConnectionForm: (props: { variant: string; headingAs?: 'h1' | 'h2'; onSaved: () => void }) => (
-    <div
-      data-testid="connection-form"
-      data-variant={props.variant}
-      data-heading-as={props.headingAs}
-    >
+  ConnectionForm: (props: { variant: string; onSaved: () => void }) => (
+    <div data-testid="connection-form" data-variant={props.variant}>
       <button type="button" onClick={props.onSaved}>
         保存并连接
       </button>
@@ -103,7 +100,7 @@ describe('OnboardingPage · 默认态（跳过部署指南）', () => {
 
   it('渲染标题 + 三部署方式卡 + Docker 说明 + 连接表单 + 部署文档链接', () => {
     renderWithDeploy()
-    expect(screen.getByText('欢迎使用 MC Commander')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: '使用 API Key 直连' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /已有服务端/ })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /Linux 一键部署/ })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /Windows 手动部署/ })).toBeInTheDocument()
@@ -123,7 +120,7 @@ describe('OnboardingPage · 默认态（跳过部署指南）', () => {
     const already = screen.getByRole('radio', { name: /已有服务端/ })
     expect(already).toHaveAttribute('aria-checked', 'true')
     // 两种指南均未出现
-    expect(screen.queryByText('Windows 手动部署（Node 22+）')).not.toBeInTheDocument()
+    expect(screen.queryByText('Windows 手动部署命令')).not.toBeInTheDocument()
     expect(screen.queryByText('Linux 一键部署命令')).not.toBeInTheDocument()
   })
 })
@@ -140,25 +137,35 @@ describe('OnboardingPage · 部署方式推进', () => {
       'aria-checked',
       'false',
     )
-    expect(screen.getByText('Windows 手动部署（Node 22+）')).toBeInTheDocument()
-    expect(screen.getByText(/nodejs\.org/)).toBeInTheDocument()
-    expect(screen.getByText(/Copy-Item \.env\.example \.env/)).toBeInTheDocument()
+    const region = screen.getByRole('region', { name: 'Windows 手动部署命令' })
+    const code = region.querySelector('code')!.textContent!
+    expect(code).toMatch(
+      /npm ci --ignore-scripts[\s\S]+better-sqlite3[\s\S]+npm run build -w apps\/schemas[\s\S]+npm run build -w apps\/web[\s\S]+Copy-Item apps\/web\/dist\/\* apps\/server\/public\/[\s\S]+npm start -w apps\/server/,
+    )
     expect(screen.getByText(/localhost:25566/)).toBeInTheDocument()
-    // 前端产物缺失时服务端不挂载静态层（:25566 只有 API）——构建步骤必须在列
-    expect(screen.getByText(/npm run build/)).toBeInTheDocument()
-    expect(screen.getByText(/Copy-Item \.\.\/web\/dist\/\* public\//)).toBeInTheDocument()
-    // 发布物没有 Windows 包，页面必须把这一点说清而不是指引下载
     expect(screen.getByText(/未提供 Windows 安装包/)).toBeInTheDocument()
-    expect(screen.getByText(/建议改用 WSL2/)).toBeInTheDocument()
+    expect(screen.getByText(/WSL2/)).toBeInTheDocument()
+    const node = readFileSync(join(import.meta.dirname, '../../../../../../.nvmrc'), 'utf8').trim()
+    expect(
+      screen.getByText(new RegExp('Node.js ' + node.replaceAll('.', '\\.'))),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '复制 Windows 部署命令' }))
+    expect(copyTextMock).toHaveBeenCalledWith(code)
   })
 
   it('切换到 Linux 一键部署：一键脚本 + 三条要点清单', () => {
     renderWithDeploy()
     fireEvent.click(screen.getByRole('radio', { name: /Linux 一键部署/ }))
     expect(screen.getByText('Linux 一键部署命令')).toBeInTheDocument()
-    expect(screen.getByText(/deploy-mc-commander\.sh/)).toBeInTheDocument()
-    expect(screen.getByText(/自动安装 Java 17\/21\/25/)).toBeInTheDocument()
-    expect(screen.getByText(/脚本结束时打印面板地址与一次性 SETUP_TOKEN/)).toBeInTheDocument()
+    const code = screen.getByRole('region', { name: 'Linux 一键部署命令' }).querySelector('code')!
+      .textContent!
+    expect(code).toContain('releases/latest')
+    expect(code).toContain('refs/tags/$tag/apps/server/scripts/deploy-mc-commander.sh')
+    expect(code).toMatch(
+      /wc -c < "\$installer"[\s\S]*bash -n "\$installer"[\s\S]*sudo VERSION="\$tag" bash "\$installer"/,
+    )
+    expect(screen.getByText(/自动安装/)).toHaveTextContent('Java 17/21/25')
+    expect(screen.getByText(/一次性 SETUP_TOKEN/)).toBeInTheDocument()
     expect(screen.queryByText(/API Key.*妥善保存/)).not.toBeInTheDocument()
     expect(screen.getByText(/25566 端口/)).toBeInTheDocument()
   })
@@ -280,6 +287,9 @@ describe('OnboardingPage · 命令复制反馈', () => {
         timeout: 5000,
       },
     )
+    expect(copyTextMock).toHaveBeenCalledWith(
+      screen.getByRole('region', { name: 'Linux 一键部署命令' }).querySelector('code')!.textContent,
+    )
     expect(toastError).not.toHaveBeenCalled()
   })
 
@@ -317,14 +327,6 @@ describe('OnboardingPage · 连接成功后的三步清单', () => {
     expect(screen.getByText(/重启服务器/)).toBeInTheDocument()
   })
 
-  it('容器保留 safe 对齐语义（内容超视口时顶部不会被推出视口）', () => {
-    const { container } = renderWithDeploy()
-    const shell = container.firstElementChild
-    expect(shell).toHaveClass('justify-center-safe')
-    // 不得用裸 justify-center：容器高度一旦被显式约束，居中会把顶部一起切掉
-    expect(shell).not.toHaveClass('justify-center')
-  })
-
   it('「邀请」步骤已砍：全页无该词（原四步口径的残留）', () => {
     renderWithDeploy()
     expect(screen.queryByText(/邀请/)).not.toBeInTheDocument()
@@ -343,18 +345,10 @@ describe('OnboardingPage · 完成路径（连接保存）', () => {
     expect(screen.getByTestId('connection-form')).toHaveAttribute('data-variant', 'onboarding')
   })
 
-  it('表单标题降为 h2：本页 h1 由欢迎区承担（ConnectionForm 默认 h1）', () => {
-    renderWithDeploy()
-    expect(
-      screen.getByRole('heading', { level: 1, name: '欢迎使用 MC Commander' }),
-    ).toBeInTheDocument()
-    expect(screen.getByTestId('connection-form')).toHaveAttribute('data-heading-as', 'h2')
-  })
-
-  it('保存成功 → 欢迎 toast + 跳转 /dashboard（完成路径）', () => {
+  it('表单反馈保存结果后只跳转，不重复提示', () => {
     renderWithDeploy()
     fireEvent.click(screen.getByRole('button', { name: '保存并连接' }))
-    expect(toastSuccess).toHaveBeenCalledWith('欢迎使用，已进入管理面板')
+    expect(toastSuccess).not.toHaveBeenCalled()
     expect(navigateSpy).toHaveBeenCalledWith('/dashboard')
   })
 })

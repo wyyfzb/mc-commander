@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createMemoryRouter, RouterProvider, Link } from 'react-router'
 import { NotificationsPanel } from '@/features/settings/components/notifications-panel'
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
@@ -20,7 +21,19 @@ vi.mock('@/api/queries', () => ({
 }))
 
 function renderPanel() {
-  return render(<NotificationsPanel />)
+  const router = createMemoryRouter([
+    {
+      path: '/',
+      element: (
+        <>
+          <NotificationsPanel />
+          <Link to="/external">外部推送</Link>
+        </>
+      ),
+    },
+    { path: '/external', element: <p>外部通道列表</p> },
+  ])
+  return render(<RouterProvider router={router} />)
 }
 
 beforeEach(() => {
@@ -74,7 +87,7 @@ describe('NotificationsPanel', () => {
     await user.click(screen.getByRole('button', { name: '保存提醒设置' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '无法确认设置是否已保存。请重试或重新加载核对。',
+      '无法确认是否已保存，请检查面板连接后重试。',
     )
     expect(screen.queryByText('站内提醒设置已保存。')).not.toBeInTheDocument()
   })
@@ -124,12 +137,49 @@ describe('NotificationsPanel', () => {
   })
 
   it('服务端偏好未加载完成前不可编辑与保存（避免用默认值覆盖服务端快照）', () => {
-    usePanelPreferencesStore.setState({ remote: null, saving: false })
+    usePanelPreferencesStore.setState({ remote: null, saving: false, loading: true })
     renderPanel()
 
-    expect(screen.getByRole('radio', { name: /故障和告警/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '保存提醒设置' })).toBeDisabled()
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '保存提醒设置' })).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('正在读取服务端偏好……')
+  })
+
+  it('读取偏好失败时可以原地重试，不显示正在读取或默认选项', async () => {
+    const retry = vi
+      .spyOn(usePanelPreferencesStore.getState(), 'hydrate')
+      .mockResolvedValue(undefined)
+    usePanelPreferencesStore.setState({ remote: null, loading: false })
+    renderPanel()
+    expect(screen.getByRole('alert')).toHaveTextContent('未能读取站内提醒设置')
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '重试读取' }))
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
+  it.each(['列表失败', '只剩目标服'])('%s：修改级别不会悄悄放宽到全部服务器', async (state) => {
+    const user = userEvent.setup()
+    if (state === '列表失败')
+      useInstancesMock.mockReturnValue({ data: undefined, isError: true, refetch: vi.fn() })
+    useNotificationPreferenceStore
+      .getState()
+      .replaceAll({ ...DEFAULT_NOTIFICATION_PREFERENCES, scope: 'inst-1' })
+    const save = vi.spyOn(usePanelPreferencesStore.getState(), 'save').mockResolvedValue(undefined)
+    renderPanel()
+    await user.click(screen.getByRole('radio', { name: /仅故障/ }))
+    await user.click(screen.getByRole('button', { name: '保存提醒设置' }))
+    expect(save).toHaveBeenCalledWith({
+      notificationPreferences: expect.objectContaining({ scope: 'inst-1' }),
+    })
+  })
+
+  it('切去外部推送前可取消离开，保留站内草稿', async () => {
+    const user = userEvent.setup()
+    renderPanel()
+    await user.click(screen.getByRole('radio', { name: /仅故障/ }))
+    await user.click(screen.getByRole('link', { name: '外部推送' }))
+    await user.click(screen.getByRole('button', { name: '继续编辑' }))
+    expect(screen.getByRole('radio', { name: /仅故障/ })).toBeChecked()
   })
 
   it('范围指向已删除的服务器：提示并将保存归一化为「所有服务器」', async () => {

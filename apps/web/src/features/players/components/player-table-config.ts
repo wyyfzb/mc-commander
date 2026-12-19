@@ -24,7 +24,10 @@ export const features = tableFeatures({
 })
 
 export const PAGE_SIZE_OPTIONS = [10, 20, 50, -1] as const // -1 = 全部
-export const ROW_HEIGHT = 40 // 行高常量：虚拟化 estimateSize 与行高样式共用（玩家表固定紧凑档）
+// 两种行盒都含分隔线；虚拟窗口的估值与实际行高共用。
+export const ROW_HEIGHT = 68
+export const CARD_HEIGHT = 80
+export const SELECTED_ROW = 'bg-mcs-accent-bg-subtle'
 
 export const GAME_MODE_LABELS: Record<string, string> = {
   survival: '生存',

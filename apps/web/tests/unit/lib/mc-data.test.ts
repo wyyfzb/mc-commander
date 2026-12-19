@@ -2,6 +2,7 @@
  * 静态数据完整性单测：217 物品 / 20 药水 / 6 礼包 + 礼包 schema 往返
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { kitPresetSchema } from '@mc-commander/schemas'
 import { ITEM_CATEGORIES, MINECRAFT_ITEMS, fullItemId, itemImageUrl } from '@/lib/mc-items'
 import {
   CUSTOM_LEVEL_DURATIONS,
@@ -213,6 +214,16 @@ describe('默认礼包（5 个）与持久化 schema', () => {
     expect(ids).toContain('quartz_block')
     expect(catalog.has('bricks')).toBe(true) // 已收进目录
     expect(catalog.has('quartz_block')).toBe(false) // 仍是目录外
+  })
+
+  it('默认礼包图标是可保存且有贴图的物品 ID，未知图标回退到面包', () => {
+    for (const kit of DEFAULT_KITS) {
+      expect(kitPresetSchema.parse(kit).icon).toBe(kit.icon)
+      expect(itemImageUrl(kit.icon)).not.toBeNull()
+    }
+    const invalid = { ...DEFAULT_KITS[0]!, icon: 'missing' }
+    expect(kitFromJson(invalid)?.icon).toBe('bread')
+    expect(kitsFromPreferences({ kits: [invalid] })[0]?.icon).toBe('bread')
   })
 
   it('schema 往返一致', () => {

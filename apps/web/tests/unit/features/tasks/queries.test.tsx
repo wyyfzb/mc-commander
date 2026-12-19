@@ -261,6 +261,8 @@ describe('useRunTaskNow', () => {
     await waitFor(() => expect(list.result.current.isSuccess).toBe(true))
     expect(listHits).toBe(1)
 
+    const history = renderHook(() => useTaskHistory(7), { wrapper })
+    await waitFor(() => expect(history.result.current.isSuccess).toBe(true))
     const { result } = renderHook(() => useRunTaskNow('inst1'), { wrapper })
     await act(async () => {
       result.current.mutate(7)
@@ -269,6 +271,7 @@ describe('useRunTaskNow', () => {
     expect(result.current.data).toBeNull()
     expect(runHits).toBe(1)
     await waitFor(() => expect(listHits).toBe(2))
+    await waitFor(() => expect(historyHits).toBe(2))
   })
 })
 

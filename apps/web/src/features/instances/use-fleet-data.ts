@@ -35,6 +35,8 @@ export interface FleetData {
   /** 首帧未落定且无数据（清单给骨架） */
   isLoading: boolean
   /** 列表相位：失败且有旧值 ⇒ stale（保留主体 + 非阻断告警） */
+  overviewPhase: QueryPhase
+  refetchOverview: () => void
   phase: QueryPhase
   listError: unknown
   refetchList: () => void
@@ -48,6 +50,8 @@ export function useFleetData(): FleetData {
   return {
     instances: instancesQuery.data ?? [],
     overview: overviewQuery.data,
+    overviewPhase: queryPhase(overviewQuery),
+    refetchOverview: () => void overviewQuery.refetch(),
     // 有旧值时不退化成骨架：轮询抖动不该把整张清单换成占位
     isLoading: instancesQuery.isLoading && instancesQuery.data == null,
     phase: queryPhase(instancesQuery),

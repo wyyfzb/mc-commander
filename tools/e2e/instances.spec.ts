@@ -28,7 +28,7 @@ test.describe('服务器页', () => {
     await page.goto('/instances')
     // 卡片名称（first：顶栏服务器选择器同名）+ 运行状态文本
     await expect(page.getByText('E2E 演示服务器').first()).toBeVisible()
-    await expect(page.getByText(/已就绪 · \d+ 人在线/).first()).toBeVisible()
+    await expect(page.getByText('已就绪').first()).toBeVisible()
     // 版本徽章（detailStatuses 拉取）
     await expect(page.getByText('1.21.4')).toBeVisible()
     // 当前服务器徽章 + 操作行（启停主操作 + 操作菜单触发器；配置/升级/卸载已收进菜单）
@@ -45,7 +45,7 @@ test.describe('服务器页', () => {
     await page.goto('/instances')
     for (let visit = 0; visit < 2; visit++) {
       await expect(page.getByText('启动中', { exact: true }).first()).toBeVisible()
-      await expect(page.getByText(/已就绪 · \d+ 人在线/)).toHaveCount(0)
+      await expect(page.getByText('已就绪')).toHaveCount(0)
       await expect(page.getByRole('button', { name: '停止 E2E 演示服务器' })).toBeEnabled()
       if (visit === 0) await page.reload()
     }
@@ -73,7 +73,7 @@ test.describe('服务器页', () => {
 
     await page.setExtraHTTPHeaders({})
     await page.reload()
-    await expect(page.getByText(/已就绪 · \d+ 人在线/).first()).toBeVisible()
+    await expect(page.getByText('已就绪').first()).toBeVisible()
   })
 
   test('再试一次只发启动请求：失败仍暂停，稳定后按服务端状态恢复', async ({ page }) => {
@@ -364,7 +364,7 @@ test.describe('服务器页', () => {
     await expect(page).toHaveURL(/\/instances$/)
   })
 
-  test('单服务器：恒定三列网格 + 引导块跨两列（列数不随服务器数变化）', async ({ page }) => {
+  test('单服务器：管理卡跨两列，部署引导占一列', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     await setupConnection(page)
     await page.goto('/instances')
@@ -380,7 +380,7 @@ test.describe('服务器页', () => {
     expect(card).not.toBeNull()
     expect(tile).not.toBeNull()
     // 跨两列 = 两倍卡宽 + 一个列间距（gap-3 = 12px）
-    expect(Math.abs(tile!.width - (card!.width * 2 + 12))).toBeLessThanOrEqual(1)
+    expect(Math.abs(card!.width - (tile!.width * 2 + 12))).toBeLessThanOrEqual(1)
     expect(tile!.x).toBeGreaterThan(card!.x)
 
     // 引导块入口与页头 CTA 同源（打开同一部署向导）

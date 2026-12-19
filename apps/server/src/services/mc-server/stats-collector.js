@@ -11,6 +11,7 @@
 import { exec } from 'child_process';
 import fs from 'fs';
 import { logger } from '../../utils/logger.js';
+import { parseTickMillis } from './perf-parse.js';
 
 export function _startStatsCollection() {
   this._stopStatsCollection();
@@ -133,6 +134,8 @@ export function _stopStatsCollection() {
   this._playerStatsEpoch++;
   this._msptEpoch++;
   this._worldStateEpoch++;
+  this.tps = null;
+  this._mspt = 0;
   this._stopRosterSync();
   // MSMP 通知面（一期）：停实例必须断连并**停掉重连**，否则会对着一个已停的
   // 服务端无限退避重试（并且每次重试都是一次真实连接尝试）
@@ -289,37 +292,33 @@ export function _collectLinuxStats(pid) {
   }
 }
 
-// 通过 RCON 查询 MSPT（tick query）
+// 一轮只发布一对读数；仅有耗时时不能推断服务器实际完成的 tick 数。
 export async function _collectMspt() {
-  if (!this.isRconConnected || this.startupState === 'starting') return;
   const epoch = this._msptEpoch;
-  // 查询 MSPT：RCON 命令输出只回显给 RCON 客户端、不回显到 stdout 日志流，
-  // 原实现"发送后丢弃、在日志流中解析"导致 MSPT 采集永久失效（恒为 0）。
-  // 改为 await 并直接解析响应。
-  try {
-    const response = await this._rconSend('tick query');
-    if (epoch !== this._msptEpoch) return;
-    // Paper / Vanilla 1.20.3+：'... mean: X.XX ms, median: ...'
-    const meanMatch = String(response || '').match(/mean:\s*([\d.]+)\s*ms/i);
-    if (meanMatch) {
-      this._mspt = parseFloat(meanMatch[1]);
-      return;
-    }
-    // tick 命令不可用（旧版 vanilla）：回退 tps 命令（Paper 系列），
-    // 由 TPS 反推每 tick 毫秒数（20 TPS = 50ms）
-    const tpsResponse = await this._rconSend('tps');
-    if (epoch !== this._msptEpoch) return;
-    const tpsMatch = String(tpsResponse || '').match(/TPS from last 5s, 1m, 5m:\s*([\d.]+)/i);
-    if (tpsMatch) {
-      const tps = parseFloat(tpsMatch[1]);
-      if (tps > 0) {
-        this.tps = tps;
-        this._mspt = 1000 / tps;
+  let tps = null;
+  let mspt = 0;
+  if (this.isRconConnected && this.startupState !== 'starting') {
+    try {
+      const response = await this._rconSend('tick query');
+      if (epoch !== this._msptEpoch) return;
+      const mean = parseTickMillis(response);
+      if (mean != null) {
+        mspt = mean;
+      } else {
+        const fallback = await this._rconSend('tps');
+        const sample = Number(
+          String(fallback).match(/TPS from last 5s, 1m, 5m:\s*\*?(\d+(?:\.\d+)?)/i)?.[1],
+        );
+        if (Number.isFinite(sample) && sample > 0) tps = sample;
       }
+    } catch {
+      // 查询失败也要发布缺测，定时器在下一轮重试。
     }
-  } catch {
-    // 命令不可用/失败：静默跳过，下次定时器会重试
   }
+  if (epoch !== this._msptEpoch || (this.tps === tps && this._mspt === mspt)) return;
+  this.tps = tps;
+  this._mspt = mspt;
+  this._emitPerformance();
 }
 
 /// 定期采集世界状态（时间、天气），实现自然变化的实时同步。

@@ -11,9 +11,9 @@
  * 截图不渲染：`docs/` 的图片引用是 `assets/screenshots/*.png`，那些文件同样不在产物内，
  * 本页只能把它们表现为「有图但此处不显示」的诚实占位，不能伪装成图片。
  */
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { ExternalLink, ImageOff } from 'lucide-react'
-import { useSearchParams } from 'react-router'
+import { useLocation, useSearchParams } from 'react-router'
 import { PageHeader } from '@/components/mcs/page-header'
 import { Card } from '@/components/mcs/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -213,7 +213,7 @@ export function GuideBlocks({ blocks }: { blocks: GuideBlock[] }) {
  */
 export function GuideTab(): ReactNode {
   return (
-    <Card className="flex max-w-3xl flex-col gap-3 p-4 @xl:p-6">
+    <Card className="flex min-w-0 max-w-3xl flex-col gap-3 wrap-anywhere @xl:p-6">
       <GuideBlocks blocks={guide.blocks} />
     </Card>
   )
@@ -222,9 +222,14 @@ export function GuideTab(): ReactNode {
 export function HelpPage(): ReactNode {
   const [searchParams] = useSearchParams()
   const instanceId = searchParams.get('instance') || undefined
+  const { hash } = useLocation()
+  // 路由切换时目标分区要等页面挂载后才存在。
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
+  }, [hash, instanceId])
   return (
     <div className="@container flex flex-col gap-4 p-4">
-      <PageHeader title="帮助中心" description="出问题先自检与查崩溃历史；想学怎么用看使用向导" />
+      <PageHeader title="帮助中心" />
       {/* 两态的心理路径不同：排障是「我遇到问题了」，向导是「我要学怎么用」。
           默认停在排障——进帮助页的人多数是被某个问题推来的 */}
       <Tabs key={instanceId} defaultValue="diagnose" className="flex flex-col gap-4">

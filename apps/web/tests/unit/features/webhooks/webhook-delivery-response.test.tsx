@@ -88,6 +88,7 @@ function envelope<T>(data: T) {
 }
 
 const server = setupServer(
+  http.get('*/api/v1/instances', () => envelope([{ id: 'demo', name: '生存服' }])),
   http.get('*/api/v1/webhooks', () => envelope([mockWebhook])),
   http.get('*/api/v1/webhooks/event-types', () =>
     envelope(['player.join', 'player.leave', 'ping']),
@@ -99,6 +100,7 @@ beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterAll(() => server.close())
 
 beforeEach(() => {
+  server.resetHandlers()
   localStorage.clear()
   // 占位凭据动态生成（MSW 不校验值，仅满足连接就绪门槛），避免测试源码出现凭据字面量
   useConnectionStore.setState({
@@ -265,6 +267,44 @@ describe('设置弹窗：投递日志（发送内容 + 响应内容）', () => {
     await waitFor(() => expect(pingRows()).toBe(2))
     // 删除入口（危险样式按钮）位于弹窗操作区
     expect(within(dialog).getByRole('button', { name: '删除' })).toBeInTheDocument()
+  })
+
+  it('失败在通道内可见，可返回目标地址；草稿不能冒充测试使用的配置', async () => {
+    const user = userEvent.setup()
+    server.use(http.post('*/api/v1/webhooks/1/test', () => HttpResponse.error()))
+    renderPage()
+    const dialog = within(await openSettings(user))
+    const test = dialog.getByRole('button', { name: '测试投递' })
+    await user.click(test)
+    expect(await dialog.findByRole('alert')).toHaveTextContent('测试投递失败')
+    await user.click(dialog.getByRole('button', { name: '核对地址' }))
+    const url = dialog.getByLabelText(/URL/)
+    expect(url).toHaveFocus()
+    await user.type(url, '/new')
+    expect(test).toBeDisabled()
+    expect(dialog.getByText(/先保存更改.*测试/)).toBeVisible()
+  })
+
+  it('编辑通道按服务器保存推送范围，独立于站内提醒', async () => {
+    const user = userEvent.setup()
+    if (!Element.prototype.hasPointerCapture) {
+      Element.prototype.hasPointerCapture = () => false
+      Element.prototype.setPointerCapture = () => {}
+      Element.prototype.releasePointerCapture = () => {}
+    }
+    let payload: unknown
+    server.use(
+      http.put('*/api/v1/webhooks/1', async ({ request }) => {
+        payload = await request.json()
+        return envelope({ ...mockWebhook, instanceId: 'demo' })
+      }),
+    )
+    renderPage()
+    const dialog = within(await openSettings(user))
+    await user.click(await dialog.findByRole('combobox', { name: '推送服务器' }))
+    await user.click(await screen.findByRole('option', { name: '生存服' }))
+    await user.click(dialog.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(payload).toMatchObject({ instanceId: 'demo' }))
   })
 
   it('弹窗不再含启用开关（启用状态由列表行承载）', async () => {

@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { ErrorCode, getFriendlyErrorMessage } from '@/api/errors'
+import { ApiError, NetworkError } from '@/api/client'
+import { ErrorCode, getFriendlyErrorMessage, isCommandUnconfirmed } from '@/api/errors'
+
+it('区分回执未知和明确拒绝，不能凭错误文案猜执行结果', () => {
+  expect(isCommandUnconfirmed(new NetworkError('连接中断'))).toBe(true)
+  expect(isCommandUnconfirmed(new ApiError(50305, 503, '未确认', null))).toBe(true)
+  expect(isCommandUnconfirmed(new ApiError(50304, 503, '未送达', null))).toBe(false)
+  expect(isCommandUnconfirmed(new Error('未确认'))).toBe(false)
+})
 
 describe('错误码映射（对照服务端 ErrorCodes 契约）', () => {
   it('本地化文案按错误码返回', () => {

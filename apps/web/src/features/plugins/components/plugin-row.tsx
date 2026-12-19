@@ -50,7 +50,7 @@ export function PluginRow({
 
   return (
     <li
-      className="flex cursor-pointer items-start gap-3 p-4 transition-colors hover:bg-mcs-state-hover"
+      className="grid cursor-pointer grid-cols-[auto_auto_minmax(0,1fr)] items-start gap-2 p-3 transition-colors hover:bg-mcs-state-hover @md:grid-cols-[auto_auto_minmax(0,1fr)_auto] @md:gap-3 @md:p-4"
       onClick={onOpenDetail}
       onKeyDown={(e) => {
         // 只处理落在行本身的键：行若不判落点，会抢走「可更新」徽章的空格（跳市场失败反开详情）
@@ -84,7 +84,7 @@ export function PluginRow({
       </div>
 
       {/* 主列：名称 + 元数据 */}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <span
             className="truncate text-mcs-sm font-medium text-mcs-text-default"
@@ -123,7 +123,7 @@ export function PluginRow({
           {authors.length > 0 && <span className="truncate">作者 {authors.join(', ')}</span>}
         </div>
         {depend.length > 0 && (
-          <div className="mt-1 text-mcs-xs text-mcs-text-muted">
+          <div className="mt-1 wrap-anywhere text-mcs-xs text-mcs-text-muted">
             依赖：{depend.join('、')}
             <span className="ml-1 opacity-70">（不做自动解析，缺失时插件可能无法加载）</span>
           </div>
@@ -132,7 +132,7 @@ export function PluginRow({
 
       {/* 操作列：启停 + 删除（阻止行点击冒泡） */}
       <div
-        className="flex shrink-0 items-center gap-1.5"
+        className="col-span-full flex items-center justify-end gap-2 @md:col-span-1"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
         role="presentation"

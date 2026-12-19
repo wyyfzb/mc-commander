@@ -1,11 +1,10 @@
 /**
  * BanRecordsDialog —— 页面级「封禁记录」弹窗
- * 全量玩家/IP 封禁记录列表 + 30s 轮询（usePlayerBans）+ 逐条解封（确认后按 target+targetType 匹配移除）
+ * 玩家与 IP 可能同名，解封须同时匹配 target 和 targetType。
  * 状态文案与配色（已解封=灰/永久封禁=error/剩余时间=warning）
  */
 import { useState } from 'react'
 import { CheckCircle2, Globe, Loader2, User } from 'lucide-react'
-import { useQueryClient } from '@tanstack/react-query'
 import {
   Dialog,
   DialogContent,
@@ -17,9 +16,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
 import { toast } from 'sonner'
-import { getFriendlyErrorText } from '@/api/errors'
+import { getFriendlyErrorText, isCommandUnconfirmed } from '@/api/errors'
 import { formatDateTime } from '@/lib/format'
-import { queryKeys } from '@/api/queries'
 import { usePlayerBans } from '../queries'
 import type { BanRecord } from '@/api/types'
 import type { PlayerActionRequest } from '../mutations'
@@ -28,7 +26,7 @@ interface BanRecordsDialogProps {
   instanceId: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** 解封等操作回调（错误 toast 由调用方处理） */
+  listWriteDisabledReason: string | undefined
   onAction: (req: PlayerActionRequest) => Promise<void>
 }
 
@@ -36,29 +34,28 @@ export function BanRecordsDialog({
   instanceId,
   open,
   onOpenChange,
+  listWriteDisabledReason,
   onAction,
 }: BanRecordsDialogProps) {
-  const queryClient = useQueryClient()
-  const { data: bans, isLoading, isError } = usePlayerBans(instanceId, open)
+  const { data: bans, isLoading, isError, isFetching, refetch } = usePlayerBans(instanceId, open)
   const [pardonTarget, setPardonTarget] = useState<BanRecord | null>(null)
   const [running, setRunning] = useState(false)
 
-  /** 解封：确认 → 调用 → toast → invalidate（以服务端真值校准，防在途旧快照复活） */
   const handlePardon = async () => {
-    if (!pardonTarget) return
-    const target = pardonTarget
-    setPardonTarget(null)
+    if (!pardonTarget || running || listWriteDisabledReason) return
+    const { target, targetType } = pardonTarget
     setRunning(true)
     try {
-      await onAction({
-        kind: 'pardonTarget',
-        playerName: target.target,
-        targetType: target.targetType,
-      })
-      toast.success(`已解封 ${target.target}`)
-      await queryClient.invalidateQueries({ queryKey: [...queryKeys.players(instanceId), 'bans'] })
-    } catch (e) {
-      toast.error(`解封失败：${getFriendlyErrorText(e)}`)
+      await onAction({ kind: 'pardonTarget', playerName: target, targetType })
+      setPardonTarget(null)
+      toast.success(`已解封 ${target}`)
+    } catch (err) {
+      if (isCommandUnconfirmed(err)) {
+        setPardonTarget(null)
+        toast.warning(`解封结果未确认：请先核对 ${target} 的封禁记录，再决定是否重试`)
+      } else {
+        toast.error(`解封失败：${getFriendlyErrorText(err)}`)
+      }
     } finally {
       setRunning(false)
     }
@@ -70,7 +67,10 @@ export function BanRecordsDialog({
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>封禁记录</DialogTitle>
-            <DialogDescription>全部玩家与 IP 封禁记录（每 30 秒自动刷新）</DialogDescription>
+            <DialogDescription>
+              全部玩家与 IP 封禁记录，打开期间自动刷新。
+              {listWriteDisabledReason && `暂不能解封：${listWriteDisabledReason}。`}
+            </DialogDescription>
           </DialogHeader>
 
           <div className="max-h-[60vh] min-h-40 overflow-y-auto">
@@ -80,7 +80,17 @@ export function BanRecordsDialog({
               </div>
             ) : isError ? (
               <div className="flex h-40 flex-col items-center justify-center gap-2">
-                <p className="text-mcs-sm text-mcs-text-muted">封禁记录加载失败，请稍后重试</p>
+                <p role="alert" className="text-mcs-sm text-mcs-error-fg">
+                  封禁记录加载失败
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={isFetching}
+                  onClick={() => void refetch()}
+                >
+                  {isFetching ? '重试中…' : '重试'}
+                </Button>
               </div>
             ) : bans === undefined || bans.length === 0 ? (
               <div className="flex h-40 flex-col items-center justify-center gap-2">
@@ -135,7 +145,9 @@ export function BanRecordsDialog({
                       <Button
                         variant="outline"
                         size="xs"
-                        disabled={running}
+                        disabled={running || Boolean(listWriteDisabledReason)}
+                        aria-description={listWriteDisabledReason}
+                        title={listWriteDisabledReason}
                         onClick={() => setPardonTarget(ban)}
                       >
                         解封
@@ -166,6 +178,8 @@ export function BanRecordsDialog({
         confirmText="确认解封"
         danger
         loading={running}
+        confirmDisabled={Boolean(listWriteDisabledReason)}
+        warning={running ? undefined : listWriteDisabledReason}
         onConfirm={handlePardon}
       />
     </>

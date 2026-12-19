@@ -100,6 +100,15 @@ describe('TaskDialog 新建模式与校验', { timeout: 15000 }, () => {
     expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
   })
 
+  it('停用定时执行后不承诺下一次运行，仍可手动执行', async () => {
+    const user = userEvent.setup()
+    renderDialog({ task: makeTask() })
+    expect(screen.getByText(/下次运行约/)).toBeVisible()
+    await user.click(screen.getByRole('switch', { name: '启用' }))
+    expect(screen.queryByText(/下次运行约/)).toBeNull()
+    expect(screen.getByText(/仍可手动执行一次/)).toBeVisible()
+  })
+
   it('空名称与空 cron：行内错误提示且不触发 onSave', async () => {
     const user = userEvent.setup()
     const { onSave } = renderDialog()

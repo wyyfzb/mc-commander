@@ -68,12 +68,28 @@ beforeEach(() => {
 
 describe('server store 基础 setter', () => {
   it('setStatus：置入服务器状态，null 清除', () => {
-    const { setStatus } = useServerStore.getState()
+    const { setInstanceId, setStatus } = useServerStore.getState()
     const status = makeStatus()
+    setInstanceId(status.id)
     setStatus(status)
     expect(useServerStore.getState().status).toEqual(status)
 
     setStatus(null)
+    expect(useServerStore.getState().status).toBeNull()
+  })
+
+  it('切换或清空选择后到达的旧详情不得覆盖当前状态', () => {
+    const { setInstanceId, setStatus } = useServerStore.getState()
+    const previous = makeStatus()
+    const current = makeStatus({ id: 'other' })
+    setInstanceId(previous.id)
+    setStatus(previous)
+    setInstanceId(current.id)
+    setStatus(current)
+    setStatus(previous)
+    expect(useServerStore.getState().status).toBe(current)
+    setInstanceId(null)
+    setStatus(previous)
     expect(useServerStore.getState().status).toBeNull()
   })
 
@@ -131,11 +147,11 @@ describe('applyWsSnapshot（status 快照合并）', () => {
   it('启动快照覆盖旧的就绪状态和 TPS', () => {
     const { setInstanceId, setStatus, applyWsSnapshot } = useServerStore.getState()
     setInstanceId('demo')
-    setStatus(makeStatus({ tps: 20 }))
+    setStatus(makeStatus({ tps: 20, mspt: 7 }))
     applyWsSnapshot('demo', makeSnapshot({ isRunning: true, startupState: 'starting', tps: null }))
 
     const s = useServerStore.getState().status
-    expect(s).toMatchObject({ startupState: 'starting', tps: null, isRunning: true })
+    expect(s).toMatchObject({ startupState: 'starting', tps: null, mspt: 0, isRunning: true })
   })
 
   it('instanceId 不匹配：早退不合并（状态引用不变）', () => {

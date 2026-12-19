@@ -1,17 +1,16 @@
 /**
  * PlayerTable 行为级测试（组件拆分等价性回归锁）
  * 拆分（player-table-columns/row/config）后锁定原有交互语义，覆盖：
- * - 表头 10 列渲染与加载骨架行
+ * - 列头、整服延迟缺测与加载骨架行
  * - 空态双文案（0=暂无玩家 / >0=无匹配 + 清空筛选 CTA）；错误态由页面持有，本组件不渲染
  * - 行元数据：OP/白名单/封禁徽标、离线态；行点击（指针便利）与名字按钮（键盘入口）打开详情
  * - 选择列：勾选写入 store、阻断行点击冒泡
- * - 行内菜单：详情/传送入口、OP·白名单可逆（直执 + 撤销，无确认弹窗）、
- *   踢出直执（无逆操作）、离线禁用
+ * - 行内菜单：详情/传送、OP 与踢出确认、白名单切换、离线禁用
  * - 列头单列排序（Web 增强箭头）
  * mock 数据为结构占位（虚构玩家 Steve/Alex/Bob），严禁真实玩家/服务器信息
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Toaster, toast as sonnerToast } from 'sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -84,7 +83,6 @@ function setup({ players, isLoading = false, totalCount = 0 }: SetupOpts = {}) {
   const onOpenDetail = vi.fn()
   const onOpenBan = vi.fn()
   const onAction = vi.fn<(req: PlayerActionRequest) => Promise<void>>().mockResolvedValue(undefined)
-  const onKicked = vi.fn()
   const view = render(
     <TooltipProvider>
       <Toaster />
@@ -93,15 +91,16 @@ function setup({ players, isLoading = false, totalCount = 0 }: SetupOpts = {}) {
         isLoading={isLoading}
         totalCount={totalCount}
         onClearFilter={onClearFilter}
-        isRconConnected
+        hasLatencyData={players?.some((p) => p.ping != null) ?? false}
         onOpenDetail={onOpenDetail}
         onOpenBan={onOpenBan}
         onAction={onAction}
-        onKicked={onKicked}
+        listWriteDisabledReason={undefined}
+        commandWriteDisabledReason={undefined}
       />
     </TooltipProvider>,
   )
-  return { view, onClearFilter, onOpenDetail, onOpenBan, onAction, onKicked }
+  return { view, onClearFilter, onOpenDetail, onOpenBan, onAction }
 }
 
 beforeEach(() => {
@@ -112,9 +111,9 @@ beforeEach(() => {
 // ── 表头与加载骨架 ──
 
 describe('PlayerTable · 表头与加载态', () => {
-  it('渲染 10 列表头与全选当前页复选框', () => {
-    setup()
-    for (const label of ['玩家', '模式', '维度', '坐标', '状态', '延迟', '在线时长', '总时长']) {
+  it('有延迟读数时可排序，位置和时长各有明确表头', () => {
+    setup({ players: [makePlayer({ ping: 0 })] })
+    for (const label of ['玩家', '当前状态', '所在位置', '模式', '延迟', '本次在线', '累计游戏']) {
       expect(screen.getByRole('columnheader', { name: label })).toBeInTheDocument()
     }
     expect(screen.getByRole('checkbox', { name: '全选当前页' })).toBeInTheDocument()
@@ -133,9 +132,9 @@ describe('PlayerTable · 表头与加载态', () => {
 // ── 错误态与空态 ──
 
 describe('PlayerTable · 空态', () => {
-  it('totalCount=0 空态展示「暂无在线玩家」且无清空筛选 CTA', () => {
+  it('totalCount=0 表示所有玩家均无记录，不限定在线状态，也不提供清空筛选 CTA', () => {
     setup({ players: [], totalCount: 0 })
-    expect(screen.getByText('暂无在线玩家')).toBeInTheDocument()
+    expect(screen.getByText('暂无玩家数据')).toBeInTheDocument()
     expect(screen.queryByTestId('players-clear-filter')).not.toBeInTheDocument()
   })
 
@@ -165,7 +164,7 @@ describe('PlayerTable · 行元数据渲染', () => {
         }),
       ],
     })
-    expect(screen.getByLabelText('OP')).toBeInTheDocument()
+    expect(screen.getByText('OP')).toBeInTheDocument()
     expect(screen.getByText('白名单')).toBeInTheDocument()
     expect(screen.getByText('AFK')).toBeInTheDocument()
     expect(screen.getByText(/封禁·剩/)).toBeInTheDocument()
@@ -173,10 +172,10 @@ describe('PlayerTable · 行元数据渲染', () => {
     expect(screen.getByText('1.2.3.4')).toBeInTheDocument()
   })
 
-  it('离线玩家状态列展示「离线」或「已封禁」', () => {
+  it('连接状态与封禁相互独立，未采集生命值也能辨认在线玩家', () => {
     setup({
       players: [
-        makePlayer({ name: 'Bob', uuid: '00000000-0000-4000-8000-000000000004', isOnline: false }),
+        makePlayer(),
         makePlayer({
           name: 'Banned',
           uuid: '00000000-0000-4000-8000-000000000005',
@@ -185,19 +184,12 @@ describe('PlayerTable · 行元数据渲染', () => {
         }),
       ],
     })
-    expect(screen.getByText('离线')).toBeInTheDocument()
-    expect(screen.getByText('已封禁')).toBeInTheDocument()
+    expect.soft(dataRowOf('Steve')).toHaveTextContent('在线')
+    expect.soft(dataRowOf('Banned')).toHaveTextContent('离线')
+    expect(dataRowOf('Banned')).toHaveTextContent('已封禁')
   })
 
-  /**
-   * 玩家列的行高契约：`player-table-row.tsx` 用 height: ROW_HEIGHT(40)，「全部」档虚拟滚动
-   * 的 estimateSize 也取同值 —— 整条链的前提是**每行恒为一行姓名 + 一行次要信息**。
-   * jsdom 没有布局引擎，量不出像素，故这里锁的是能推出该前提的结构：
-   * ①宽文本徽标不得与姓名按钮同行（否则其 shrink-0 会把姓名挤成几个字）；
-   * ②次要行不得折行（折行会把行撑过 ROW_HEIGHT，实测 在线+临时封禁+IP 会到 59px）。
-   * 像素级的行高由 e2e（players-virtual-scroll.spec.ts）实测锁定。
-   */
-  it('玩家列：宽文本徽标不与姓名同行，且次要行不折行（行高契约）', () => {
+  it('玩家身份列保留 OP 与地址，封禁期限归在状态列', () => {
     setup({
       players: [
         makePlayer({
@@ -220,14 +212,10 @@ describe('PlayerTable · 行元数据渲染', () => {
     expect(nameRow).not.toContainElement(bannedBadge)
 
     // ② 次要行不折行（折行即行高回归），且与文本徽标同处一行
-    const metaRow = bannedBadge.parentElement as HTMLElement
-    expect(metaRow).not.toBe(nameRow)
-    expect(metaRow.className).toContain('flex-nowrap')
-    expect(metaRow).toContainElement(screen.getByText('192.168.100.200'))
-
-    // ①的补强：OP 是纯图标（14px），留在姓名同行，不占次要行
-    expect(nameRow).toContainElement(screen.getByLabelText('OP'))
-    expect(metaRow).not.toContainElement(screen.getByLabelText('OP'))
+    const identity = nameBtn.closest('td')!
+    expect(identity).toContainElement(screen.getByText('192.168.100.200'))
+    expect(nameRow).toContainElement(screen.getByText('OP'))
+    expect(bannedBadge.closest('td')).not.toBe(identity)
   })
 })
 
@@ -274,6 +262,18 @@ describe('PlayerTable · 行交互', () => {
     await user.keyboard(' ')
     expect(onOpenDetail).toHaveBeenCalledWith('Steve')
     expect(onOpenDetail).toHaveBeenCalledTimes(1)
+  })
+
+  it('整服没有读数时集中说明一次，不逐行创建延迟提示', () => {
+    setup({
+      players: [
+        makePlayer({ ping: null, isOnline: true }),
+        makePlayer({ name: 'Alex', uuid: '', ping: null, isOnline: true }),
+      ],
+      totalCount: 2,
+    })
+    expect(screen.queryByRole('columnheader', { name: '延迟' })).not.toBeInTheDocument()
+    expect(screen.getAllByText('当前服务器未提供玩家延迟')).toHaveLength(1)
   })
 
   it('表格行不可聚焦且不伪造交互角色（table 祖先下 <tr> 只允许 row）', () => {
@@ -365,41 +365,49 @@ describe('PlayerTable · 行内操作菜单', () => {
     expect(onOpenDetail).toHaveBeenCalledWith('Steve', 'teleport')
   })
 
-  it('可逆：菜单「设为 OP」直执（无确认弹窗）+ 回执挂撤销，撤销发 deop', async () => {
-    const user = userEvent.setup()
-    const { onAction } = setup()
-    await openMenu(user, 'Steve')
-    await user.click(await screen.findByRole('menuitem', { name: '设为 OP' }))
-    expect(screen.queryByText('确认设为 OP')).not.toBeInTheDocument()
-    expect(onAction).toHaveBeenCalledWith({ kind: 'op', playerName: 'Steve' })
-    expect(await screen.findByText('已设置 Steve 为 OP')).toBeInTheDocument()
+  it.each([
+    ['设为 OP', '确认设为 OP', { kind: 'op', playerName: 'Steve' }, 'Steve 将成为游戏内的管理员'],
+    ['踢出', '确认踢出', { kind: 'kick', playerName: 'Steve' }, '踢出不会封禁玩家'],
+  ] as const)(
+    '菜单「%s」先核对对象与后果，取消不会提交，确认后只执行一次',
+    async (label, title, request, expectedExplanation) => {
+      const user = userEvent.setup()
+      const { onAction } = setup()
+      const menuTrigger = screen.getByRole('button', { name: 'Steve 操作菜单' })
+      await openMenu(user, 'Steve')
+      await user.click(await screen.findByRole('menuitem', { name: label }))
+      const dialog = await screen.findByRole('dialog', { name: title })
+      expect(dialog).toHaveTextContent(expectedExplanation)
+      expect(onAction).not.toHaveBeenCalled()
+      await user.click(within(dialog).getByRole('button', { name: '取消' }))
+      expect(await screen.findByRole('button', { name: 'Steve 操作菜单' })).toHaveFocus()
+      expect(onAction).not.toHaveBeenCalled()
 
-    // fireEvent 直派 click：jsdom 无 setPointerCapture，user.click 会在 sonner 的
-    // onPointerDown 上抛异常（与 toast 动作按钮无关的 jsdom 缺口）
-    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'deop', playerName: 'Steve' })
-  })
+      await openMenu(user, 'Steve')
+      await user.click(await screen.findByRole('menuitem', { name: label }))
+      const confirm = await screen.findByRole('dialog', { name: title })
+      await user.dblClick(within(confirm).getByRole('button', { name: label }))
+      await waitFor(() => expect(onAction).toHaveBeenCalledExactlyOnceWith(request))
+      expect(
+        await screen.findByText(label === '踢出' ? '已踢出 Steve' : '已设置 Steve 为 OP'),
+      ).toBeVisible()
+      expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
+      await waitFor(() => expect(menuTrigger).toHaveFocus())
+    },
+  )
 
-  it('可逆：菜单「加入白名单」直执 + 撤销发 whitelistRemove', async () => {
+  it('菜单「加入白名单」为低风险状态：直接提交且只提示实际结果', async () => {
     const user = userEvent.setup()
     const { onAction } = setup()
     await openMenu(user, 'Steve')
     await user.click(await screen.findByRole('menuitem', { name: '加入白名单' }))
-    expect(screen.queryByText('确认加入白名单')).not.toBeInTheDocument()
-    expect(onAction).toHaveBeenCalledWith({ kind: 'whitelistAdd', playerName: 'Steve' })
-
-    fireEvent.click(await screen.findByRole('button', { name: '撤销' }))
-    expect(onAction).toHaveBeenLastCalledWith({ kind: 'whitelistRemove', playerName: 'Steve' })
-  })
-
-  it('踢出直执（无逆操作 → 回执不挂撤销入口）+ onKicked', async () => {
-    const user = userEvent.setup()
-    const { onAction, onKicked } = setup()
-    await openMenu(user, 'Steve')
-    await user.click(await screen.findByRole('menuitem', { name: '踢出' }))
-    expect(screen.queryByText('确认踢出')).not.toBeInTheDocument()
-    expect(onAction).toHaveBeenCalledWith({ kind: 'kick', playerName: 'Steve' })
-    await waitFor(() => expect(onKicked).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(onAction).toHaveBeenCalledExactlyOnceWith({
+        kind: 'whitelistAdd',
+        playerName: 'Steve',
+      }),
+    )
+    expect(await screen.findByText('已添加 Steve 至白名单')).toBeVisible()
     expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
   })
 
@@ -450,7 +458,7 @@ describe('PlayerTable · 列头排序', () => {
     const user = userEvent.setup()
     setup({
       players: [
-        makePlayer(),
+        makePlayer({ ping: 35 }),
         makePlayer({ name: 'Alex', uuid: '00000000-0000-4000-8000-000000000003' }),
       ],
     })

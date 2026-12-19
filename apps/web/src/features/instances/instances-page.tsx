@@ -6,7 +6,7 @@
  * - 深链接：?tab=deploy 打开部署向导；?focus=<id> 切换到指定服务器
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Loader2, Rocket } from 'lucide-react'
 import { toast } from 'sonner'
@@ -393,8 +393,8 @@ export function InstancesPage() {
             {/* sr-only 文本才是 live region 的公告载体（role=status 播报的是内容，
                 aria-label 只作内容前缀）；骨架格是装饰，不进可访问树 */}
             <span className="sr-only">加载服务器中</span>
-            <Skeleton className="h-28" aria-hidden />
             <Skeleton className="h-28 @5xl:col-span-2" aria-hidden />
+            <Skeleton className="h-28" aria-hidden />
           </div>
         ) : instancesPhase === 'failed' ? (
           <EmptyState
@@ -538,6 +538,19 @@ export function InstancesPage() {
         confirmDisabled={uninstallAckReason === null && !uninstallInputMatches}
         onConfirm={() => void handleUninstallConfirm()}
       >
+        {uninstallTarget && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-mcs-sm">
+            <span className="wrap-anywhere">实例 ID：{uninstallTarget.id}</span>
+            {!uninstallMutation.isPending && (
+              <Link
+                className="font-medium text-mcs-accent-fg underline underline-offset-4"
+                to={'/backups?instance=' + encodeURIComponent(uninstallTarget.id)}
+              >
+                先去备份
+              </Link>
+            )}
+          </div>
+        )}
         {uninstallAckReason !== null ? (
           <NoticeBanner variant="error" role="alert">
             {uninstallAckReason === 'no-backup'

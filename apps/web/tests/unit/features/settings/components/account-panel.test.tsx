@@ -17,7 +17,24 @@ import { useAuthStore } from '@/stores/auth'
 import { useConnectionStore } from '@/stores/connection'
 import { AccountPanel } from '@/features/settings/components/account-panel'
 
-const server = setupServer(...handlers)
+const server = setupServer(
+  ...handlers,
+  http.get('*/api/v1/https', () =>
+    HttpResponse.json({
+      status: 'ok',
+      code: 0,
+      message: 'ok',
+      timestamp: new Date().toISOString(),
+      data: {
+        enabled: true,
+        disabledReason: null,
+        caFingerprint: null,
+        serverNames: [],
+        expiresAt: null,
+      },
+    }),
+  ),
+)
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 // 运行时 handler 会累积到后续用例
 afterEach(() => server.resetHandlers())

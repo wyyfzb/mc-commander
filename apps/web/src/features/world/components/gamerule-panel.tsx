@@ -271,7 +271,7 @@ export function GamerulePanel({
       <p className="text-mcs-xs text-mcs-text-muted">规则修改保存后即时生效，无需重启服务器</p>
 
       {/* ── 规则列表 ── */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-32 flex-1 overflow-y-auto">
         {loading ? (
           <div
             data-testid="gamerule-skeletons"

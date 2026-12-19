@@ -120,35 +120,12 @@ export function NoticeBanner({
   )
 }
 
-/**
- * 横幅内动作按钮的唯一配方（重试 / 重连 / 查看进度）。
- * 横幅坐在中性容器面上：透明底按钮会与面融成一片，故面换成实底页面面、悬停留中性。
- *
- * 走中性描边档：横幅里的动作是「重试 / 去某页看」，不改变数据、不是危险操作。
- * 用危险色统一会让「查看进度」与「重连」同屏同级，用户分不出哪个是恢复动作；
- * 破坏性动作不放横幅里——那需要二次确认，归 ui/dialog。
- *
- * 文字色必须显式给：按钮基座不声明文字色，会继承横幅根节点；显式中性让按钮配方
- * 不随横幅语义色变化——按钮动作不是横幅语义的一部分。
- *
- * 面与边界都要带 `!`：outline 基座自带暗色档面 `bg-input/30` 与悬停边界
- * `hover:border-foreground/25`，两者选择器权重更高、产物里又排在后面。
- * 面不加 `!` 时暗色档仍是半透明覆盖层（与 banner 的 tint 融成一片）；
- * 边界不加 `!` 时悬停只剩 25% 前景线，对 error tint 实测 2.15:1（亮色 1.63:1），
- * 跌破交互边界 3:1——鼠标一放上去按钮就溶解在横幅里。
- */
+/** 横幅动作是重试、重连或查看进度，不继承告警的危险语义。 */
 export function NoticeBannerAction({
   size = 'xs',
   ...props
 }: Omit<ComponentProps<typeof Button>, 'variant' | 'size' | 'className' | 'asChild'> & {
   size?: 'xs' | 'sm'
 }) {
-  return (
-    <Button
-      {...props}
-      variant="outline"
-      size={size}
-      className="shrink-0 border-mcs-border-default! bg-mcs-bg-default! text-mcs-text-default hover:border-mcs-border-default! hover:bg-mcs-state-hover!"
-    />
-  )
+  return <Button {...props} variant="outline" size={size} className="bg-mcs-bg-default" />
 }

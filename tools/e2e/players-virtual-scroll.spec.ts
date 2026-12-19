@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { ROW_HEIGHT } from '../../apps/web/src/features/players/components/player-table-config'
 
 /**
  * 长列表虚拟滚动：「全部」档下的尾部留白、行高恒定与滚动连续性
@@ -36,7 +37,7 @@ async function snapshot(page: Page) {
       horizontalOverflow: box ? box.scrollWidth - box.clientWidth : 0,
       renderedRows: rows.length,
       firstRow: rows[0]?.querySelector('button[aria-label^="查看"]')?.textContent ?? null,
-      /** 行高去重集：虚拟滚动 estimateSize 的前提是恒等于 ROW_HEIGHT(40) */
+      /** 行高去重集：虚拟滚动 estimateSize 的前提是恒等于 ROW_HEIGHT */
       rowHeights: [...new Set(rows.map((r) => Math.round(r.getBoundingClientRect().height)))],
       /** 末行底边与容器底边的间距：≈0 即尾部无留白 */
       tailGap: boxRect && lastRect ? Math.round(boxRect.bottom - lastRect.bottom) : null,
@@ -77,7 +78,7 @@ async function injectLongList(page: Page) {
         isIpBanned: false,
         lastSeen: null,
         totalPlayTime: 0,
-        ip: `192.168.100.${(i % 250) + 1}`,
+        ip: `192.0.2.${(i % 250) + 1}`,
       }
       // 宽文本徽标（倒计时 ~103px）+ IP 同处次要行：折行回归的唯一触发形状
       if (i % 5 === 0) return { ...base, isBanned: true, banExpiresAt: Date.now() + 12 * 3600_000 }
@@ -115,16 +116,18 @@ async function openAllPage(page: Page) {
       async () => {
         const s = await snapshot(page)
         return (
-          s.scrollH > s.clientH && s.rowHeights.length > 0 && s.rowHeights.every((h) => h === 40)
+          s.scrollH > s.clientH &&
+          s.rowHeights.length > 0 &&
+          s.rowHeights.every((h) => h === ROW_HEIGHT)
         )
       },
-      { message: '等待列表几何落定（可滚动 + 行高恒为 40）' },
+      { message: `等待列表几何落定（可滚动 + 行高恒为 ${ROW_HEIGHT}）` },
     )
     .toBe(true)
 }
 
 test.describe('长列表虚拟滚动（「全部」档）', () => {
-  test('60 人：可滚动、行高恒定 40px、尾部无留白、真的能滚到底', async ({ page }) => {
+  test('60 人：可滚动、行高恒定、尾部无留白、真的能滚到底', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await openAllPage(page)
 
@@ -137,7 +140,7 @@ test.describe('长列表虚拟滚动（「全部」档）', () => {
     expect(top.firstRow).toBe(playerName(0))
     // 3. 行高恒定 —— 虚拟滚动 estimateSize 的前提。夹具含「宽徽标 + IP」行，
     //    次要行一旦折行这里立刻变红（实测该回归把行撑到 59px）
-    expect(top.rowHeights).toEqual([40])
+    expect(top.rowHeights).toEqual([ROW_HEIGHT])
 
     // 4. 滚到底：真的到达容器底部（scrollTop 被钳位/抖动即说明高度模型不可信）
     //    且末行底边贴住容器底边（尾部不留白）
@@ -156,7 +159,7 @@ test.describe('长列表虚拟滚动（「全部」档）', () => {
       )
       .toBe(true)
     const bottom = await snapshot(page)
-    expect(bottom.rowHeights).toEqual([40])
+    expect(bottom.rowHeights).toEqual([ROW_HEIGHT])
     expect(bottom.horizontalOverflow).toBe(0)
     expect(bottom.firstRow).not.toBe(top.firstRow)
 
@@ -167,18 +170,31 @@ test.describe('长列表虚拟滚动（「全部」档）', () => {
       .toBe(playerName(0))
     const back = await snapshot(page)
     expect(back.scrollTop).toBe(0)
-    expect(back.rowHeights).toEqual([40])
+    expect(back.rowHeights).toEqual([ROW_HEIGHT])
     expect(back.horizontalOverflow).toBe(0)
   })
 
-  test('640–1440 全档行高恒为 40px（含「在线 + 临时封禁 + IP」行）', async ({ page }) => {
+  test('320px 多行卡片：全部档可滚到最后一个玩家并打开行菜单', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await setupConnection(page)
+    await injectLongList(page)
+    await page.goto('/players')
+    await page.getByLabel('每页行数').selectOption('-1')
+    await page.getByRole('checkbox', { name: '全选全部筛选结果' }).waitFor()
+    await scrollTo(page, 'bottom')
+    const last = page.getByRole('button', { name: `${playerName(TOTAL - 1)} 操作菜单` })
+    await last.click()
+    await expect(page.getByRole('menuitem', { name: '详情' })).toBeVisible()
+  })
+
+  test('640–1440 全档行高与虚拟估值一致（含「在线 + 临时封禁 + IP」行）', async ({ page }) => {
     await openAllPage(page)
 
     for (const width of [640, 800, 1024, 1280, 1440]) {
       await page.setViewportSize({ width, height: 900 })
       await expect
         .poll(async () => (await snapshot(page)).rowHeights, { message: `${width}px 下行高` })
-        .toEqual([40])
+        .toEqual([ROW_HEIGHT])
       // 夹具里的封禁行（宽徽标 + IP）确实在渲染窗口内，否则上面的断言是空转
       expect(
         await page

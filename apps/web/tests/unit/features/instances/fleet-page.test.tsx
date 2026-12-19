@@ -5,7 +5,7 @@
  * 摘要行在哪个档隐藏）；真实阈值由 tools/e2e/fleet.spec.ts 在对应视口宽上锁住。
  */
 import { describe, it, expect, beforeEach, afterAll, beforeAll } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http } from 'msw'
@@ -308,6 +308,29 @@ describe('FleetPage · 容器档位（类名契约）', () => {
 })
 
 describe('FleetPage · 空态与失败', () => {
+  it('整机刷新失败保留上一轮读数并独立重试，不妨碍打开服务器', async () => {
+    useInstances([status({ name: '测试生存服' })])
+    let failed = false
+    server.use(
+      http.get('*/api/v1/overview', () =>
+        failed ? new Response(null, { status: 503 }) : okJson(mockOverview),
+      ),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    const load = within(screen.getByText('整机负载').closest('section')!)
+    const cpu = `${mockOverview.systemCpuUsage.toFixed(1)}%`
+    await load.findByText(cpu)
+    failed = true
+    await user.click(screen.getByRole('button', { name: '刷新' }))
+    const stale = await screen.findByText('整机读数更新失败，当前显示上一轮结果')
+    expect(load.getByText(cpu)).toBeVisible()
+    expect(screen.getByRole('button', { name: '打开 测试生存服' })).toBeEnabled()
+    failed = false
+    await user.click(screen.getByRole('button', { name: '重试整机读数' }))
+    await waitFor(() => expect(stale).not.toBeInTheDocument())
+  })
+
   it('无服务器时给空态与去部署的入口', async () => {
     useInstances([])
     renderPage()

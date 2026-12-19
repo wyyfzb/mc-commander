@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { test, expect, type Locator, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
 
 /**
  * 仪表盘 E2E（数据源：同目录 mock-server.mjs）
@@ -71,6 +71,167 @@ function inboxFact(overrides: Record<string, unknown>) {
 }
 
 test.describe('仪表盘', () => {
+  test('手机概况：常看信息留在首屏，展开读明细，停服需要核对目标', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await setupConnection(page)
+    await page.goto('/dashboard')
+    await expect(page.getByRole('radio', { name: '概况' })).toBeChecked()
+    const overview = page.getByRole('region', { name: '服务器概况' })
+    await expect(overview.getByText('3/20')).toBeInViewport()
+    await expect(overview.getByText('20.0', { exact: true })).toBeInViewport()
+    await expect(overview.getByRole('button', { name: '查看 Alex 详情' })).toBeInViewport()
+    await expect(page.getByTestId('server-terminal')).toBeHidden()
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toBeHidden()
+    const details = overview.getByRole('button', { name: '运行详情' })
+    await expect(overview.getByText('累计运行')).toBeHidden()
+    await details.click()
+    await expect(overview.getByText('累计运行')).toBeVisible()
+    await expect(overview.getByText('Vanilla 1.21.4')).toBeVisible()
+    await expect(overview.getByText(/OP 1\/3/)).toBeVisible()
+    await details.click()
+    const manage = page.getByRole('button', { name: '管理服务器' })
+    await manage.click()
+    await page.getByRole('menuitem', { name: '停止服务器' }).click()
+    const dialog = page.getByRole('dialog', { name: '关闭服务器' })
+    await expect(dialog).toContainText('E2E 演示服务器')
+    await expect(dialog).toContainText('3 名玩家')
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(manage).toBeFocused()
+  })
+
+  test('手机终端：切换视图和宽度保留草稿，清屏与搜索只作用于可见终端', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    await page.goto('/dashboard')
+    const summary = page.getByRole('radio', { name: '概况' })
+    const terminal = page.getByRole('radio', { name: '终端与命令' })
+    await summary.press('ArrowRight')
+    await expect(terminal).toBeChecked()
+    const input = page.getByLabel('服务器命令输入')
+    await expect(input).toBeInViewport()
+    await input.fill('say Steve')
+    const rows = page.getByTestId('xterm-container').locator('.xterm-rows')
+    await expect(rows).toContainText('Server thread')
+    await summary.click()
+    await page.keyboard.press('Control+l')
+    await terminal.click()
+    await expect(rows).toContainText('Server thread')
+    await expect(input).toHaveValue('say Steve')
+    await page.getByRole('button', { name: '搜索终端内容' }).click()
+    await expect(page.getByRole('textbox', { name: '搜索终端内容' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: '日志工具' }).click()
+    await page.getByRole('menuitem', { name: '清空终端' }).click()
+    await expect(page.getByText('等待服务器日志...')).toBeVisible()
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await expect(page.getByRole('region', { name: '服务器概况' })).toBeVisible()
+    await expect(input).toHaveValue('say Steve')
+  })
+
+  test('手机概况：卡顿与外网受阻分别到达性能快照与当前服的外网检测', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    await page.route('**/api/v1/instances/e2e-demo', async (route) => {
+      const response = await route.fetch(),
+        json = await response.json()
+      Object.assign(json.data, { reachability: 'blocked', tps: 12.7 })
+      await route.fulfill({ response, json })
+    })
+    await page.goto('/dashboard')
+    const overview = page.getByRole('region', { name: '服务器概况' })
+    await expect(overview.getByText('严重卡顿')).toBeInViewport()
+    await overview.getByRole('button', { name: '查卡顿' }).click()
+    await expect(page.getByRole('heading', { name: '性能诊断' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.getByRole('link', { name: '检查外网连通' }).click()
+    const target = page.getByRole('group', { name: 'E2E 演示服务器', exact: true })
+    await expect(target).toBeFocused()
+    await expect(target.getByRole('button', { name: '检测玩家能否连进来' })).toBeInViewport()
+    await expect(target.getByText('安全组 / 防火墙', { exact: false })).toBeVisible()
+  })
+
+  test('手机横屏：终端输入和实际日志同时可见，快捷指令可展开', async ({ page }) => {
+    await page.setViewportSize({ width: 667, height: 375 })
+    await setupConnection(page)
+    await page.goto('/dashboard')
+    await page.getByRole('radio', { name: '终端与命令' }).click()
+    await expect(page.getByLabel('服务器命令输入')).toBeInViewport({ ratio: 0.99 })
+    const rows = page.getByTestId('xterm-container').locator('.xterm-rows')
+    await expect(rows).toContainText('fire_aspect')
+    await expect(rows).toBeInViewport({ ratio: 0.9 })
+    expect((await rows.boundingBox())!.height).toBeGreaterThanOrEqual(72)
+    const presets = page.getByRole('button', { name: /^快捷指令 ·/ })
+    await presets.click()
+    await expect(page.getByRole('button', { name: '编辑快捷指令', exact: true })).toBeVisible()
+  })
+
+  test('只采到每刻耗时：手机和桌面均显示实测毫秒，不给出 TPS 健康结论', async ({ page }) => {
+    await setupConnection(page)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.route('**/api/v1/instances/e2e-demo', async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      Object.assign(json.data, { mspt: 0.4, tps: null })
+      await route.fulfill({ response, json })
+    })
+    await page.goto('/dashboard')
+    for (const width of [320, 1440]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 900 })
+      await expect(page.getByRole('radiogroup', { name: '仪表盘视图' })).toHaveCount(
+        width === 320 ? 1 : 0,
+      )
+      const summary = page.getByRole('region', { name: '服务器概况' })
+      await expect(summary.getByText('每刻 0.4 ms')).toBeInViewport()
+      await expect(summary.getByText('TPS 暂无读数')).toBeInViewport()
+      await expect(summary.getByText('健康', { exact: true })).toHaveCount(0)
+    }
+  })
+
+  test('手机停服：启动直达，读数不冒充在线', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await setupConnection(page)
+    await page.setExtraHTTPHeaders({
+      'x-mock-ws-group': 'dashboard',
+      'x-mock-instance-running': 'false',
+    })
+    await page.goto('/dashboard')
+    await expect(page.getByRole('button', { name: '启动', exact: true })).toBeEnabled()
+    const overview = page.getByRole('region', { name: '服务器概况' })
+    await expect(overview.getByText('TPS 暂无读数')).toBeInViewport()
+    await expect(overview.getByText('服务器已停止，暂无玩家数据')).toBeInViewport()
+    await expect(overview.getByText('0/20')).toHaveCount(0)
+  })
+
+  test('仪表盘内容区 768px 临界宽度两侧切换视图，桌面仍可同时读日志和三项指标', async ({
+    page,
+  }) => {
+    await setupConnection(page)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/dashboard')
+    const views = page.getByRole('radiogroup', { name: '仪表盘视图' })
+    const overview = page.getByRole('region', { name: '服务器概况' })
+    const width = () =>
+      page.getByTestId('dashboard-page').evaluate((parent) => {
+        const styles = getComputedStyle(parent)
+        return parent.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight)
+      })
+    for (const target of [767, 768, 769, 767]) {
+      await page.setViewportSize({ width: target + 240, height: 900 })
+      const delta = target - (await width())
+      if (delta) await page.setViewportSize({ width: target + 240 + delta, height: 900 })
+      await expect.poll(width).toBe(target)
+      await expect(views).toHaveCount(target < 768 ? 1 : 0)
+      await expect(page.getByTestId('server-terminal')).toBeVisible({ visible: target >= 768 })
+      if (target >= 768) {
+        const tops = await overview
+          .getByRole('heading')
+          .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().y)))
+        expect(tops).toHaveLength(3)
+        expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(5)
+      }
+    }
+  })
+
   for (const startupState of ['starting', 'unknown'] as const) {
     test(`排障自检按 ${startupState} 判定，不把 RCON 配置当成已连通`, async ({ page }) => {
       await setupConnection(page)
@@ -110,24 +271,25 @@ test.describe('仪表盘', () => {
     })
   }
 
-  test('统计卡渲染：顶部三卡 + 右栏面板三分区 + 健康标签 + 实时数据', async ({ page }) => {
+  test('服务器概况和右栏运维分区各自呈现就绪状态、读数与操作', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/dashboard')
-    // 顶部三卡 + 右栏三分区标题
     for (const title of [
       '在线玩家',
-      '资源使用',
-      '服务器信息',
+      '整机资源',
+      '运行状态',
       'MC 时钟 · 世界控制',
       '最近备份',
       '公告发送',
     ]) {
       await expect(page.getByText(title).first()).toBeVisible()
     }
-    // 健康标签与实时数据
-    await expect(page.getByText('健康')).toBeVisible()
+    const overview = page.getByRole('region', { name: '服务器概况' })
+    await expect(page.getByRole('status', { name: '服务器就绪状态' })).toHaveText('已就绪')
+    await expect(overview.getByRole('heading')).toHaveCount(3)
+    await expect(overview.getByText('健康')).toBeVisible()
     await expect(page.getByText('20.0')).toBeVisible()
-    // v2 大数/小数分层：外层 span 完整文本为「在线/上限」整体，断言合并串
+    // 在线人数和上限以不同字号呈现，断言完整读数。
     await expect(page.getByText('3/20', { exact: true })).toBeVisible()
     await expect(page.getByText('OP 1/3')).toBeVisible()
     await expect(page.getByText('2h 0m')).toBeVisible()
@@ -135,18 +297,36 @@ test.describe('仪表盘', () => {
     await expect(page.getByText('第 42 天')).toBeVisible()
   })
 
-  test('标题层级与关键数字档：数据卡标签 14px/w500/muted、区块卡标题 18px/w600/default、卡级大数 30px', async ({
-    page,
-  }) => {
+  test('侧栏返回保留玩家筛选，仪表盘「查看全部玩家」明确清除筛选', async ({ page }) => {
     await setupConnection(page)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/players')
+    const search = page.getByRole('textbox', { name: '搜索玩家' })
+    const rows = page.getByRole('checkbox', { name: /^选择 / })
+    const dashboard = page.getByRole('link', { name: '仪表盘' })
+    await search.fill('charlie')
+    await expect(rows).toHaveCount(1)
+    await dashboard.click()
+    await expect(page.getByRole('button', { name: '查看全部玩家' })).toBeVisible()
+    await page.getByRole('link', { name: '玩家', exact: true }).click()
+    await expect(search).toHaveValue('charlie')
+    await dashboard.click()
+    await page.getByRole('button', { name: '查看全部玩家' }).click()
+    await expect(search).toHaveValue('')
+    await expect(rows).toHaveCount(5)
+  })
+
+  test('数据卡标签、区块标题与关键数字层级可区分', async ({ page }) => {
+    await setupConnection(page)
+    await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/dashboard')
     const styleOf = (locator: Locator, prop: string) =>
       locator.evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop)
     const fontSizeOf = (locator: Locator) => styleOf(locator, 'font-size')
     // 同屏两级标题可辨：数据卡（KPI）标签行留正文档，真区块标题占标题档
-    await expect(page.getByRole('heading', { name: '资源使用' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '整机资源' })).toBeVisible()
     await expect(page.getByRole('heading', { name: '最近备份' })).toBeVisible()
-    const label = page.getByRole('heading', { name: '资源使用' })
+    const label = page.getByRole('heading', { name: '整机资源' })
     const heading = page.getByRole('heading', { name: '最近备份' })
     expect(await fontSizeOf(label)).toBe('14px')
     expect(await fontSizeOf(heading)).toBe('18px')
@@ -159,8 +339,127 @@ test.describe('仪表盘', () => {
     expect(await styleOf(label, 'color')).not.toBe(bodyColor)
     // 关键数字走数字档 display（30px），单位/后缀留在小档
     expect(await fontSizeOf(page.getByText('20.0'))).toBe('30px')
-    expect(await fontSizeOf(page.getByText('2h 0m'))).toBe('30px')
+    expect(await fontSizeOf(page.getByText('3/20', { exact: true }))).toBe('30px')
+    expect(await fontSizeOf(page.getByText('2h 0m'))).toBe('12px')
     expect(await fontSizeOf(page.getByText('TPS', { exact: true }))).toBe('18px')
+  })
+
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ] as const) {
+    test(`${width}px：字体迟到仍能阅读日志，终端留足首屏空间`, async ({ page }) => {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await setupConnection(page)
+      const rows = page.getByTestId('xterm-container').locator('.xterm-rows')
+      // xterm 在 open 时缓存字宽。固定字体晚于首次测量，才能复现慢加载时一行只用半屏的问题。
+      await page.route(/JetBrainsMono-Regular[^/]*\.woff2/, async (route) => {
+        await rows.waitFor({ state: 'attached' })
+        await route.continue()
+      })
+      await page.goto('/dashboard')
+      await expect(page.getByText('3/20', { exact: true })).toBeVisible()
+      if (width === 390) await page.getByRole('radio', { name: '终端与命令' }).click()
+      await expect(page.getByRole('link', { name: '看诊断' })).toBeVisible()
+      await expect(page.getByLabel('服务器命令输入')).toBeEnabled()
+      await expect(rows).toContainText('Server thread')
+      await page.evaluate(() => document.fonts.ready)
+      await expect(rows).toHaveCSS('font-family', /JetBrains Mono/)
+      // 量 xterm 渲染行与裁剪面、视口的交集，不能只量带工具条的外盒。
+      const visible = await rows.evaluate((el) => {
+        const area = el.closest('[data-testid="xterm-container"]')!.getBoundingClientRect()
+        const box = el.getBoundingClientRect()
+        const top = Math.max(0, box.top, area.top)
+        return {
+          top,
+          height: Math.min(window.innerHeight, box.bottom, area.bottom) - top,
+          columns: Math.max(...Array.from(el.children, (row) => row.textContent?.length ?? 0)),
+        }
+      })
+      if (width === 1440) {
+        expect(visible.height).toBeGreaterThanOrEqual(340)
+      } else {
+        expect(visible.top).toBeLessThanOrEqual(310)
+        expect(visible.height).toBeGreaterThanOrEqual(340)
+        // mock 的长英文日志足以铺满一行；fallback 字宽残留时实测只有 28 列。
+        expect(visible.columns).toBeGreaterThanOrEqual(40)
+      }
+    })
+  }
+
+  test('390px：跨行告警全文可见，换行不能裁掉延迟数值', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    const warning =
+      "[21:08:40] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2240ms behind"
+    await page.route('**/api/v1/instances/e2e-demo/logs?*', async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), data: [{ text: warning, type: 'stdout' }] },
+      })
+    })
+    await page.goto('/dashboard')
+    await page.getByRole('radio', { name: '终端与命令' }).click()
+    const rows = page.getByTestId('xterm-container').locator('.xterm-rows')
+    await expect(rows).toContainText('2240ms')
+    await page.evaluate(() => document.fonts.ready)
+    const content = await rows.evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      return [...el.children]
+        .filter((row) => row.textContent?.trim())
+        .map((row) => {
+          const range = document.createRange()
+          range.selectNodeContents(row)
+          const text = range.getBoundingClientRect()
+          return { text: row.textContent, overflow: Math.round(text.right - box.right) }
+        })
+    })
+    expect(
+      content
+        .map((row) => row.text)
+        .join('')
+        .replace(/\s/g, ''),
+    ).toBe(warning.replace(/\s/g, ''))
+    for (const row of content) expect(row.overflow, JSON.stringify(content)).toBeLessThanOrEqual(1)
+  })
+
+  test('日志达到 2000 条后继续推送，终端和读屏同步更新，清屏后仅保留新日志', async ({ page }) => {
+    await setupConnection(page)
+    let socket: WebSocketRoute | undefined
+    await page.routeWebSocket('/ws', (route) => {
+      route.connectToServer()
+      socket = route
+    })
+    // 一次预装满缓冲，避免每轮测试都通过浏览器协议逐条发送两千帧。
+    await page.route('**/api/v1/instances/e2e-demo/logs?*', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      const data = Array.from({ length: 2000 }, (_, i) => ({
+        text: `日志-${i + 1}`,
+        type: 'stdout',
+      }))
+      await route.fulfill({ response, json: { ...body, data } })
+    })
+    await page.goto('/dashboard')
+    const rows = page.getByTestId('xterm-container').locator('.xterm-rows')
+    const mirror = page.getByTestId('sr-live-mirror')
+    await expect(rows).toContainText('日志-2000')
+    const push = (text: string) => {
+      if (!socket) throw new Error('未捕获仪表盘的实时连接')
+      socket.send(
+        JSON.stringify({ type: 'log', instanceId: 'e2e-demo', data: { type: 'stdout', text } }),
+      )
+    }
+    push('实时日志-2001')
+    await expect(rows).toContainText('实时日志-2001')
+    await expect(mirror).toContainText('实时日志-2001')
+    await page.getByRole('button', { name: '清空终端' }).click()
+    push('清屏后首条')
+    await expect(rows).toContainText('清屏后首条')
+    await expect(rows).not.toContainText('实时日志-2001')
+    await expect(mirror).toHaveText('清屏后首条')
   })
 
   test('最近备份卡：渲染备份行与状态徽章，「全部」跳转备份页', async ({ page }) => {
@@ -181,6 +480,7 @@ test.describe('仪表盘', () => {
   test('MC 时钟·世界控制：天气/时间按钮点击即发命令', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/dashboard')
+    await page.getByRole('button', { name: '天气与时间' }).click()
     // 天气/时间是互斥单选组（role=radio + aria-checked），非按钮
     await expect(page.getByRole('radio', { name: '晴天' })).toHaveAttribute('aria-checked', 'true')
     // 成功反馈已静默（终端回显为反馈源），以命令请求实际发出为断言信号
@@ -271,7 +571,7 @@ test.describe('仪表盘', () => {
     await page.goto('/dashboard')
     await expect(page.getByLabel('服务器命令输入')).toBeEnabled({ timeout: 15_000 })
 
-    const preset = 'tp @a 0 100 0'
+    const preset = 'list'
     // 常态：chip 主体 + 播放键，没有编辑/删除
     await expect(page.getByRole('button', { name: preset, exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: `发送 ${preset}` })).toBeVisible()
@@ -357,25 +657,16 @@ test.describe('仪表盘', () => {
   // 并顺带验证点进去落在帮助页的排障标签上（帮助页自身暂无 spec，这条是它唯一的 e2e 覆盖）
   test('崩溃指引条：崩过时给一句指引，点「看诊断」落在帮助页排障', async ({ page }) => {
     await setupConnection(page)
-    // 满档需要终端卡容器 ≥750px（窄容器下整条不渲染，见另一条用例）：这里显式给宽视口
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/dashboard')
 
-    const pointer = page.getByText(/崩过一次/)
+    const pointer = page.getByText(/前 · 崩溃报告/)
     await expect(pointer).toBeVisible()
 
-    // 承重的是下面三条 CSS 断言：这句指引折在**固定 h-10、不换行**的工具条里，靠 `truncate`
-    // （overflow hidden + text-overflow ellipsis + white-space nowrap）把「相对时间 + 崩溃报告
-    // 类型 [+ 词条标题]」压成一行；去掉它，文案一变长就会换行并溢出到右侧图标按钮上（实测
-    // 375/480 下点「看诊断」落到「显示 JVM 警告」就是这个形态），而工具条高度固定 ⇒ 首屏高度
-    // 那条断言抓不到这类溢出。（变异已验证：去掉 truncate ⇒ 本条转红。）
+    // 动态词条标题可能很长，单行截断不能遮住相邻入口。
     await expect(pointer).toHaveCSS('white-space', 'nowrap')
     await expect(pointer).toHaveCSS('text-overflow', 'ellipsis')
     await expect(pointer).toHaveCSS('overflow-x', 'hidden')
-    // ⚠️ 以下三条几何断言是**防御性预留**：当前夹具的指引仅 13 字（`4天前崩过一次（崩溃报告）`，
-    // diagnosis 未命中词条 ⇒ 不含标题），1440 视口下本来就不换行 ⇒ 去掉 truncate 也不会让它们转红
-    // （独立审查静态核算所得，未实跑 e2e）。它们挡的是「文案变长后越界」这一未来形态，不要把它们
-    // 当作「不越界已锁」的证据。
     const toolbarBox = (await page.getByTestId('terminal-toolbar').boundingBox())!
     const pointerBox = (await pointer.boundingBox())!
     const linkBox = (await page.getByRole('link', { name: '看诊断' }).boundingBox())!
@@ -392,25 +683,14 @@ test.describe('仪表盘', () => {
     await expect(page.getByRole('heading', { name: '自检' })).toBeVisible()
   })
 
-  // 工具条固定 h-10 且不换行：空间不够时内联提示会溢出到右侧图标按钮**底下**——实测
-  // 375/480 下点「看诊断」落到「显示 JVM 警告」，静默切开了过滤器。故窄容器下整条不渲染
-  // （见 crash-report-card.tsx 的 @[750px]；插槽侧 server-terminal.tsx 不替它定档），
-  // 这条锁住「要么不渲染、要么真的点得到」
   for (const width of [375, 480, 768]) {
-    test(`崩溃指引条：${width}px 下要么不渲染，要么「看诊断」真的点得到`, async ({ page }) => {
+    test(`崩溃指引条：${width}px 下「看诊断」可点且不误触日志工具`, async ({ page }) => {
       await setupConnection(page)
       await page.setViewportSize({ width, height: 812 })
       await page.goto('/dashboard')
-      await expect(page.getByTestId('server-terminal')).toBeVisible()
-
-      const link = page.getByRole('link', { name: '看诊断' })
-      if (await link.isVisible()) {
-        // Playwright 的 click 自带命中检测：被别的元素盖住会失败，正是要拦的形态
-        await link.click()
-        await expect(page).toHaveURL(/\/help$/)
-      } else {
-        await expect(link).toBeHidden()
-      }
+      await page.getByRole('radio', { name: '终端与命令' }).click()
+      await page.getByRole('link', { name: '看诊断' }).click()
+      await expect(page).toHaveURL(/\/help$/)
     })
   }
 
@@ -432,7 +712,7 @@ test.describe('仪表盘', () => {
     await page.goto('/dashboard')
 
     await expect(page.getByText('MC 时钟 · 世界控制').first()).toBeVisible()
-    await expect(page.getByText(/崩过一次/)).toHaveCount(0)
+    await expect(page.getByText(/前 · 崩溃报告/)).toHaveCount(0)
   })
 
   test('顶栏状态点：WS 连接后显示已连接', async ({ page }) => {
@@ -503,7 +783,6 @@ test.describe('仪表盘', () => {
   })
   test('性能诊断 Sheet：从崩溃指引条的「查卡顿」打开，出一句结论', async ({ page }) => {
     await setupConnection(page)
-    // 指引条在工具条里，满档需要终端卡容器 ≥750px
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/dashboard')
 
@@ -548,14 +827,8 @@ test.describe('仪表盘', () => {
     await setupConnection(page)
     await page.setViewportSize({ width: 375, height: 812 })
     await page.goto('/dashboard')
-
-    // 窄屏下崩溃指引条整条不渲染（见另一组用例），改从服务器卡的操作菜单进入
-    await page.goto('/instances')
-    await page
-      .getByRole('button', { name: /操作菜单/ })
-      .first()
-      .click()
-    await page.getByRole('menuitem', { name: '性能体检' }).click()
+    await page.getByRole('radio', { name: '终端与命令' }).click()
+    await page.getByRole('button', { name: '查卡顿' }).click()
 
     const sheet = page.getByRole('dialog')
     await expect(sheet).toBeVisible()

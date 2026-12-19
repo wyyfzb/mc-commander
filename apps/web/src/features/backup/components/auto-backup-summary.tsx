@@ -25,7 +25,7 @@ export function AutoBackupSummary({ instanceId }: { instanceId: string | null })
   // 加载：占位高度与结果态同高，避免内容到达时页面跳动
   if (tasksQuery.isLoading) {
     return (
-      <div className="flex items-center gap-2 rounded-mcs-sm border border-mcs-border-subtle px-2.5 py-1.5">
+      <div className="flex items-center gap-2 px-1 py-1.5">
         <Skeleton className="size-3.5 rounded-mcs-xs" />
         <Skeleton className="h-3 w-48 rounded-mcs-xs" />
       </div>
@@ -33,7 +33,7 @@ export function AutoBackupSummary({ instanceId }: { instanceId: string | null })
   }
 
   // 读取失败：说「读不到」并给重试，**不降级成「未配置」**
-  if (tasksQuery.isError) {
+  if (tasksQuery.isError || tasksQuery.isPaused) {
     return (
       <NoticeBanner variant="warning" icon={TriangleAlert} role="alert">
         自动备份状态读取失败，无法确认是否已配置　
@@ -55,7 +55,7 @@ export function AutoBackupSummary({ instanceId }: { instanceId: string | null })
     return (
       <SummaryShell>
         <CalendarClock className="size-3.5 shrink-0 text-mcs-text-muted" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-mcs-xs text-mcs-text-muted">
+        <span className="min-w-0 flex-1 break-words text-mcs-xs text-mcs-text-muted">
           还没设置自动备份
         </span>
         <SummaryLink />
@@ -70,7 +70,7 @@ export function AutoBackupSummary({ instanceId }: { instanceId: string | null })
   return (
     <SummaryShell>
       <CalendarClock className="size-3.5 shrink-0 text-mcs-text-muted" aria-hidden />
-      <span className="min-w-0 flex-1 truncate text-mcs-xs text-mcs-text-muted">
+      <span className="min-w-0 flex-1 break-words text-mcs-xs text-mcs-text-muted">
         {enabled.length === 0 ? (
           // 全部停用 ≠ 没配置：任务还在，只是关着，用户回去打开即可
           <>自动备份已关闭（{backupTasks.length} 条任务均已停用）</>
@@ -90,7 +90,7 @@ export function AutoBackupSummary({ instanceId }: { instanceId: string | null })
       </span>
       {enabled.length > 1 && (
         // 多条启用的 backup 任务会各自触发保留策略清理，互相淘汰历史快照
-        <StatusPill tone="warning" className="text-mcs-2xs">
+        <StatusPill tone="warning" className="text-mcs-xs">
           {enabled.length} 条启用中
         </StatusPill>
       )}
@@ -100,11 +100,7 @@ export function AutoBackupSummary({ instanceId }: { instanceId: string | null })
 }
 
 function SummaryShell({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="flex items-center gap-2 rounded-mcs-sm border border-mcs-border-subtle px-2.5 py-1.5">
-      {children}
-    </div>
-  )
+  return <div className="flex flex-wrap items-center gap-2 px-1 py-1">{children}</div>
 }
 
 function SummaryLink() {

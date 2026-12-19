@@ -25,9 +25,7 @@ describe('AboutPanel 应用信息与版本', () => {
     renderPanel()
     expect(screen.getByRole('heading', { name: 'MC Commander', level: 3 })).toBeInTheDocument()
     expect(screen.getByText('自托管 Minecraft 服务器管理客户端')).toBeInTheDocument()
-    const badge = screen.getByText(new RegExp(`^v${APP_VERSION}$`))
-    expect(badge).toBeInTheDocument()
-    expect(badge.classList.contains('font-mono')).toBe(true)
+    expect(screen.getByText(`v${APP_VERSION}`)).toBeVisible()
   })
 })
 

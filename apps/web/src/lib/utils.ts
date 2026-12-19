@@ -13,6 +13,8 @@ const MCS_FONT_SIZE_SUFFIXES = [
   'mcs-md',
   'mcs-lg',
   'mcs-xl',
+  'mcs-access',
+  'mcs-brand',
   'mcs-display',
 ]
 

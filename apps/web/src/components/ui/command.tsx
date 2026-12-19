@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { INPUT_TEXT } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon } from '@/components/ui/input-group'
 import { SearchIcon, CheckIcon } from 'lucide-react'
 
@@ -28,7 +29,7 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
 /** 键位徽标（面板 footer 指引用；与顶栏 kbd 同语言） */
 function Kbd({ children }: { children: React.ReactNode }) {
   return (
-    <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-mcs-border-default bg-mcs-bg-default px-1 font-mono text-mcs-2xs font-medium text-mcs-text-muted">
+    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-mcs-xs border border-mcs-border-container bg-mcs-bg-secondary px-1 font-mono text-mcs-xs font-medium text-mcs-text-default">
       {children}
     </kbd>
   )
@@ -64,7 +65,7 @@ function CommandDialog({
       >
         {children}
         {/* 键盘指引 footer：↑↓/↵/Esc 是面板的全部交互键，常驻外显省去猜测 */}
-        <div className="flex items-center gap-4 border-t px-3 py-2 text-mcs-2xs text-mcs-text-muted">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-3 py-2 text-mcs-xs text-mcs-text-muted">
           <span className="flex items-center gap-1">
             <Kbd>↑</Kbd>
             <Kbd>↓</Kbd>
@@ -92,20 +93,17 @@ function CommandInput({
     /* 左右缘与列表项对齐：Command 根 p-1（4px）+ 这里 mx-1 共 8px。
        w-auto 让宽度按含外距的盒子算，右缘才与左缘同得内距 */
     <InputGroup className="mx-1 mt-1 w-auto">
-      {/* 必须挂 InputGroup 的控制槽位（input-group-control）：基座的焦点配方
-          `has-[[data-slot=input-group-control]:focus-visible]:border-ring ring-2`
-          与 border/bg 归一都按该 slot 生效。挂别的 slot 名匹配不到，就得在此手写
-          内层 focus ring——它会在外框里再画出第二个方框（一个输入框看着套了多层） */}
       <CommandPrimitive.Input
         data-slot="input-group-control"
         className={cn(
-          'w-full bg-transparent text-sm outline-none disabled:cursor-not-allowed disabled:opacity-50',
+          INPUT_TEXT,
+          'h-full min-w-0 flex-1 bg-transparent pr-2.5 disabled:cursor-not-allowed disabled:text-mcs-text-muted',
           className,
         )}
         {...props}
       />
       <InputGroupAddon>
-        <SearchIcon className="size-4 shrink-0 opacity-50" />
+        <SearchIcon className="size-4 shrink-0" />
       </InputGroupAddon>
     </InputGroup>
   )
@@ -131,7 +129,7 @@ function CommandEmpty({
   return (
     <CommandPrimitive.Empty
       data-slot="command-empty"
-      className={cn('py-6 text-center text-sm', className)}
+      className={cn('py-6 text-center text-mcs-sm', className)}
       {...props}
     />
   )
@@ -145,7 +143,7 @@ function CommandGroup({
     <CommandPrimitive.Group
       data-slot="command-group"
       className={cn(
-        'overflow-hidden p-1 text-foreground **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground',
+        'overflow-hidden p-1 text-foreground **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:py-1.5 **:[[cmdk-group-heading]]:text-mcs-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground',
         className,
       )}
       {...props}
@@ -175,7 +173,7 @@ function CommandItem({
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none in-data-[slot=dialog-content]:rounded-lg! data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-mcs-accent-bg-subtle data-selected:text-mcs-accent-fg data-selected:outline-2 data-selected:-outline-offset-2 data-selected:outline-mcs-focus-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-mcs-accent-fg",
+        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-mcs-sm select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-mcs-accent-bg-subtle data-selected:text-mcs-accent-fg data-selected:outline-2 data-selected:-outline-offset-2 data-selected:outline-mcs-focus-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-mcs-accent-fg",
         className,
       )}
       {...props}
@@ -191,7 +189,7 @@ function CommandShortcut({ className, ...props }: React.ComponentProps<'span'>) 
     <span
       data-slot="command-shortcut"
       className={cn(
-        'ml-auto text-xs tracking-widest text-muted-foreground group-data-selected/command-item:text-mcs-accent-fg',
+        'ml-auto text-mcs-xs tracking-widest text-muted-foreground group-data-selected/command-item:text-mcs-accent-fg',
         className,
       )}
       {...props}

@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, beforeAll, afterAll, afterEach } from 'vitest'
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, within, waitFor } from '@testing-library/react'
+import { mockInstanceStatus } from '@tests/support/handlers'
+import { queryKeys } from '@/api/queries'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { HttpResponse, http } from 'msw'
@@ -50,13 +52,19 @@ function renderShell(initialPath = '/dashboard') {
     { initialEntries: [initialPath] },
   )
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={qc}>
       <TooltipProvider>
         <RouterProvider router={router} />
       </TooltipProvider>
     </QueryClientProvider>,
   )
+  return qc
+}
+
+async function rememberInstance(instanceId: string) {
+  localStorage.setItem('mcs-server', JSON.stringify({ state: { instanceId }, version: 0 }))
+  await useServerStore.persist.rehydrate()
 }
 
 describe('AppShell', () => {
@@ -75,6 +83,7 @@ describe('AppShell', () => {
       status: null,
       systemStats: null,
       instanceId: null,
+      pendingInstanceId: null,
       socketConnected: false,
       lastStatusEvent: null,
     })
@@ -82,8 +91,7 @@ describe('AppShell', () => {
 
   it('渲染品牌、顶栏元素与侧栏导航', () => {
     renderShell()
-    // 桌面侧栏 + 移动抽屉各渲染一份品牌（jsdom 无 md: 断点样式，两者都在 DOM）
-    expect(screen.getAllByText('MC Commander').length).toBeGreaterThan(0)
+    expect(screen.getByText('MC Commander')).toBeInTheDocument()
     // 侧栏导航项（testing-library 的名称按整串匹配，「服务器」与「服务器总览」互不干扰）
     for (const label of [
       '仪表盘',
@@ -154,14 +162,11 @@ describe('AppShell', () => {
   })
 
   it('移动抽屉恒按展开态渲染：桌面「收起」态不渗入抽屉（窄屏拖动回归）', () => {
-    // 桌面收起 + 抽屉打开（关闭态抽屉 aria-hidden，role 查询取不到）
-    useUiStore.setState({ sidebarCollapsed: true, mobileNavOpen: true })
+    useUiStore.setState({ sidebarCollapsed: true })
     renderShell()
-    // 桌面侧栏确实处于收起态（这条保证下面断言测的是渗漏、不是状态没切成功）
     expect(screen.getByRole('complementary', { name: '主导航' })).toHaveClass('w-14')
-
-    // 抽屉是 256px 浮层、不占布局宽 ⇒ 没有「收起」语义：链接带文字而非图标化
-    const drawer = screen.getByRole('complementary', { name: '主导航（移动端）' })
+    fireEvent.click(screen.getByRole('button', { name: '打开导航菜单' }))
+    const drawer = screen.getByRole('dialog', { name: '主导航（移动端）' })
     const link = within(drawer).getByRole('link', { name: '仪表盘' })
     expect(link).toHaveClass('px-2.5')
     expect(link).not.toHaveClass('justify-center')
@@ -175,13 +180,31 @@ describe('AppShell', () => {
     expect(within(drawer).queryByRole('button', { name: /侧栏/ })).toBeNull()
   })
 
-  // 服务器自动选择的两个方向：已选项有效时必须**保留**（以前刷新后一律跳回
-  // 列表第一个，用户会对着错误的服务器操作），失效时才回落到第一个。
   describe('服务器自动选择', () => {
     function readyWith(instances: Array<{ id: string; name: string }>) {
       useConnectionStore.setState({ baseUrl: '', apiKey: 'test-key', status: 'ready' })
       server.use(http.get('*/api/v1/instances', () => instancesOk(instances)))
     }
+
+    it('直达玩家页：详情驱动全局告警与服务器操作，恢复连接后撤下告警', async () => {
+      readyWith([mockInstanceStatus])
+      const offline = {
+        ...mockInstanceStatus,
+        capabilities: { ...mockInstanceStatus.capabilities, rcon: false },
+      }
+      server.use(
+        http.get('*/api/v1/instances/demo', () => instancesOk(offline)),
+        http.get('*/api/v1/instances/demo/players', () => instancesOk([])),
+      )
+      const qc = renderShell('/players')
+      expect(await screen.findByText('RCON 未连接')).toBeInTheDocument()
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+      expect(await screen.findByRole('option', { name: /重启服务器 · 演示服务器/ })).toBeVisible()
+      act(() => {
+        qc.setQueryData(queryKeys.instance('demo'), mockInstanceStatus)
+      })
+      await waitFor(() => expect(screen.queryByText('RCON 未连接')).not.toBeInTheDocument())
+    })
 
     it('已选服务器仍在列表里：保留该选择，不跳回第一个', async () => {
       // 列表顺序 = 创建时间倒序 ⇒ [0] 是「最新创建」的那个，正是以前会跳过去的位置
@@ -223,13 +246,60 @@ describe('AppShell', () => {
       })
     })
 
-    it('列表为空：不选择（也不报错）', async () => {
+    it('记住的服务器待列表确认，失败可重试且不会丢失选择', async () => {
+      await rememberInstance('chosen')
+      readyWith([
+        { id: 'newest', name: '最新服务器' },
+        { id: 'chosen', name: '我选的那个' },
+      ])
+      server.use(http.get('*/api/v1/instances', () => HttpResponse.error(), { once: true }))
+      renderShell('/players')
+      const page = within(screen.getByRole('main'))
+      expect(await page.findByText('服务器列表加载失败')).toBeInTheDocument()
+      act(() => useServerStore.getState().setSocketConnected(true))
+      expect(JSON.parse(localStorage.getItem('mcs-server')!).state.instanceId).toBe('chosen')
+      fireEvent.click(page.getByRole('button', { name: '重试' }))
+      await waitFor(() => expect(useServerStore.getState().instanceId).toBe('chosen'))
+    })
+
+    it('持久化选择已失效且列表为空：不请求旧服务器，清空记忆并显示部署入口', async () => {
+      await rememberInstance('ghost')
       readyWith([])
-      useServerStore.setState({ instanceId: null })
-      renderShell()
-      // 给足一拍确认没有副作用
-      await new Promise((r) => setTimeout(r, 50))
-      expect(useServerStore.getState().instanceId).toBeNull()
+      const queries = renderShell('/players')
+      const page = within(screen.getByRole('main'))
+      expect(await page.findByRole('button', { name: '部署新服务器' })).toBeVisible()
+      await waitFor(() =>
+        expect(JSON.parse(localStorage.getItem('mcs-server')!).state.instanceId).toBeNull(),
+      )
+      expect(queries.getQueryState(queryKeys.instance('ghost'))).toBeUndefined()
+      expect(queries.getQueryState(queryKeys.players('ghost'))).toBeUndefined()
+    })
+
+    it('空列表正在刷新：旧缓存不能清掉刚选中的服务器', async () => {
+      readyWith([])
+      const qc = renderShell('/players')
+      await screen.findByRole('button', { name: '部署新服务器' })
+      server.use(http.get('*/api/v1/instances', () => new Promise<Response>(() => {})))
+      act(() => {
+        void qc.refetchQueries({ queryKey: queryKeys.instances(), exact: true })
+        useServerStore.getState().setInstanceId('fresh')
+      })
+      expect(useServerStore.getState().instanceId).toBe('fresh')
+    })
+
+    it('已选中的最后一台服务器消失：收回操作和详情', async () => {
+      readyWith([mockInstanceStatus])
+      server.use(http.get('*/api/v1/instances/demo', () => instancesOk(mockInstanceStatus)))
+      const qc = renderShell('/players')
+      await waitFor(() => expect(useServerStore.getState().status?.id).toBe('demo'))
+      server.use(http.get('*/api/v1/instances', () => instancesOk([])))
+      await act(() => qc.refetchQueries({ queryKey: queryKeys.instances(), exact: true }))
+      const page = within(screen.getByRole('main'))
+      expect(await page.findByRole('button', { name: '部署新服务器' })).toBeVisible()
+      expect(useServerStore.getState().status).toBeNull()
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+      await screen.findByRole('option', { name: /仪表盘/ })
+      expect(screen.queryByRole('option', { name: /重启服务器|gamemode/ })).not.toBeInTheDocument()
     })
   })
 })

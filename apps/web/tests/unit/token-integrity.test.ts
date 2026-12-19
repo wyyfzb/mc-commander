@@ -200,14 +200,7 @@ function builtCssOf(distDir: string): string[] {
     .map((name) => readFileSync(join(assetsDir, name), 'utf-8'))
 }
 
-/**
- * 字号档位与配对行高：档位清单以 semantic.css 为事实源、@theme 注册以
- * index.css 为事实源，两处必须一一对应——漏一处就退回「小档吃正文 1.6 / 行高被字号类吞掉」
- * 的老毛病。行高值本身也断言（只断言「有配对」挡不住把 md 的 1.5 改成 1.9 这类静默漂移）。
- * 16px（旧 md）与 24px（旧 2xl）两档已删，末条的零消费断言是该决定的静态防线：
- * 档名拼接写出（避免自身的字面量被算成消费点），并覆盖产物 CSS——只查源码挡不住
- * 构建产物里残留的 `.text-mcs-2xl` 规则。
- */
+/** 行高遗漏时小字会继承正文 1.6；检查字号角色和实际注册值的对应关系。 */
 describe('字号档位与配对行高', () => {
   const indexCss = readCss('index.css')
   const semanticCss = readCss('styles/tokens/semantic.css')
@@ -215,8 +208,7 @@ describe('字号档位与配对行高', () => {
   const tierPx = new Map(
     [...semanticCss.matchAll(FONT_SIZE_DECL)].map((m) => [m[1]!, m[2]!.trim()]),
   )
-  /** 6 个文字档；display 是非文字数字档，不占文字档位 */
-  const TEXT_TIERS = ['2xs', 'xs', 'sm', 'md', 'lg', 'xl']
+  const TEXT_TIERS = ['2xs', 'xs', 'sm', 'md', 'lg', 'xl', 'access', 'brand']
   /** 逐档期望行高：sm 是唯一走正文基准 1.6 的档（同尺寸的 md 靠收紧到 1.5 作强调正文） */
   const EXPECTED_LINE_HEIGHT: Record<string, number> = {
     '2xs': 1.5,
@@ -225,6 +217,8 @@ describe('字号档位与配对行高', () => {
     md: 1.5,
     lg: 1.4,
     xl: 1.3,
+    access: 1.25,
+    brand: 1.15,
   }
   /** semantic.css 的数值型 token（行高可能声明成 var(--mcs-line-height-body)） */
   const semanticNumber = (name: string): number | null => {
@@ -242,7 +236,7 @@ describe('字号档位与配对行高', () => {
     return varRef ? semanticNumber(varRef[1]!) : Number(value)
   }
 
-  it('文字档 6 档 + 数字档 1 档，6 个文字档逐一配对行高', () => {
+  it('工作区与独立入口的文字档均配对行高，数字档单独控制', () => {
     expect([...tierPx.keys()]).toEqual([...TEXT_TIERS, 'display'])
     for (const tier of TEXT_TIERS) {
       // 类名拼出来断言：写成模板串会被门禁的动态类名前缀规则（模板串拼类名静默无效果）拦下
@@ -262,48 +256,27 @@ describe('字号档位与配对行高', () => {
     expect(semanticNumber('--mcs-line-height-body')).toBe(EXPECTED_LINE_HEIGHT.sm)
   })
 
-  it('16px / 24px 两档已删，两个 14px 档同尺寸不同语义', () => {
-    expect([...tierPx.keys()]).not.toContain('2xl')
-    expect([...tierPx.values()]).not.toContain('16px')
-    expect([...tierPx.values()]).not.toContain('24px')
+  it('表单任务标题强于工作区页头，正文与数字档保持独立', () => {
     expect(tierPx.get('sm')).toBe('14px')
     expect(tierPx.get('md')).toBe('14px')
     expect(tierPx.get('xl')).toBe('22px')
+    expect(Number.parseFloat(tierPx.get('access')!)).toBeGreaterThan(
+      Number.parseFloat(tierPx.get('xl')!),
+    )
     expect(tierPx.get('display')).toBe('30px')
   })
 
-  it('已删档位在全仓零消费（src / e2e / scripts 与产物 CSS）', () => {
-    const needles = ['mcs-' + '2xl', 'font-size-' + '2xl']
-    const hits: string[] = []
-    const walk = (dir: string): void => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (['node_modules', 'dist', 'tests'].includes(entry.name)) continue
-        const full = join(dir, entry.name)
-        if (entry.isDirectory()) {
-          walk(full)
-          continue
-        }
-        if (!/\.(tsx?|mjs|css)$/.test(entry.name)) continue
-        const content = readFileSync(full, 'utf-8')
-        if (needles.some((n) => content.includes(n))) hits.push(relative(srcDir, full))
+  it('文字与数字字号均有对应的语义来源，未注册的尺寸不进入产物', () => {
+    const registered = [
+      ...indexCss.matchAll(/--text-mcs-([\w-]+)\s*:\s*var\(--mcs-font-size-([\w-]+)\)/g),
+    ]
+    expect(registered.map(([, name, source]) => [name, source])).toEqual(
+      [...tierPx.keys()].map((name) => [name, name]),
+    )
+    for (const css of builtCssOf(join(srcDir, '..', 'dist'))) {
+      for (const [, name] of css.matchAll(/font-size:\s*var\(--mcs-font-size-([\w-]+)\)/g)) {
+        expect(tierPx.has(name!), '产物引用了无定义的字号：' + name).toBe(true)
       }
-    }
-    walk(join(srcDir, '..'))
-    expect(hits).toEqual([])
-
-    // 产物 CSS：源码零引用挡不住构建产物里残留的 `.text-mcs-2xl` 规则（Tailwind 只生成用到的类，
-    // 残留即等价于源码曾有引用）。dist 是构建产物、本地可能未构建，缺失时跳过（CI 先 build）
-    const builtCss = builtCssOf(join(srcDir, '..', 'dist'))
-    if (builtCss.length > 0) {
-      const deletedClass = '.' + 'text-mcs-' + '2xl'
-      expect(
-        builtCss.some((css) => css.includes(deletedClass)),
-        '产物 CSS 残留 ' + deletedClass,
-      ).toBe(false)
-      expect(
-        builtCss.some((css) => css.includes('.text-mcs-xl')),
-        '产物 CSS 未见字号档（检查失效）',
-      ).toBe(true)
     }
   })
 

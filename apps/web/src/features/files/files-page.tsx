@@ -3,9 +3,9 @@
  * - URL 深链接 ?dir=&file=（可分享、可刷新保持）；服务器切换重置回初始态
  * - 编辑内容为组件 state，与 query 缓存隔离（保存成功由 mutation 失效列表/内容缓存）
  */
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router'
+import { Navigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { getFriendlyErrorText } from '@/api/errors'
 import { queryKeys } from '@/api/queries'
@@ -56,55 +56,43 @@ const EDITOR_INLINE_MIN_CONTENT = 672
 
 export function FilesPage() {
   const instanceId = useServerStore((s) => s.instanceId)
+  const [owner, setOwner] = useState(instanceId)
+  const [params] = useSearchParams()
+  if (owner !== instanceId && owner && (params.has('dir') || params.has('file')))
+    return <Navigate to="/files" replace />
+  if (owner !== instanceId) setOwner(instanceId)
+  return <InstanceFiles key={instanceId} instanceId={instanceId} />
+}
+
+function InstanceFiles({ instanceId }: { instanceId: string | null }) {
   const theme = useResolvedTheme()
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  // ── 导航状态（URL 深链接初始化；?dir= 目录 / ?file= 选中文件） ──
-  const [dir, setDirState] = useState(() => searchParams.get('dir') ?? '/')
-  const [selectedPath, setSelectedPathState] = useState<string | null>(() =>
-    searchParams.get('file'),
-  )
-
-  /** 目录切换：state + URL（根目录时移除参数） */
+  // 路由守卫放行前，目录与编辑对象必须同时保留。
+  const dir = searchParams.get('dir') ?? '/'
+  const selectedPath = searchParams.get('file')
   const setDir = (path: string) => {
-    setDirState(path)
     const next = new URLSearchParams(searchParams)
     if (path === '/') next.delete('dir')
     else next.set('dir', path)
+    next.delete('file')
     setSearchParams(next, { replace: true })
   }
-
-  /** 选中文件切换：state + URL（null 时移除参数）；useCallback 稳定引用（effect 依赖） */
   const setSelectedPath = useCallback(
     (path: string | null) => {
-      setSelectedPathState(path)
+      if (path === selectedPath) return
       const next = new URLSearchParams(searchParams)
       if (path === null) next.delete('file')
       else next.set('file', path)
       setSearchParams(next, { replace: true })
     },
-    [searchParams, setSearchParams],
+    [searchParams, selectedPath, setSearchParams],
   )
 
-  // 服务器切换：目录/选中文件重置（跳过首次挂载；draft/基线重置见下方 useFileEditor 解构）
-  const prevInstanceRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (prevInstanceRef.current !== null && prevInstanceRef.current !== instanceId) {
-      setDir('/')
-      setSelectedPath(null)
-      originalRef.current = null
-      setDraft('')
-    }
-    prevInstanceRef.current = instanceId
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- setDir 为渲染期重建的包装函数，服务器切换后 effect 重跑仅重复幂等赋值，省略不影响语义
-  }, [instanceId])
-
-  // ── 对话框状态 ──
   const [deleteTarget, setDeleteTarget] = useState<FileEntry | null>(null)
   const [newFileOpen, setNewFileOpen] = useState(false)
   const [newFileName, setNewFileName] = useState('')
-  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
   // ：新建目录 / 重命名
   const [newDirOpen, setNewDirOpen] = useState(false)
   const [newDirName, setNewDirName] = useState('')
@@ -141,7 +129,7 @@ export function FilesPage() {
   const { downloadingPath, downloadFile } = useFileDownload(instanceId)
 
   // ── 编辑器内容状态（draft/基线/保存竞态守卫/脏判定/还原/二进制深链接守卫）hook ──
-  const { draft, setDraft, originalRef, fileSave, save, dirty, restoreDraft } = useFileEditor({
+  const { draft, setDraft, fileSave, save, dirty, restoreDraft, revision } = useFileEditor({
     selectedPath,
     setSelectedPath,
     contentQuery,
@@ -156,19 +144,19 @@ export function FilesPage() {
     return <InstanceRequiredState />
   }
 
-  /** 关闭编辑器：脏则先确认 */
-  const requestClose = () => {
-    if (dirty) {
-      setCloseConfirmOpen(true)
-    } else {
-      setSelectedPath(null)
-    }
+  const requestClose = () => setSelectedPath(null)
+  const editing = (path: string) => selectedPath === path || selectedPath?.startsWith(path + '/')
+  const protectDraft = (path: string) => {
+    if (!editing(path) || !dirty) return false
+    toast.warning('请先保存或放弃正在编辑的文件，再操作它或所在目录。')
+    return true
   }
 
   /** 删除确认（目录红色警告递归删除） */
   const confirmDelete = async () => {
     if (!deleteTarget) return
     const target = deleteTarget
+    if (protectDraft(target.path)) return
     setDeleteTarget(null)
     try {
       await deleteMutation.mutateAsync({ path: target.path })
@@ -182,8 +170,6 @@ export function FilesPage() {
         (selectedPath === target.path || selectedPath.startsWith(`${target.path}/`))
       ) {
         setSelectedPath(null)
-        originalRef.current = null
-        setDraft('')
       }
     } catch (e) {
       toast.error(`删除失败：${getFriendlyErrorText(e)}`)
@@ -234,7 +220,7 @@ export function FilesPage() {
 
   /** 重命名：POST /files/rename 原子操作；编辑器打开的目标改名后跟随新路径 */
   const confirmRename = async () => {
-    if (!renameTarget) return
+    if (!renameTarget || protectDraft(renameTarget.path)) return
     const newName = renameValue.trim()
     const nameError = entryNameError(newName, '名称')
     if (nameError) {
@@ -245,17 +231,13 @@ export function FilesPage() {
       setRenameTarget(null)
       return
     }
-    const newPath = `${parentDirOf(renameTarget.path)}/${newName}`
+    const parent = parentDirOf(renameTarget.path)
+    const newPath = parent === '/' ? '/' + newName : parent + '/' + newName
     try {
       await renameMutation.mutateAsync({ oldPath: renameTarget.path, newPath })
       // 编辑器正打开被重命名文件且无未保存修改 → 跟随新路径；脏状态保留在旧 draft，用户可自行选择
-      if (selectedPath === renameTarget.path && !dirty) {
-        setSelectedPath(newPath)
-      } else if (selectedPath === renameTarget.path) {
-        setSelectedPath(null)
-        originalRef.current = null
-        setDraft('')
-      }
+      if (selectedPath && editing(renameTarget.path))
+        setSelectedPath(newPath + selectedPath.slice(renameTarget.path.length))
       toast.success(`已重命名为 ${newName}`)
       setRenameTarget(null)
     } catch (e) {
@@ -269,7 +251,7 @@ export function FilesPage() {
    * 前端名称校验禁含 `/`（重命名只能改同目录内的名字），移动由此处承担。
    */
   const confirmMove = async () => {
-    if (!moveTarget) return
+    if (!moveTarget || protectDraft(moveTarget.path)) return
     const target = normalizeDirInput(moveDirValue)
     if (target === null) {
       toast.error('目标目录必须以 / 开头，且不含 . 或 .. 段')
@@ -283,13 +265,8 @@ export function FilesPage() {
     try {
       await renameMutation.mutateAsync({ oldPath: moveTarget.path, newPath })
       // 编辑器打开的就是被移动的文件且无未保存修改 → 跟随新路径（同重命名口径）
-      if (selectedPath === moveTarget.path && !dirty) {
-        setSelectedPath(newPath)
-      } else if (selectedPath === moveTarget.path) {
-        setSelectedPath(null)
-        originalRef.current = null
-        setDraft('')
-      }
+      if (selectedPath && editing(moveTarget.path))
+        setSelectedPath(newPath + selectedPath.slice(moveTarget.path.length))
       toast.success(`已移动到 ${target}`)
       setMoveTarget(null)
     } catch (e) {
@@ -303,7 +280,7 @@ export function FilesPage() {
     <div className="flex h-full min-h-0 flex-col gap-1.5">
       {/* ── 页头（本页无 p-4 外层容器，标题随主体 p-3 档位对齐） ── */}
       <div className="shrink-0 px-3 pt-3">
-        <PageHeader title="文件" description="浏览与编辑服务器文件" />
+        <PageHeader title="文件" description={selectedPath ?? dir} />
       </div>
 
       {/* ── 双栏主体 ── */}
@@ -345,12 +322,14 @@ export function FilesPage() {
         {/* 右栏：Monaco 编辑器（内容宽并得下时内联；并不下改全屏覆盖，见 isEditorFullscreen） */}
         {!isEditorFullscreen && (
           <EditorSlot
+            key={JSON.stringify([selectedPath, revision])}
             variant="desktop"
             selectedPath={selectedPath}
             contentQuery={contentQuery}
             draft={draft}
             theme={theme}
             isSaving={fileSave.isSaving}
+            saveError={fileSave.error}
             dirty={dirty}
             onChange={setDraft}
             onSave={save}
@@ -364,12 +343,14 @@ export function FilesPage() {
       {/* ── 内容宽并不下编辑器时：全屏覆盖（与移动端同一组件，见 isEditorFullscreen） ── */}
       {isEditorFullscreen && selectedPath !== null && (
         <EditorSlot
+          key={JSON.stringify([selectedPath, revision])}
           variant="fullscreen"
           selectedPath={selectedPath}
           contentQuery={contentQuery}
           draft={draft}
           theme={theme}
           isSaving={fileSave.isSaving}
+          saveError={fileSave.error}
           dirty={dirty}
           onChange={setDraft}
           onSave={save}
@@ -381,21 +362,11 @@ export function FilesPage() {
 
       {/* ── 未保存确认（关闭编辑器与路由守卫共用：guard.isBlocked 时离开即切页） ── */}
       <UnsavedConfirmDialog
-        open={closeConfirmOpen || guard.isBlocked}
+        open={guard.isBlocked}
         isBlocked={guard.isBlocked}
-        onCancel={() => {
-          setCloseConfirmOpen(false)
-          guard.cancel()
-        }}
-        onConfirm={() => {
-          setCloseConfirmOpen(false)
-          setSelectedPath(null)
-          originalRef.current = null
-          setDraft('')
-          guard.proceed()
-        }}
+        onCancel={guard.cancel}
+        onConfirm={guard.proceed}
       />
-
       {/* ── 删除确认（目录红色警告递归删除） ── */}
       <DeleteConfirmDialog
         target={deleteTarget}

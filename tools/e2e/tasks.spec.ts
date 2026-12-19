@@ -27,8 +27,10 @@ test.describe('任务页', () => {
     await setupConnection(page)
     await page.goto('/tasks')
     // 任务名称
-    for (const name of ['每日自动重启', '每日备份', '清理告示牌命令']) {
-      await expect(page.getByText(name)).toBeVisible()
+    for (const name of ['每日自动重启', '每日备份', '每半小时自动公告']) {
+      await expect(
+        page.getByRole('article', { name, exact: true }).getByText(name, { exact: true }),
+      ).toBeVisible()
     }
     // 类型徽章。定时任务的备份类型标「自动备份」，与侧栏「备份」页（可恢复的存档点）分开：
     // 同一个词指两处，用户搜「备份」就分不清会落到哪
@@ -38,9 +40,47 @@ test.describe('任务页', () => {
     // cron mono 与命令文本
     await expect(page.getByText('0 4 * * *')).toBeVisible()
     await expect(page.getByText('say 服务器每半小时自动公告')).toBeVisible()
-    // 时间行（上次运行 · 下次运行，双空格分隔）
-    await expect(page.getByText(/上次运行: .+\s+·\s+下次运行: .+/).first()).toBeVisible()
+    const restart = page.getByRole('article', { name: '每日自动重启' })
+    await expect(restart.getByText('上次运行')).toContainText(/\d{2}-\d{2} \d{2}:\d{2}/)
+    await expect(restart.getByText('下次运行')).toContainText(/\d{2}-\d{2} \d{2}:\d{2}/)
+    await expect(restart.getByText('下次运行')).toContainText(/\d+小时(?:\d+分钟)?后/)
     await maybeShot(page, 'tasks-list-dark.png')
+  })
+
+  test('任务卡片按内容宽跨过 896px 后才横排，下一次时间完整可读', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/tasks')
+    const row = page.getByRole('article', { name: '每日自动重启' })
+
+    for (const [width, horizontal] of [
+      [1137, false],
+      [1138, true],
+    ] as const) {
+      await page.setViewportSize({ width, height: 844 })
+      const geometry = await row.evaluate((article) => {
+        const sections = [...article.children].slice(0, 3).map((node) => {
+          const rect = node.getBoundingClientRect()
+          return { left: rect.left, top: rect.top, width: rect.width }
+        })
+        const next = [...article.querySelectorAll('div')].find((node) =>
+          node.textContent?.startsWith('下次运行'),
+        )
+        const date = next?.querySelector('.mcs-num')
+        return {
+          cardWidth: article.getBoundingClientRect().width,
+          sections,
+          nextDateClipped: date ? date.scrollWidth > date.clientWidth : true,
+          nextText: next?.textContent,
+        }
+      })
+
+      expect(geometry.cardWidth).toBeCloseTo(width - 242, 0)
+      expect(geometry.cardWidth >= 896).toBe(horizontal)
+      expect(geometry.sections).toHaveLength(3)
+      expect(geometry.sections[1]!.left > geometry.sections[0]!.left).toBe(horizontal)
+      expect(geometry.nextDateClipped).toBe(false)
+      expect(geometry.nextText).toMatch(/下次运行\d{2}-\d{2} \d{2}:\d{2}\d+小时(?:\d+分钟)?后/)
+    }
   })
 
   test('新建任务：预置 chip 回填 cron + 中文描述实时 + 创建成功', async ({ page }) => {
@@ -86,13 +126,36 @@ test.describe('任务页', () => {
     await maybeShot(page, 'tasks-cron-editor-dark.png')
   })
 
+  test('停用的公告仍可核对单次执行，短屏取消不发送', async ({ page }) => {
+    await page.setViewportSize({ width: 667, height: 375 })
+    await setupConnection(page)
+    let runs = 0
+    page.on('request', (request) => {
+      if (/\/tasks\/\d+\/run$/.test(request.url())) runs++
+    })
+    await page.goto('/tasks')
+    const row = page.getByRole('article', { name: '每半小时自动公告' })
+    await row.getByRole('button', { name: /立即执行/ }).click()
+    const dialog = page.getByRole('dialog', { name: '确认执行任务' })
+    await expect(dialog).toContainText('定时执行已关闭')
+    await expect(dialog).toContainText('E2E 演示服务器')
+    await expect(dialog.getByText('say 服务器每半小时自动公告')).toBeVisible()
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(row.getByRole('switch')).not.toBeChecked()
+    expect(runs).toBe(0)
+  })
+
   test('行内操作：立即执行 + 按钮复位 + 删除确认', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/tasks')
     // 立即执行 → 确认对话框（命令预览仅命令类型任务显示）
     await page.getByRole('button', { name: '每日自动重启 立即执行' }).click()
     await expect(page.getByText('确认执行任务')).toBeVisible()
-    await page.getByRole('button', { name: '执行' }).click()
+    const confirm = page.getByRole('dialog', { name: '确认执行任务' })
+    await expect(confirm).toContainText('每日自动重启')
+    await expect(confirm).toContainText('在线玩家将断开连接')
+    await confirm.getByRole('button', { name: '立即执行' }).click()
     // mock 返回触发成功 → toast
     await expect(page.getByText(/已触发执行/)).toBeVisible()
     // 按钮复位：锁定 mutation 完成后按钮恢复可用（variables 残留会导致永久禁用）

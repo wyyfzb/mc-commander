@@ -4,7 +4,7 @@
  * 承重口径：① 重发前必须二次确认（历史含 stop/ban 等不可逆命令，直接下发等于给误点
  * 开门）；② 目标服务器取**该行自己的** instanceId（审计页是跨服务器汇总，取全局选中服务器
  * 会发错机器）；③ 下发时带 `replay` 来源标记（命令史是审计资产，重发与首次下发必须可
- * 分辨）；④ 成功/失败都有用户可见反馈，且成功才重取历史。
+ * 分辨）；④ 成功/失败都有用户可见反馈，并重新核对历史。
  * mock 数据为虚构占位，无真实服务器信息。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
@@ -188,7 +188,7 @@ describe('AuditPage 命令重发', () => {
     expect(screen.queryByText('命令已重发，游戏已响应')).not.toBeInTheDocument()
   })
 
-  it('下发失败时提示失败原因，且不重取历史（没有新行）', async () => {
+  it('重发失败也刷新历史，服务端可能已写入失败记录', async () => {
     sendCommandMock.mockRejectedValue(new Error('RCON unavailable'))
     const user = userEvent.setup()
     renderPage()
@@ -197,7 +197,7 @@ describe('AuditPage 命令重发', () => {
 
     // 必须真的断言提示文案：只断言「调用过」而不看提示，等于没测「不静默」
     await waitFor(() => expect(screen.getByText(/重发失败/)).toBeInTheDocument())
-    expect(cmdRefetch).not.toHaveBeenCalled()
+    expect(cmdRefetch).toHaveBeenCalledOnce()
   })
 
   it('无服务器归属的行：按钮禁用（不提供一次注定失败的重发）', async () => {

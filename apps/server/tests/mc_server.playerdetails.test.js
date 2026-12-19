@@ -56,6 +56,7 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
   // 按 data get / attribute 命令分发 RCON 响应
   function mockRconData(instance, overrides = {}) {
     instance.isRunning = true;
+    instance.players.set('Steve', { joinTime: Date.now() });
     // isRconConnected 是读 server.properties 的 getter：用实例属性遮蔽模拟连接态
     Object.defineProperty(instance, 'isRconConnected', { value: true, configurable: true });
     const defaultData = {
@@ -65,6 +66,9 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
       XpLevel: '42',
       playerGameType: '1',
       Dimension: 'minecraft:the_nether',
+      Inventory: '[]',
+      EnderItems: '[]',
+      equipment: '{}',
       'respawn.pos': '[I; 100, 64, -50]',
       SpawnX: null,
       SpawnY: null,
@@ -80,11 +84,11 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
         if (cmd.includes('armor')) return 'Total value of attribute minecraft:armor is 8.5';
         return null;
       }
-      if (cmd.includes('Inventory')) return 'Steve has the following entity data: []';
-      if (cmd.includes('EnderItems')) return 'Steve has the following entity data: []';
       for (const [key, val] of Object.entries(defaultData)) {
         if (cmd.endsWith(` ${key}`)) {
-          return val == null ? null : `Steve has the following entity data: ${val}`;
+          if (val === null) return `Found no elements matching ${key}`;
+          if (val instanceof Error) throw val;
+          return `Steve has the following entity data: ${val}`;
         }
       }
       return null;
@@ -123,6 +127,7 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
 
   it('RCON 全部命令失败（reject 被吞）：字段保持 null 正常返回', async () => {
     instance.isRunning = true;
+    instance.players.set('Steve', { joinTime: Date.now() });
     Object.defineProperty(instance, 'isRconConnected', { value: true, configurable: true });
     vi.spyOn(instance, 'sendCommandWithResponse').mockRejectedValue(new Error('ECONNREFUSED'));
     const d = await instance.getPlayerDetails('Steve');
@@ -132,6 +137,9 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     // 而前端对 null 已有「--」兜底
     expect(d.maxHealth).toBeNull();
     expect(d.inventory).toBeNull();
+    expect(d.inventoryIssue).toBe('failed');
+    expect(d).not.toHaveProperty('isBurning');
+    expect(d).not.toHaveProperty('isFrozen');
   });
 
   it('attribute 查询链异常（reject）降级：外层 catch 返回已采集详情', async () => {
@@ -147,7 +155,7 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     const d = await instance.getPlayerDetails('Steve');
     // catch 降级：仍返回已装配的基础详情对象
     expect(d.name).toBe('Steve');
-    expect(d.isOnline).toBe(false);
+    expect(d.isOnline).toBe(true);
   });
 
   it('RCON 成功：全字段解析（坐标/血量/饥饿/等级/模式/维度/复活点）', async () => {
@@ -186,9 +194,9 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     expect(d.gameMode).toBeNull();
   });
 
-  it('gameMode 越界值回退 survival', async () => {
+  it('未知模式不代入生存', async () => {
     mockRconData(instance, { playerGameType: '9' });
-    expect((await instance.getPlayerDetails('Steve')).gameMode).toBe('survival');
+    expect((await instance.getPlayerDetails('Steve')).gameMode).toBeNull();
   });
 
   it('复活点旧版兜底：respawn.pos 无效时读 SpawnX/Y/Z', async () => {
@@ -221,26 +229,79 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     });
   });
 
-  it('在线 RCON 实时物品栏现状行为：_extractNbtFromResponse 从 { 截取丢失外层 [，列表解析为空 → 降级保留 dat 快照（行为锁定，与 _loadInventoryFromRcon 直测一致）', async () => {
-    mockRconData(instance, {
-      Inventory:
-        '[{id:"minecraft:diamond_sword",Count:1b,Slot:0b,Enchantments:[{id:"minecraft:sharpness"}]}]',
-    });
+  it.each(['"example:moon"', '"minecraft:the_end_islands"', 'No entity was found'])(
+    '未知维度 %s 不代入原版维度',
+    async (Dimension) => {
+      mockRconData(instance, { Dimension });
+      expect((await instance.getPlayerDetails('Steve')).dimension).toBeNull();
+    },
+  );
+
+  it.each([
+    ['8s', '0', true, false],
+    ['-20s', '140', false, true],
+  ])('按本次样本判定 Fire=%s、TicksFrozen=%s', async (Fire, TicksFrozen, isBurning, isFrozen) => {
+    const send = mockRconData(instance, { Fire, TicksFrozen });
     const d = await instance.getPlayerDetails('Steve');
-    // 现状：实时查询降级返回 null，inventory 不被覆盖（无 dat 快照文件时保持 null）
-    expect(d.inventory).toBeNull();
-    expect(d.health).toBe(18.5); // 其余字段正常采集
+    expect(d).toMatchObject({ isBurning, isFrozen });
+    const commands = send.mock.calls.map(([cmd]) => cmd);
+    expect(commands.filter((cmd) => / (Fire|TicksFrozen)$/.test(cmd))).toHaveLength(2);
+    expect(commands).not.toContain('data get entity Steve');
   });
 
-  it('在线 RCON 物品栏截断：保留 dat 快照不覆盖', async () => {
-    // 预置 dat 快照
-    const datDir = path.join(tmpDir, 'world', 'playerdata');
-    fs.mkdirSync(datDir, { recursive: true });
-    fs.writeFileSync(path.join(datDir, 'unknown-uuid.dat'), 'placeholder');
-    mockRconData(instance, { Inventory: '[{id:"minecraft:diamond",Co' });
+  it('无效行为样本不沿用上次状态或把错误里的数字当 tick', async () => {
+    mockRconData(instance, { Fire: '1s: error', TicksFrozen: null });
+    instance.players.get('Steve')._cachedDetails = { isBurning: true, isFrozen: true };
     const d = await instance.getPlayerDetails('Steve');
-    // 截断降级后 inventory 仍为 null（无有效快照文件），但请求不失败
+    expect(d).not.toHaveProperty('isBurning');
+    expect(d).not.toHaveProperty('isFrozen');
+  });
+
+  it('完整双空列表是实时空背包，可以替换有物品的快照', async () => {
+    mockRconData(instance);
+    const snapshot = instance._buildInventoryResult([{ id: 'stone', slot: 0 }], [], 'snapshot');
+    vi.spyOn(instance, '_loadInventoryFromDat').mockReturnValue(snapshot);
+    const d = await instance.getPlayerDetails('Steve');
+    expect(d.inventory).toMatchObject({ source: 'realtime', partial: false });
+    expect(d.inventory.quickbar[0]).toBeNull();
+    expect(d).not.toHaveProperty('inventoryIssue');
+  });
+
+  it.each([
+    ['Inventory', null, 'incomplete'],
+    ['EnderItems', null, 'incomplete'],
+    ['EnderItems', new Error('timeout'), 'failed'],
+    ['Inventory', '[{id:"minecraft:diamond",components:{foo:[]', 'truncated'],
+    ['equipment', '{head:{id:"minecraft:diamond_helmet"}', 'truncated'],
+    ['equipment', new Error('timeout'), 'failed'],
+  ])('%s 读取异常 %s 时整份保留存档，标记 %s', async (key, response, inventoryIssue) => {
+    instance.mcVersion = '26.2';
+    mockRconData(instance, {
+      Inventory: '[{id:"minecraft:diamond",Slot:1b}]',
+      EnderItems: '[{id:"minecraft:apple",Slot:5b}]',
+      [key]: response,
+    });
+    const snapshot = instance._buildInventoryResult([{ id: 'stone', slot: 0 }], [], 'snapshot');
+    const expected = structuredClone(snapshot);
+    vi.spyOn(instance, '_loadInventoryFromDat').mockReturnValue(snapshot);
+    const d = await instance.getPlayerDetails('Steve');
+    expect(d.inventory).toEqual(expected);
+    expect(d.inventoryIssue).toBe(inventoryIssue);
+    expect(d.health).toBe(18.5);
+  });
+
+  it('无存档且实时缺区时不提供部分背包', async () => {
+    mockRconData(instance, { Inventory: '[{id:"minecraft:stone",Slot:1b}]', EnderItems: null });
+    const d = await instance.getPlayerDetails('Steve');
+    expect(d).toMatchObject({ inventory: null, inventoryIssue: 'incomplete' });
+  });
+
+  it('玩家离线时不发实体查询，快照缺失不等于读失败', async () => {
+    const send = mockRconData(instance);
+    instance.players.clear();
+    const d = await instance.getPlayerDetails('Steve');
+    expect(send).not.toHaveBeenCalled();
     expect(d.inventory).toBeNull();
-    expect(d.health).toBe(18.5); // 其余字段正常
+    expect(d).not.toHaveProperty('inventoryIssue');
   });
 });

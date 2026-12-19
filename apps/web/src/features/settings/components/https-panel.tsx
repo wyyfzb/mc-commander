@@ -19,12 +19,14 @@ import { CheckCircle2, Download, ExternalLink, Lock, RefreshCw, ShieldCheck } fr
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { LoadingButton } from '@/components/mcs/loading-button'
-import { NoticeBanner } from '@/components/mcs/notice-banner'
-import { Chip } from '@/components/mcs/chip'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
+import { StatusPill } from '@/components/mcs/status-pill'
+import { getFriendlyErrorText } from '@/api/errors'
 import { InfoHint } from '@/components/mcs/info-hint'
 import { SettingsSectionCard } from './settings-section-card'
 import { useHttpsStatus } from '@/api/queries'
 import { copyText } from '@/lib/clipboard'
+import { panelAddress } from '@/lib/mc-connection'
 
 interface HttpsPanelProps {
   baseUrl: string
@@ -35,11 +37,6 @@ interface HttpsPanelProps {
 
 /** 信任检测的三种结果：未检测 / 已信任 / 未信任 */
 type TrustProbe = 'idle' | 'checking' | 'trusted' | 'untrusted'
-
-/** 当前是否已经在 https 下访问（决定按钮是「切换」还是「已经是了」） */
-function currentIsSecure(): boolean {
-  return typeof window !== 'undefined' && window.location.protocol === 'https:'
-}
 
 /**
  * 探测本机是否已信任面板 CA：请求自己的 HTTPS 端点。
@@ -68,9 +65,9 @@ export function HttpsPanel({ baseUrl, apiKey, authed }: HttpsPanelProps) {
 
   const status = statusQuery.data
   // 面板地址：baseUrl 为空时是同源（生产部署的常态）
-  const origin = baseUrl || (typeof window !== 'undefined' ? window.location.origin : '')
+  const origin = panelAddress(baseUrl)
   const httpsUrl = origin.replace(/^http:\/\//, 'https://')
-  const alreadySecure = currentIsSecure()
+  const alreadySecure = origin.startsWith('https://')
 
   const runProbe = async () => {
     setChecking(true)
@@ -102,16 +99,32 @@ export function HttpsPanel({ baseUrl, apiKey, authed }: HttpsPanelProps) {
     <SettingsSectionCard
       icon={Lock}
       title="传输加密"
-      description="面板同一端口已支持 https；这台设备装一次根证书即可长期有效"
+      description="内置 HTTPS 与面板使用同一端口。证书信任需要在每台设备上分别设置。"
     >
       <div className="space-y-4">
         {statusQuery.isLoading ? (
           <p className="text-mcs-sm text-mcs-text-muted">正在读取证书信息…</p>
-        ) : !status?.enabled ? (
+        ) : statusQuery.isError || typeof status?.enabled !== 'boolean' ? (
+          <NoticeBanner variant="error" role="alert">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                证书信息读取失败，无法确认内置 HTTPS 状态。
+                {statusQuery.isError && getFriendlyErrorText(statusQuery.error)}
+              </span>
+              <NoticeBannerAction
+                onClick={() => void statusQuery.refetch()}
+                disabled={statusQuery.isFetching}
+              >
+                重试读取证书
+              </NoticeBannerAction>
+            </div>
+          </NoticeBanner>
+        ) : !status.enabled ? (
           <NoticeBanner variant="warning" form="card">
-            <p className="font-medium">本机未启用加密访问</p>
+            <p className="font-medium">面板未启用内置 HTTPS</p>
             <p className="mt-1 text-mcs-text-muted">
-              {status?.disabledReason ?? '证书尚未就绪。'}面板其余功能不受影响，当前为明文访问。
+              {status.disabledReason ?? '证书尚未就绪。'} 当前面板地址使用{' '}
+              {alreadySecure ? 'HTTPS' : 'HTTP 明文传输'}。
             </p>
           </NoticeBanner>
         ) : (
@@ -119,14 +132,14 @@ export function HttpsPanel({ baseUrl, apiKey, authed }: HttpsPanelProps) {
             {/* ── 当前状态 ── */}
             <div className="flex flex-wrap items-center gap-2 text-mcs-sm">
               <span className="text-mcs-text-muted">当前连接</span>
-              <Chip tone={alreadySecure ? 'success' : 'warning'}>
+              <StatusPill tone={alreadySecure ? 'success' : 'warning'}>
                 {alreadySecure ? 'https（已加密）' : 'http（未加密）'}
-              </Chip>
+              </StatusPill>
               {!alreadySecure && trust === 'trusted' && (
-                <Chip tone="success">
+                <StatusPill tone="success">
                   <CheckCircle2 className="mr-1 size-3" aria-hidden />
                   本机已信任证书
-                </Chip>
+                </StatusPill>
               )}
             </div>
 
@@ -139,7 +152,7 @@ export function HttpsPanel({ baseUrl, apiKey, authed }: HttpsPanelProps) {
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <Button asChild size="sm" variant="outline">
-                    <a href="/ca.crt" download="mc-commander-ca.crt">
+                    <a href={`${baseUrl}/ca.crt`} download="mc-commander-ca.crt">
                       <Download className="size-3.5" aria-hidden />
                       下载根证书
                     </a>
@@ -184,7 +197,7 @@ export function HttpsPanel({ baseUrl, apiKey, authed }: HttpsPanelProps) {
                   )}
                   {trust === 'untrusted' && (
                     <span className="text-mcs-xs text-mcs-warning-fg">
-                      还没生效——装完证书通常需要重启浏览器
+                      未能确认信任。请检查面板地址和网络；证书还没生效时可重启浏览器再检测。
                     </span>
                   )}
                 </div>
@@ -230,7 +243,7 @@ export function HttpsPanel({ baseUrl, apiKey, authed }: HttpsPanelProps) {
                     复制
                   </Button>
                 </div>
-                <p className="mt-1 break-all font-mono text-mcs-2xs text-mcs-text-muted">
+                <p className="mt-1 break-all font-mono text-mcs-xs text-mcs-text-muted">
                   {status.caFingerprint}
                 </p>
                 <p className="mt-2 text-mcs-xs text-mcs-text-muted">

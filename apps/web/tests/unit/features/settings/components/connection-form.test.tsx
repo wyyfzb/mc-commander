@@ -1,13 +1,12 @@
 /**
  * ConnectionForm 测试（连接表单）：
  * - 表单初始化（store 有值回填）/ 校验（地址留空合法，API Key 按会话是否适用决定必填）
- * - 测试连接：成功（请求 URL/X-API-Key 正确 + 成功 toast，不写 store）/ 失败（ApiError 友好文案、
- *   网络错误通用文案）/ 在途 loading 禁用
+ * - 测试连接：结果跟随草稿、不写 store；测试、保存、轮换期间锁定草稿
+ * - 本地存储失败：普通保存留在表单，服务端已生效的轮换保留新值
  * - 公网 http 明文警告：触发 ConfirmDialog、取消中止、确认后继续；内网 http 不打扰
  * - 保存：normalizeBaseUrl（无协议补 https）→ setConfig + toast + onSaved + 状态行变已连接
  * - API Key 掩码 + 明文切换
- * - onboarding variant：大标题布局、无状态行
- * - 标题层级（headingAs）：设置子页默认 h1，引导页传 h2 让位给页面级 h1
+ * - onboarding 不重复渲染入口外壳的标题，无连接状态行
  * - 从其他设备访问：设置页显示当前站点地址并可复制；onboarding 不显示
  * mock 数据为结构占位（虚构地址/密钥），严禁真实服务器信息
  */
@@ -21,6 +20,8 @@ import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { handlers, mockOverview } from '@tests/support/handlers'
 import { authCapabilitiesResponseSchema } from '@mc-commander/schemas'
+import * as client from '@/api/client'
+import { OnboardingPage } from '@/features/onboarding/onboarding-page'
 import { useAuthStore, SESSION_EXPIRED_EVENT } from '@/stores/auth'
 import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
@@ -43,6 +44,14 @@ afterAll(() => server.close())
 // 用例级 server.use 覆写必须在每例后回收：否则前一例的「挂起/401/403」应答会漏到后一例
 afterEach(() => server.resetHandlers())
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 function okEnvelope(data: unknown) {
   return HttpResponse.json({
     status: 'ok',
@@ -62,26 +71,22 @@ function okEnvelopeError(code: number, message: string) {
 }
 
 /** 渲染表单；返回 QueryClient 供「探测真正落定」类断言使用（不靠固定睡眠等结果） */
-function renderForm(
-  props: {
-    variant?: 'settings' | 'onboarding'
-    headingAs?: 'h1' | 'h2'
-    onSaved?: () => void
-  } = {},
-) {
+function renderForm(props: { variant?: 'settings' | 'onboarding'; onSaved?: () => void } = {}) {
   const onSaved = props.onSaved ?? vi.fn()
   // useUnsavedGuard 依赖 data router 上下文（useBlocker）；能力探测查询需 QueryClient
   const router = createMemoryRouter(
     [
       {
         path: '/',
-        element: (
-          <ConnectionForm variant={props.variant} headingAs={props.headingAs} onSaved={onSaved} />
-        ),
+        element: <ConnectionForm variant={props.variant} onSaved={onSaved} />,
       },
     ],
     { initialEntries: ['/'] },
   )
+  return { onSaved, queryClient: renderRouter(router) }
+}
+
+function renderRouter(router: ReturnType<typeof createMemoryRouter>) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
@@ -89,7 +94,7 @@ function renderForm(
       <Toaster />
     </QueryClientProvider>,
   )
-  return { onSaved, queryClient }
+  return queryClient
 }
 
 /** 只提供能力探测的关闭态（其余端点点默认 handler） */
@@ -244,14 +249,14 @@ describe('ConnectionForm 渲染', () => {
     expect(screen.getByText('未连接')).toBeInTheDocument()
   })
 
-  it('onboarding variant：大标题 + 副标题，无状态行，保存按钮文案对齐进入面板行为', () => {
+  it('引导表单不重复页面标题和状态行，保存按钮说明去向', () => {
     useConnectionStore.setState({
       baseUrl: 'https://192.168.1.100:25566',
       apiKey: 'k',
       status: 'ready',
     })
     renderForm({ variant: 'onboarding' })
-    expect(screen.getByRole('heading', { name: '连接你的服务器' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument()
     expect(screen.queryByText('已连接')).not.toBeInTheDocument()
     expect(screen.queryByText('未连接')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '连接并进入面板' })).toBeInTheDocument()
@@ -305,17 +310,6 @@ describe('ConnectionForm 渲染', () => {
     expect(useConnectionStore.getState().baseUrl).toBe('')
   })
 
-  it('标题层级：默认 h1（设置子页里它就是该页主标题），headingAs="h2" 时降为二级标题', () => {
-    renderForm({ variant: 'onboarding' })
-    expect(screen.getByRole('heading', { level: 1, name: '连接你的服务器' })).toBeInTheDocument()
-    cleanup()
-
-    // 引导页另有页面级 h1（欢迎区），表单标题必须能让位——否则同屏两个 h1
-    renderForm({ variant: 'onboarding', headingAs: 'h2' })
-    expect(screen.getByRole('heading', { level: 2, name: '连接你的服务器' })).toBeInTheDocument()
-    expect(screen.queryAllByRole('heading', { level: 1 })).toHaveLength(0)
-  })
-
   it('API Key 默认掩码（password），眼睛按钮切换明文', async () => {
     const user = userEvent.setup()
     renderForm()
@@ -342,19 +336,26 @@ describe('ConnectionForm 校验', () => {
     const user = userEvent.setup()
     renderForm()
 
+    const key = screen.getByLabelText('API Key')
+    expect(key).toBeRequired()
     await user.click(screen.getByRole('button', { name: '测试连接' }))
     expect(screen.queryByText('请填写服务器地址')).not.toBeInTheDocument()
-    expect(screen.getByText('请填写 API Key')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('请填写 API Key')
+    expect(key).toBeInvalid()
+    expect(key).toHaveAccessibleDescription('请填写 API Key')
     expect(requested).toBe(0)
 
     await user.click(screen.getByRole('button', { name: '保存连接' }))
     expect(screen.getByText('请填写 API Key')).toBeInTheDocument()
     expect(useConnectionStore.getState().apiKey).toBe('')
+    await user.type(key, 'x')
+    expect(key).not.toBeInvalid()
+    expect(key).not.toHaveAccessibleDescription('请填写 API Key')
   })
 })
 
 describe('ConnectionForm 测试连接', () => {
-  it('成功：GET /overview 用表单值临时构造 config（URL 与 X-API-Key 正确）+ 成功 toast，不写 store', async () => {
+  it('成功：GET /overview 用表单值临时构造 config（URL 与 X-API-Key 正确），不写 store', async () => {
     let capturedUrl = ''
     let capturedKey: string | null = null
     server.use(
@@ -378,7 +379,7 @@ describe('ConnectionForm 测试连接', () => {
     expect(useConnectionStore.getState().apiKey).toBe('')
   })
 
-  it('失败（服务端错误信封）：toast 友好错误文案（getFriendlyErrorText）', async () => {
+  it('失败（服务端错误信封）：显示友好错误文案（getFriendlyErrorText）', async () => {
     server.use(
       http.get('*/api/v1/overview', () =>
         HttpResponse.json(
@@ -402,7 +403,7 @@ describe('ConnectionForm 测试连接', () => {
     expect(await screen.findByText(/API Key 无效或已过期/)).toBeInTheDocument()
   })
 
-  it('失败（网络错误）：toast「连接失败，请检查配置」', async () => {
+  it('失败（网络错误）：提示「连接失败，请检查配置」', async () => {
     server.use(http.get('*/api/v1/overview', () => HttpResponse.error()))
     const user = userEvent.setup()
     renderForm()
@@ -413,28 +414,91 @@ describe('ConnectionForm 测试连接', () => {
     expect(await screen.findByText(/连接测试失败：连接失败，请检查配置/)).toBeInTheDocument()
   })
 
-  it('在途：测试按钮 loading + 禁用，完成后恢复', async () => {
-    let release!: (res: Response) => void
+  it.each([
+    ['测试连接', '测试中...', '连接成功'],
+    ['保存连接', '保存中...', '连接配置已保存'],
+    ['重新生成', '生成中...', '新 API Key 已生成并启用，旧 Key 已失效'],
+  ])('%s 在途：已展开的导入区、草稿和其他操作一起锁定，完成后恢复', async (name, busy, done) => {
+    const { promise: pending, resolve: release } = deferred<Response>()
     server.use(
-      http.get('*/api/v1/overview', () => new Promise<Response>((resolve) => (release = resolve))),
+      http.get('*/api/v1/overview', () => pending),
+      http.post('*/api/v1/rotate-key', () => pending),
     )
     const user = userEvent.setup()
     renderForm()
-    await user.type(screen.getByLabelText('面板地址'), 'https://192.168.1.100:25566')
-    await user.type(screen.getByLabelText('API Key'), 'test-key-abc')
+    const url = screen.getByLabelText('面板地址')
+    const key = screen.getByLabelText('API Key')
+    await user.type(key, 'demo')
+    const toggle = screen.getByRole('button', { name: '粘贴导入' })
+    await user.click(toggle)
+    const box = screen.getByLabelText('粘贴连接配置')
+    await user.click(box)
+    await user.paste('面板地址: https://panel-b.example.com\nAPI Key: fake-key-b')
+    const controls = [
+      url,
+      key,
+      toggle,
+      box,
+      ...['填入表单', '测试连接', '保存连接', '重新生成', '复制配置'].map((name) =>
+        screen.getByRole('button', { name }),
+      ),
+    ]
+    await user.click(screen.getByRole('button', { name }))
+    try {
+      expect(await screen.findByRole('button', { name: busy })).toBeDisabled()
+      for (const control of controls) expect(control).toBeDisabled()
+    } finally {
+      await act(async () => {
+        release(okEnvelope(name === '重新生成' ? { apiKey: 'fake-key-new' } : mockOverview))
+      })
+    }
+    expect(await screen.findByText(done)).toBeInTheDocument()
+    for (const control of controls) expect(control).toBeEnabled()
+  })
+
+  it('引导页的测试结果说明未保存，修改草稿后撤下', async () => {
+    const user = userEvent.setup()
+    renderForm({ variant: 'onboarding' })
+    const key = screen.getByLabelText('API Key')
+    await user.type(key, 'demo')
     await user.click(screen.getByRole('button', { name: '测试连接' }))
-
-    const loadingBtn = await screen.findByRole('button', { name: '测试中...' })
-    expect(loadingBtn).toBeDisabled()
-    // 保存按钮同样禁用（保存前强制测试，防并发双请求）
-    expect(screen.getByRole('button', { name: '保存连接' })).toBeDisabled()
-
-    await act(async () => {
-      release(okEnvelope(mockOverview))
-    })
     expect(await screen.findByText('连接成功')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '测试连接' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '保存连接' })).toBeEnabled()
+    expect(screen.getByText(/未保存/)).toHaveTextContent('连接并进入面板')
+    await user.type(key, 'x')
+    expect(screen.queryByText('连接成功')).not.toBeInTheDocument()
+  })
+
+  it('已存连接在线也不能给新草稿背书；改地址、改 Key、导入、复测失败均清除成功和延迟', async () => {
+    useConnectionStore.setState({ apiKey: 'demo', status: 'ready' })
+    useServerStore.setState({ socketConnected: true })
+    const user = userEvent.setup()
+    renderForm()
+    const test = screen.getByRole('button', { name: '测试连接' })
+    const verify = async () => {
+      await user.click(test)
+      expect(await screen.findByText('连接成功')).toBeInTheDocument()
+      expect(screen.getByText(/延迟/)).toBeInTheDocument()
+    }
+    const expectCleared = () => {
+      expect(screen.queryByText(/连接成功|已连接|延迟/)).not.toBeInTheDocument()
+    }
+    await verify()
+    await user.type(screen.getByLabelText('面板地址'), 'example.com')
+    expectCleared()
+    await verify()
+    await user.type(screen.getByLabelText('API Key'), 'x')
+    expectCleared()
+    await verify()
+    await user.click(screen.getByRole('button', { name: '粘贴导入' }))
+    await user.click(screen.getByLabelText('粘贴连接配置'))
+    await user.paste('面板地址: https://panel-b.example.com\nAPI Key: fake-key-b')
+    await user.click(screen.getByRole('button', { name: '填入表单' }))
+    expectCleared()
+    await verify()
+    server.use(http.get('*/api/v1/overview', () => HttpResponse.error()))
+    await user.click(test)
+    await screen.findByText(/连接测试失败/)
+    expectCleared()
   })
 })
 
@@ -508,7 +572,173 @@ describe('ConnectionForm 明文传输警告', () => {
   })
 })
 
+function blockConfigStorage() {
+  const write = Storage.prototype.setItem
+  return vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key === 'mcs-connection') throw new DOMException('模拟写入失败', 'QuotaExceededError')
+    write.call(this, key, value)
+  })
+}
+
+function hasUnsavedGuard() {
+  return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+}
+
+describe('ConnectionForm 在途离开', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function holdResponse(method: 'apiRequest' | 'apiPost') {
+    const request = vi.spyOn(client, method)
+    const response = deferred<Response>()
+    server.use(
+      http.get('*/api/v1/overview', () => response.promise),
+      http.post('*/api/v1/rotate-key', () => response.promise),
+    )
+    return async () => {
+      expect(request).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        response.resolve(okEnvelope(method === 'apiPost' ? { apiKey: 'demo-new' } : mockOverview))
+        // 等客户端消费成功回执，避免在保存续延运行前就断言「没有写入」。
+        await request.mock.results[0]!.value
+      })
+    }
+  }
+
+  it.each([
+    ['放弃修改并离开', '登录页已显示'],
+    ['放弃修改并离开', '登录页加载中'],
+    ['放弃修改并离开', '确认框打开时'],
+    ['留下', '确认框打开时'],
+    ['留下', '确认框关闭后'],
+  ])('引导页%s，%s收到成功回执', async (choice, timing) => {
+    const user = userEvent.setup()
+    const reply = holdResponse('apiRequest')
+    const login = deferred<null>()
+    const router = createMemoryRouter(
+      [
+        { path: '/onboarding', Component: OnboardingPage },
+        { path: '/login', loader: () => login.promise, element: <div>登录页</div> },
+        { path: '/dashboard', element: <div>仪表盘</div> },
+      ],
+      { initialEntries: ['/onboarding'] },
+    )
+    renderRouter(router)
+    const before = sonnerToast.getHistory().length
+    const outcome = () => ({
+      path: router.state.location.pathname,
+      key: useConnectionStore.getState().apiKey,
+      stored: localStorage.getItem('mcs-connection'),
+      successes: sonnerToast
+        .getHistory()
+        .slice(before)
+        .filter((t) => 'type' in t && t.type === 'success').length,
+    })
+    const unsaved = { key: '', stored: null, successes: 0 }
+    await user.type(screen.getByLabelText('API Key'), 'demo')
+    await user.click(screen.getByRole('button', { name: '连接并进入面板' }))
+    await user.click(screen.getByRole('link', { name: /返回登录页/ }))
+    const button = await screen.findByRole('button', { name: choice })
+    if (timing === '确认框打开时') {
+      await reply()
+      expect(outcome()).toEqual({ ...unsaved, path: '/onboarding' })
+    }
+    await user.click(button)
+    if (timing === '登录页加载中') {
+      expect(router.state.navigation.location?.pathname).toBe('/login')
+      await reply()
+    }
+    await act(async () => login.resolve(null))
+    if (timing === '登录页已显示') await screen.findByText('登录页')
+    if (timing === '登录页已显示' || timing === '确认框关闭后') await reply()
+    if (choice === '留下') {
+      expect(outcome()).toEqual({
+        path: '/dashboard',
+        key: 'demo',
+        stored: JSON.stringify({ baseUrl: '', apiKey: 'demo' }),
+        successes: 1,
+      })
+    } else {
+      expect(outcome()).toEqual({ ...unsaved, path: '/login' })
+    }
+  })
+
+  it('设置页未改草稿直接卸载，晚到的普通保存不覆盖新配置', async () => {
+    useConnectionStore.setState({ apiKey: 'demo', status: 'ready' })
+    const reply = holdResponse('apiRequest')
+    const { onSaved } = renderForm()
+    await userEvent.setup().click(screen.getByRole('button', { name: '保存连接' }))
+    cleanup()
+    useConnectionStore.getState().setConfig({ apiKey: 'demo-other' })
+    await reply()
+    expect(useConnectionStore.getState().apiKey).toBe('demo-other')
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it('设置页卸载后收到已生效的轮换，仍保留并持久化新 Key', async () => {
+    useConnectionStore.setState({ apiKey: 'demo', status: 'ready' })
+    const reply = holdResponse('apiPost')
+    renderForm()
+    await userEvent.setup().click(screen.getByRole('button', { name: '重新生成' }))
+    cleanup()
+    await reply()
+    expect(useConnectionStore.getState().apiKey).toBe('demo-new')
+    expect(JSON.parse(localStorage.getItem('mcs-connection')!).apiKey).toBe('demo-new')
+  })
+})
+
 describe('ConnectionForm 保存', () => {
+  it.each([
+    ['onboarding', '连接并进入面板'],
+    ['settings', '保存连接'],
+  ] as const)(
+    '%s 存储写入失败：不切配置、不报成功、不导航，保留原始草稿可重试',
+    async (variant, label) => {
+      const user = userEvent.setup()
+      const { onSaved } = renderForm({ variant })
+      const url = screen.getByLabelText('面板地址')
+      const key = screen.getByLabelText('API Key')
+      await user.click(url)
+      await user.paste('panel-b.example.com/')
+      await user.type(key, 'demo')
+      const save = screen.getByRole('button', { name: label })
+      const spy = blockConfigStorage()
+      const before = sonnerToast.getHistory().length
+      try {
+        await user.click(save)
+        await waitFor(() => expect(spy).toHaveBeenCalledWith('mcs-connection', expect.any(String)))
+        expect(onSaved).not.toHaveBeenCalled()
+        expect(sonnerToast.getHistory().slice(before)).not.toContainEqual(
+          expect.objectContaining({ type: 'success' }),
+        )
+        expect(useConnectionStore.getState()).toMatchObject({
+          baseUrl: '',
+          apiKey: '',
+          status: 'unconfigured',
+        })
+        expect(url).toHaveValue('panel-b.example.com/')
+        expect(key).toHaveValue('demo')
+        expect(hasUnsavedGuard()).toBe(true)
+        expect(screen.getByRole('alert')).toHaveTextContent('未能保存到此浏览器')
+        expect(screen.getByRole('alert')).toHaveTextContent(label)
+      } finally {
+        spy.mockRestore()
+      }
+      await user.click(save)
+      await screen.findByText('连接配置已保存')
+      expect(onSaved).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(hasUnsavedGuard()).toBe(false)
+      expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({
+        baseUrl: 'https://panel-b.example.com',
+        apiKey: 'demo',
+      })
+    },
+  )
+
   it('保存：normalizeBaseUrl（无协议补 https + 去尾斜杠）→ 先测试通过 → setConfig + toast + onSaved + 状态行已连接', async () => {
     const user = userEvent.setup()
     const { onSaved } = renderForm({ variant: 'settings' })
@@ -528,7 +758,7 @@ describe('ConnectionForm 保存', () => {
     expect(screen.getByText('已连接')).toBeInTheDocument()
   })
 
-  it('保存前强制测试：连接失败 → toast 包含具体错误原因且不写 store、不 onSaved', async () => {
+  it('保存前强制测试：连接失败 → 提示具体原因且不写 store、不 onSaved', async () => {
     server.use(http.get('*/api/v1/overview', () => HttpResponse.error()))
     const user = userEvent.setup()
     const { onSaved } = renderForm({ variant: 'settings' })
@@ -537,7 +767,6 @@ describe('ConnectionForm 保存', () => {
     await user.type(screen.getByLabelText('API Key'), 'test-key-abc')
     await user.click(screen.getByRole('button', { name: '保存连接' }))
 
-    // 保存失败 toast 应包含具体错误原因（网络错误时为通用提示）
     expect(await screen.findByText(/保存失败：连接失败，请检查配置/)).toBeInTheDocument()
     // 未写入：store 保持未配置，onSaved 未调用（杜绝「告知失败但已生效」）
     const s = useConnectionStore.getState()
@@ -565,6 +794,7 @@ describe('ConnectionForm 登录会话凭据（有会话时 API Key 可空）', (
     const hint = await openApiKeyHint()
     // 定位说明与代码实际行为逐条对应：单例全局 / 无过期 / 权限等同管理员 / 可整体关闭
     expect(hint).toHaveTextContent('已登录：浏览器用登录会话鉴权，此处可留空。')
+    expect(screen.getByLabelText('API Key')).not.toBeRequired()
     expect(hint).toHaveTextContent('单例全局')
     expect(hint).toHaveTextContent('无过期')
     expect(hint).toHaveTextContent('权限等同于管理员（可访问全部接口）')
@@ -704,6 +934,46 @@ describe('ConnectionForm 登录会话凭据（有会话时 API Key 可空）', (
 })
 
 describe('ConnectionForm 重新生成 API Key', () => {
+  it('轮换已生效但存储失败：不丢新值，提示先备份；重试保存不再轮换', async () => {
+    const user = userEvent.setup()
+    const rotate = vi.fn(() => okEnvelope({ apiKey: 'demo-new' }))
+    server.use(http.post('*/api/v1/rotate-key', rotate))
+    useConnectionStore.getState().setConfig({ apiKey: 'demo-old' })
+    renderForm()
+    const spy = blockConfigStorage()
+    const before = sonnerToast.getHistory().length
+    try {
+      await user.click(screen.getByRole('button', { name: '重新生成' }))
+      await waitFor(() => expect(spy).toHaveBeenCalledWith('mcs-connection', expect.any(String)))
+      expect(screen.getByLabelText('API Key')).toHaveValue('demo-new')
+      expect(useConnectionStore.getState()).toMatchObject({ apiKey: 'demo-new', status: 'ready' })
+      expect(sonnerToast.getHistory().slice(before)).not.toContainEqual(
+        expect.objectContaining({ type: 'success' }),
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /新 API Key 已生效.*旧 Key 已失效.*未能保存到此浏览器.*备份.*保存连接/,
+      )
+      expect(hasUnsavedGuard()).toBe(true)
+      await user.type(screen.getByLabelText('API Key'), 'x')
+      await user.click(screen.getByRole('button', { name: '恢复新 Key 和地址' }))
+      expect(screen.getByLabelText('API Key')).toHaveValue('demo-new')
+      await user.click(screen.getByRole('button', { name: '保存连接' }))
+      await screen.findByText(/重试保存仍未成功/)
+      expect(screen.getByRole('alert')).toHaveTextContent(/新 API Key 已生效.*备份/)
+    } finally {
+      spy.mockRestore()
+    }
+    await user.click(screen.getByRole('button', { name: '保存连接' }))
+    await screen.findByText('连接配置已保存')
+    expect(rotate).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({
+      baseUrl: '',
+      apiKey: 'demo-new',
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(hasUnsavedGuard()).toBe(false)
+  })
+
   it('轮换成功：调 rotate-key → 表单值/状态行更新 + 立即写入 store（新 key 生效）', async () => {
     const user = userEvent.setup()
     renderForm({ variant: 'settings' })
@@ -1106,19 +1376,21 @@ describe('ConnectionForm 复制 / 粘贴导入', () => {
     expect(written[0]).toBe('面板地址: https://panel-a.example.com')
   })
 
-  it('粘贴导入：填入地址与 Key、提示先测试，且**不写 store**（未保存）', async () => {
+  it.each([
+    ['settings', '保存连接'],
+    ['onboarding', '连接并进入面板'],
+  ] as const)('%s 粘贴导入：不保存，提示实际按钮会自动测试', async (variant, label) => {
     const user = userEvent.setup()
-    renderForm({ variant: 'settings' })
+    renderForm({ variant })
     await user.click(screen.getByRole('button', { name: '粘贴导入' }))
-    // 该框的交互就是粘贴（一次原子的 input 事件），不逐键打字
     const box = screen.getByLabelText('粘贴连接配置')
     await user.click(box)
-    await user.paste('面板地址: https://panel-b.example.com\nAPI Key: fake-key-xyz')
+    await user.paste('面板地址: https://panel-b.example.com\nAPI Key: {{SECRET_yxv206zh}}')
     await user.click(screen.getByRole('button', { name: '填入表单' }))
 
     expect(screen.getByLabelText('面板地址')).toHaveValue('https://panel-b.example.com')
     expect(await screen.findByText('已填入面板地址与 API Key')).toBeInTheDocument()
-    // 只填入：store 不变，用户必须先测试/保存
+    expect(screen.getByText(/自动测试/)).toHaveTextContent(`「${label}」`)
     expect(useConnectionStore.getState().baseUrl).toBe('')
     expect(useConnectionStore.getState().apiKey).toBe('')
   })
@@ -1132,8 +1404,13 @@ describe('ConnectionForm 复制 / 粘贴导入', () => {
     await user.paste('API Key: fake-key-no-url')
     await user.click(screen.getByRole('button', { name: '填入表单' }))
 
-    expect(await screen.findByText(/没找到面板地址/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(/没找到面板地址/)
+    expect(box).toBeInvalid()
+    expect(box).toHaveAccessibleDescription(/没找到面板地址/)
     expect(screen.getByLabelText('面板地址')).toHaveValue('')
+    await user.clear(box)
+    expect(box).not.toBeInvalid()
+    expect(box).not.toHaveAccessibleDescription(/没找到面板地址/)
   })
 
   /**

@@ -80,6 +80,9 @@ export const playerInventorySchema = z.object({
   partial: z.boolean(),
 })
 
+/** 当前读取的异常与可用快照并存，不能由快照的完整性反推实时读取结果。 */
+const inventoryIssueSchema = z.enum(['incomplete', 'truncated', 'failed']).optional()
+
 /** 玩家列表项（在线/离线超集） */
 export const playerSchema = z.object({
   name: z.string(),
@@ -121,11 +124,12 @@ export const playerSchema = z.object({
   isFlying: z.boolean(),
   isSneaking: z.boolean(),
   isSprinting: z.boolean(),
-  isBurning: z.boolean(),
-  isFrozen: z.boolean(),
+  isBurning: z.boolean().optional(),
+  isFrozen: z.boolean().optional(),
   potionEffects: z.array(playerPotionEffectSchema).optional(),
   ipHistory: z.array(ipHistoryEntrySchema).optional(),
   inventory: playerInventorySchema.nullable(),
+  inventoryIssue: inventoryIssueSchema,
   events: z.array(playerEventSchema),
   sessions: z.array(playerSessionSchema),
   stats: playerStatsSchema,
@@ -134,22 +138,16 @@ export const playerSchema = z.object({
 /** 玩家列表（在线 + 离线混合，非分页信封） */
 export const playerListSchema = z.array(playerSchema)
 
-/**
- * 玩家详情端点响应（观测边界：核心字段严格，RCON 动态字段透传）。
- * 详情聚合 baseInfo 与 RCON 实时采集，后者字段集随实例状态浮动，
- * 故仅锁定身份与时长等稳定字段，zod 默认忽略未声明键。
- */
-export const playerDetailsResponseSchema = z.object({
-  name: z.string(),
-  uuid: z.string(),
-  isOnline: z.boolean(),
-  isOp: z.boolean(),
-  /** 同 `playerSchema`：满员时免排队，仅对显式打开的 OP 为真 */
-  bypassesPlayerLimit: z.boolean().optional(),
-  isWhitelisted: z.boolean(),
-  isBanned: z.boolean(),
-  totalPlayTime: z.number(),
-  lastSeen: z.string().nullable(),
+/** 详情只保证身份与时长；动态字段在可用时沿用名单的同一契约。 */
+export const playerDetailsResponseSchema = playerSchema.partial().required({
+  name: true,
+  uuid: true,
+  isOnline: true,
+  isOp: true,
+  isWhitelisted: true,
+  isBanned: true,
+  totalPlayTime: true,
+  lastSeen: true,
 })
 
 /** 封禁操作响应（临时封禁返回到期时间，永久/未传时长为 null） */

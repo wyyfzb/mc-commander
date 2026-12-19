@@ -12,7 +12,8 @@
  * 要的是同一份区块头而不是第二层卡片面——「面」与「头」拆开后，配方仍只有一份。
  */
 import type { LucideIcon } from 'lucide-react'
-import { Card } from '@/components/mcs/card'
+import { Card, CardTitle } from '@/components/mcs/card'
+import { SEMANTIC_TONE_CLASSES } from '@/components/mcs/tone'
 
 interface SettingsSectionHeaderProps {
   icon: LucideIcon
@@ -29,11 +30,13 @@ export function SettingsSectionHeader({
 }: SettingsSectionHeaderProps) {
   return (
     <div className="mb-4 flex items-start gap-3">
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-mcs-sm bg-mcs-accent-bg-subtle">
-        <Icon className="size-4 text-mcs-accent-fg" aria-hidden />
+      <div
+        className={`flex size-8 shrink-0 items-center justify-center rounded-mcs-sm ${SEMANTIC_TONE_CLASSES.accent.bg}`}
+      >
+        <Icon className={`size-4 ${SEMANTIC_TONE_CLASSES.accent.text}`} aria-hidden />
       </div>
-      <div>
-        <h3 className="text-mcs-lg font-semibold text-mcs-text-default">{title}</h3>
+      <div className="min-w-0 wrap-anywhere">
+        <CardTitle>{title}</CardTitle>
         <p className="mt-1 text-mcs-xs text-mcs-text-muted">{description}</p>
       </div>
     </div>

@@ -29,42 +29,62 @@ function fileLine(
   info: { exists: boolean; sizeBytes: number | null; modifiedAt: string | null },
 ) {
   return (
-    <div className="flex items-center justify-between gap-3 py-1">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5">
       <span className="text-mcs-xs text-mcs-text-muted">{label}</span>
       <span className="text-mcs-xs text-mcs-text-default">
         {info.exists
-          ? `${formatFileSize(info.sizeBytes ?? 0)} · ${formatTime(info.modifiedAt)}`
+          ? `${info.sizeBytes == null ? '大小未知' : formatFileSize(info.sizeBytes)} · ${formatTime(info.modifiedAt)}`
           : '不存在'}
       </span>
     </div>
   )
 }
 
-export function WorldRollbackCard({ instanceId }: { instanceId: string }) {
-  const [confirming, setConfirming] = useState(false)
+export function WorldRollbackCard({
+  instanceId,
+  instanceName,
+}: {
+  instanceId: string
+  instanceName: string
+}) {
   const navigate = useNavigate()
   const infoQuery = useWorldRollback(instanceId)
   const rollback = useRollbackWorld(instanceId)
   const info = infoQuery.data
+  const [target, setTarget] = useState<typeof info>()
+  const canRollback =
+    !!info?.restorable &&
+    !infoQuery.isError &&
+    !infoQuery.isPaused &&
+    !infoQuery.isFetching &&
+    !rollback.isPending
+  const confirmed =
+    canRollback &&
+    !!target &&
+    target.levelDatOld.modifiedAt === info.levelDatOld.modifiedAt &&
+    target.levelDatOld.sizeBytes === info.levelDatOld.sizeBytes &&
+    target.levelDat.modifiedAt === info.levelDat.modifiedAt &&
+    target.levelDat.sizeBytes === info.levelDat.sizeBytes
 
   const handleConfirm = async () => {
+    if (!confirmed) return
     try {
       const result = await rollback.mutateAsync()
-      setConfirming(false)
+      setTarget(undefined)
       toast.success(
         result.safetyFile
           ? `已回退上一代存档，启动服务器后生效；回退前的 level.dat 已留副本 ${result.safetyFile}（世界目录 ${result.worldName}/）`
           : '已回退上一代存档，启动服务器后生效',
       )
     } catch (e) {
-      setConfirming(false)
+      setTarget(undefined)
       toast.error(`回退失败：${getFriendlyErrorText(e)}`)
       void infoQuery.refetch()
     }
   }
 
   return (
-    <Card id="world-rollback" className="flex flex-col gap-2 scroll-mt-3">
+    <Card id="world-rollback" className="flex min-w-0 flex-col gap-2 scroll-mt-3">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <RotateCcw className="size-4 text-mcs-text-muted" aria-hidden="true" />
@@ -72,15 +92,14 @@ export function WorldRollbackCard({ instanceId }: { instanceId: string }) {
         </CardTitle>
       </CardHeader>
       <CardBody className="flex flex-col gap-3">
-        <p className="text-mcs-xs text-mcs-text-muted">
-          level.dat_old 是服务端每次保存时留下的上一份 level.dat。它能救「level.dat
-          被写坏、服务器起不来」：只回退种子、难度、出生点等元数据，<b>不回退区块数据</b>
-          ；与上面的整包备份不是一回事。
+        <p className="text-mcs-sm text-mcs-text-muted">
+          如果 level.dat 损坏导致无法启动，可用上一代文件回退种子、难度和出生点等元数据。
+          <b>不回退区块数据</b>，也不会替换插件或配置。
         </p>
 
         {infoQuery.isError ? (
           <NoticeBanner variant="warning">
-            <span className="flex items-center justify-between gap-3">
+            <span className="flex flex-wrap items-center justify-between gap-2">
               <span className="min-w-0">
                 读取回退信息失败：{getFriendlyErrorText(infoQuery.error)}
               </span>
@@ -102,18 +121,23 @@ export function WorldRollbackCard({ instanceId }: { instanceId: string }) {
             </div>
 
             {info.restorable ? (
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-mcs-xs text-mcs-text-muted">
                   服务器已停止，可以回退。回退前会把当前 level.dat 在世界目录另存一份副本。
                 </span>
-                <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!canRollback}
+                  onClick={() => setTarget(info)}
+                >
                   <RotateCcw aria-hidden />
                   用上一代存档恢复
                 </Button>
               </div>
             ) : info.reason === 'server_running' ? (
               <NoticeBanner variant="info">
-                <span className="flex items-center justify-between gap-3">
+                <span className="flex flex-wrap items-center justify-between gap-2">
                   <span className="min-w-0">
                     服务器正在运行，回退前请先停止服务器（运行中写 level.dat 会被下一次保存覆盖）。
                   </span>
@@ -134,8 +158,11 @@ export function WorldRollbackCard({ instanceId }: { instanceId: string }) {
       </CardBody>
 
       <ConfirmDialog
-        open={confirming}
-        onOpenChange={setConfirming}
+        open={!!target}
+        onOpenChange={(open) => {
+          if (!open) setTarget(undefined)
+        }}
+        confirmDisabled={!confirmed}
         title="用上一代存档恢复？"
         description="这会用 level.dat_old 覆盖当前 level.dat。只回退世界元数据（种子、难度、出生点等），区块数据不会回退；当前 level.dat 会先在世界目录另存一份副本。"
         cancelText="取消"
@@ -143,7 +170,21 @@ export function WorldRollbackCard({ instanceId }: { instanceId: string }) {
         danger
         loading={rollback.isPending}
         onConfirm={() => void handleConfirm()}
-      />
+      >
+        {target && (
+          <div className="text-mcs-sm">
+            <p className="break-all font-semibold">
+              目标服务器：{instanceName}（{instanceId}）
+            </p>
+            {fileLine('上一代 level.dat_old', target.levelDatOld)}
+            {!confirmed && !rollback.isPending && (
+              <NoticeBanner variant="warning" role="alert">
+                文件或服务器状态已变化，请取消后重新核对。
+              </NoticeBanner>
+            )}
+          </div>
+        )}
+      </ConfirmDialog>
     </Card>
   )
 }

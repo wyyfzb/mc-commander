@@ -6,6 +6,7 @@ import { SearchAddon, type ISearchDecorationOptions } from '@xterm/addon-search'
 // 官方 CSS 必须引入：缺失会导致测量元素可见（32 个问号乱码行）+ 光标/选区样式缺失
 import '@xterm/xterm/css/xterm.css'
 import {
+  Activity,
   ChevronDown,
   ChevronUp,
   Download,
@@ -20,10 +21,19 @@ import {
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { IconButton } from '@/components/mcs/icon-button'
-import { InstanceControls } from '@/features/dashboard/components/instance-controls'
+import { CardTitle } from '@/components/mcs/card'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
+import { queryFailed } from '@/lib/query-phase'
 import { useTerminalStore } from '@/stores/terminal'
 import { useServerStore } from '@/stores/server'
 import { useConnectionStore } from '@/stores/connection'
@@ -36,12 +46,12 @@ import { copyText } from '@/lib/clipboard'
 import { useUiStore } from '@/stores/ui'
 import { useResolvedTheme } from '@/hooks/use-resolved-theme'
 import type { LogEntry } from '@/api/types'
-import type { LogLevel, TerminalLogEntry } from '@/lib/terminal-log'
+import { MAX_BUFFER_ENTRIES, type LogLevel, type TerminalLogEntry } from '@/lib/terminal-log'
 
 /**
  * ServerTerminal —— xterm 终端（business 组件）
  * - 独立深底（--mcs-bg-subtle）+ 等宽；级别四色编码（无文字前缀，仅颜色）
- * - 缓冲 2000 条（store，切页不丢）；自动滚动（上滚 >60px 暂停）
+ * - 缓冲 2000 条（store，切页不丢）；上滚暂停跟随，回到底部恢复
  * - JVM 警告默认隐藏（眼睛切换）；清空；下载日志；终端内搜索
  *   （放大镜 / Ctrl/⌘+F 打开，SearchAddon 装饰高亮 + n/m 计数，Esc 关闭清除回焦点）
  */
@@ -53,8 +63,6 @@ const LEVEL_ANSI: Record<LogLevel, number> = {
   ERROR: 31,
   INPUT: 32,
 }
-/** 警示级加粗（视觉低项：WARN 黄色与 INFO 同重，粗体提升警示权重） */
-const BOLD_LEVELS = new Set<LogLevel>(['WARN'])
 
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || undefined!
@@ -68,19 +76,18 @@ function buildXtermTheme() {
   const text = cssVar('--mcs-terminal-fg')
   const bg = cssVar('--mcs-terminal-bg')
   const subtle = cssVar('--mcs-terminal-subtle')
-  const palette = Array.from({ length: 16 }, () => text)
-  palette[31] = error
-  palette[33] = warning
-  palette[32] = accent
-  palette[37] = text
-  palette[8] = subtle
   return {
     background: bg,
     foreground: text,
     cursor: accent,
     cursorAccent: bg,
     selectionBackground: subtle,
-    ansi: palette as unknown as string[],
+    red: error,
+    yellow: warning,
+    brightYellow: warning,
+    green: accent,
+    white: text,
+    brightBlack: subtle,
   }
 }
 
@@ -109,39 +116,28 @@ interface SearchResult {
 }
 
 export function ServerTerminal({
-  isLoading = false,
   headerNotice,
+  visible = true,
+  compact = false,
 }: {
-  isLoading?: boolean
-  /**
-   * 工具条左侧的附加内容（如崩溃指引条）：工具条高度固定，塞进来不占额外高度。
-   * 契约：内容必须自己按本卡的容器宽（本卡已声明 `@container`）决定窄容器下的表现——
-   * 工具条不换行，塞不下的内容会盖到右侧图标按钮上。
-   */
   headerNotice?: ReactNode
+  visible?: boolean
+  compact?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<FitAddon | null>(null)
-  const renderedCountRef = useRef(0)
-  const autoScrollRef = useRef(true)
   const srLiveRef = useRef<HTMLDivElement>(null)
   const theme = useResolvedTheme()
-  const autoScrollEnabled = useUiStore((s) => s.terminalAutoScroll)
-  // onScroll 注册于 mount effect，闭包捕获首渲染值——ref 同步最新偏好
-  const autoScrollEnabledRef = useRef(autoScrollEnabled)
-  // eslint-disable-next-line react/refs -- latest-ref 模式：滚动处理器闭包读最新偏好，避免反复注销重挂
-  autoScrollEnabledRef.current = autoScrollEnabled
-  const buffer = useTerminalStore((s) => s.buffer)
-  const pushNothing = useTerminalStore((s) => s.setInstance)
+  const instanceId = useServerStore((s) => s.instanceId)
+  const hasLogs = useTerminalStore((s) => s.instanceId === instanceId && s.buffer.length > 0)
+  const setInstance = useTerminalStore((s) => s.setInstance)
   const clearTerminal = useTerminalStore((s) => s.clear)
   const fillHistory = useTerminalStore((s) => s.fillHistory)
-  const instanceId = useServerStore((s) => s.instanceId)
-  const isRunning = useServerStore((s) => s.status?.isRunning ?? false)
+  const stopped = useServerStore(
+    (s) => s.status?.id === s.instanceId && s.status?.startupState === 'stopped',
+  )
   const config = useConnectionStore()
   const [showJvmWarnings, setShowJvmWarnings] = useState(false)
-  // 眼睛开关 latest-ref：增量渲染 effect 内检测切换 → 全量重写（闭包读最新值）
-  const showJvmWarningsRef = useRef(showJvmWarnings)
   const [downloading, setDownloading] = useState(false)
   const [copied, setCopied] = useState(false)
   // 终端内搜索（SearchAddon；canvas 渲染下浏览器原生 Ctrl/⌘+F 对终端内容无效）
@@ -158,37 +154,33 @@ export function ServerTerminal({
     setSearch({ open: false, query: '', result: null })
   }
 
-  // 历史日志（组件挂载时回填，store 去重）
+  // 切服先绑定缓冲，缓存命中的历史日志在首个 effect 周期就可能回填。
   const logsQuery = useInstanceLogs(instanceId ?? '', 200)
+  const logsFailed = queryFailed(logsQuery)
   useEffect(() => {
-    if (instanceId && logsQuery.data) {
-      fillHistory(instanceId, logsQuery.data)
-    }
+    setInstance(instanceId)
+    searchAddonRef.current?.clearDecorations()
+  }, [instanceId, setInstance])
+
+  useEffect(() => {
+    if (instanceId && logsQuery.data) fillHistory(instanceId, logsQuery.data)
   }, [instanceId, logsQuery.data, fillHistory])
 
-  // 服务器切换 → store 清空旧缓冲；xterm 必须同步 clear + 重置增量计数，
-  // 否则 buffer 归零瞬间「等待服务器日志」占位浮在旧服务器日志上重叠，
-  // 且旧日志残留污染新服务器视图（fillHistory 回填后从 0 重渲染）
+  // xterm 在隐藏容器中会缓存零宽字格；只在终端可见时挂载画布，日志由实例缓冲保留。
   useEffect(() => {
-    pushNothing(instanceId)
-    searchAddonRef.current?.clearDecorations()
-    const term = xtermRef.current
-    if (term) {
-      term.clear()
-      renderedCountRef.current = 0
-    }
-  }, [instanceId, pushNothing])
-
-  // xterm 初始化（一次）
-  useEffect(() => {
-    if (!containerRef.current) return
+    if (!visible || !containerRef.current) return
+    const fontFamily = cssVar('--mcs-font-mono') || 'monospace'
+    const fontSize = Number.parseFloat(cssVar('--mcs-font-size-xs'))
+    const font = `${fontSize}px ${fontFamily}`
+    // xterm 缓存首次测出的字宽。字体未到时先用系统等宽栈，加载后切换字体触发重新测量。
+    const fontReady = !document.fonts || document.fonts.check(font)
     const term = new Terminal({
       convertEol: true,
-      fontSize: 12,
-      fontFamily: cssVar('--mcs-font-mono') || 'monospace',
-      lineHeight: 1.4,
+      fontSize,
+      fontFamily: fontReady ? fontFamily : 'monospace',
+      lineHeight: 1.5,
       theme: buildXtermTheme(),
-      scrollback: 2000,
+      scrollback: MAX_BUFFER_ENTRIES,
       allowProposedApi: true,
       screenReaderMode: true,
     })
@@ -216,8 +208,19 @@ export function ServerTerminal({
     term.open(containerRef.current)
     fit.fit()
     xtermRef.current = term
-    fitRef.current = fit
     searchAddonRef.current = searchAddon
+    if (!fontReady) {
+      void document.fonts.load(font).then(
+        () => {
+          if (xtermRef.current !== term) return
+          term.options.fontFamily = fontFamily
+          fit.fit()
+        },
+        () => {
+          // 字体资源不可用时保留可读的系统等宽字形。
+        },
+      )
+    }
 
     const onResize = () => fit.fit()
     window.addEventListener('resize', onResize)
@@ -226,26 +229,15 @@ export function ServerTerminal({
     const ro = new ResizeObserver(() => fit.fit())
     ro.observe(containerRef.current)
 
-    // 自动滚动：用户上滚 >60px 暂停，回到底部恢复；偏好关闭（B5）则恒不跟随
-    term.onScroll(() => {
-      if (!autoScrollEnabledRef.current) {
-        autoScrollRef.current = false
-        return
-      }
-      const maxScroll = term.buffer.active.baseY + term.buffer.active.cursorY - term.rows
-      autoScrollRef.current = maxScroll - term.buffer.active.viewportY < 3
-    })
-
     return () => {
       window.removeEventListener('resize', onResize)
       ro.disconnect()
       // addon 随 term.dispose 一并释放；refs 同步置空避免悬垂
       term.dispose()
       xtermRef.current = null
-      fitRef.current = null
       searchAddonRef.current = null
     }
-  }, [])
+  }, [visible])
 
   // 主题变化：重建 xterm 调色板
   useEffect(() => {
@@ -254,54 +246,61 @@ export function ServerTerminal({
     term.options.theme = buildXtermTheme()
   }, [theme])
 
-  // 缓冲增量渲染；眼睛开关切换 → 清屏 + 从头按新过滤态全量重写。
-  // （原独立切换 effect 只 clear 不重写，切换后历史行不回填、
-  // 终端空白直到下一条新日志到达——现合并到同一 effect，切换即重写）
+  // 直接订阅日志，避免每行重渲染整条工具栏；清空与首条新日志可能落在同一 React 批次。
   useEffect(() => {
     const term = xtermRef.current
-    if (!term) return
-    // 缓冲归零联动清屏：启动/重启路径经 store.resetForRestart 清缓冲，
-    // xterm 画布必须同步清——否则当次运行的新日志追加在上一轮渲染行后残留
-    if (buffer.length === 0 && renderedCountRef.current > 0) {
-      term.clear()
-      renderedCountRef.current = 0
+    if (!visible) return
+    const mirror = srLiveRef.current
+    if (!term || !mirror) return
+    let last: TerminalLogEntry | undefined
+    const clear = () => {
+      // xterm 异步消费 write，清屏必须排在旧日志之后、新日志之前。
+      term.write('', () => {
+        if (xtermRef.current === term) term.clear()
+      })
+      mirror.textContent = ''
+      last = undefined
     }
-    if (showJvmWarningsRef.current !== showJvmWarnings) {
-      showJvmWarningsRef.current = showJvmWarnings
-      term.clear()
-      renderedCountRef.current = 0
+    const sync = ({ instanceId: owner, buffer }: ReturnType<typeof useTerminalStore.getState>) => {
+      if (owner !== instanceId) return
+      // 满缓冲裁头会保留条目引用；从尾部找游标，单条追加只比较两次，同文也不去重。
+      const start = last ? buffer.lastIndexOf(last) + 1 : 0
+      if (last && !start) clear()
+      if (start === buffer.length) return
+      last = buffer.at(-1)
+      const { viewportY, baseY } = term.buffer.active
+      const follow = useUiStore.getState().terminalAutoScroll
+      for (let i = start; i < buffer.length; i++) {
+        const entry = buffer[i]!
+        if (entry.jvmWarning && !showJvmWarnings) continue
+        const ansi = LEVEL_ANSI[entry.level]
+        term.write(`\x1b[${ansi}m${entry.text}\x1b[0m\r\n`)
+      }
+      if (viewportY === baseY) {
+        if (follow) term.scrollToBottom()
+        else
+          term.write('', () => {
+            if (xtermRef.current === term) term.scrollToLine(viewportY)
+          })
+      }
+      const lines: string[] = []
+      for (let i = buffer.length - 1; i >= 0 && lines.length < SR_LINE_COUNT; i--) {
+        const entry = buffer[i]!
+        if (!entry.jvmWarning || showJvmWarnings) lines.push(entry.text)
+      }
+      mirror.textContent = lines.reverse().join('\n')
     }
-    const rendered = renderedCountRef.current
-    if (buffer.length === rendered) return
-
-    for (let i = rendered; i < buffer.length; i++) {
-      const entry = buffer[i] as TerminalLogEntry
-      if (entry.jvmWarning && !showJvmWarnings) continue
-      const ansi = LEVEL_ANSI[entry.level]
-      const bold = BOLD_LEVELS.has(entry.level) ? '1;' : ''
-      term.write(`\x1b[${bold}${ansi}m${entry.text}\x1b[0m\r\n`)
+    sync(useTerminalStore.getState())
+    const unsubscribe = useTerminalStore.subscribe(sync)
+    return () => {
+      unsubscribe()
+      if (xtermRef.current === term) clear()
     }
-    renderedCountRef.current = buffer.length
-    if (autoScrollRef.current) {
-      term.scrollToBottom()
-    }
-    // 同步屏读镜像：取最近 N 行纯文本
-    if (srLiveRef.current) {
-      const allVisible = buffer
-        .filter((e) => {
-          const entry = e as TerminalLogEntry
-          return !(entry.jvmWarning && !showJvmWarnings)
-        })
-        .map((e) => (e as TerminalLogEntry).text)
-      srLiveRef.current.textContent = allVisible.slice(-SR_LINE_COUNT).join('\n')
-    }
-  }, [buffer, showJvmWarnings])
+  }, [instanceId, showJvmWarnings, visible])
 
   // 清空（工具栏按钮 + Ctrl/⌘+L 共用）
   const handleClear = useCallback(() => {
     clearTerminal()
-    xtermRef.current?.clear()
-    renderedCountRef.current = 0
     // 缓冲已清空，搜索高亮/计数随之失效
     searchAddonRef.current?.clearDecorations()
     setSearch((s) => ({ ...s, result: null }))
@@ -311,8 +310,9 @@ export function ServerTerminal({
   const handleCopy = useCallback(() => {
     const term = xtermRef.current
     if (!term) return
-    const selection = term.getSelection()
-    const text = selection || buffer.map((e) => (e as TerminalLogEntry).text).join('\n')
+    const { instanceId: owner, buffer } = useTerminalStore.getState()
+    if (owner !== instanceId) return
+    const text = term.getSelection() || buffer.map((entry) => entry.text).join('\n')
     if (!text) {
       toast.info('暂无内容可复制', { duration: 1500 })
       return
@@ -327,10 +327,11 @@ export function ServerTerminal({
         toast.error('复制失败，请手动复制')
       }
     })
-  }, [buffer])
+  }, [instanceId])
 
   // Ctrl/⌘+L 清屏（P0 服主肌肉记忆；window capture 覆盖输入框焦点，dashboard 内任意位置生效）
   useEffect(() => {
+    if (!visible) return
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
         e.preventDefault()
@@ -339,7 +340,7 @@ export function ServerTerminal({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [handleClear])
+  }, [handleClear, visible])
 
   // 终端内搜索：装饰高亮 + n/m 计数（onDidChangeResults 驱动）；Esc 关闭并清除恢复焦点
   const handleSearchNext = useCallback(() => {
@@ -400,27 +401,34 @@ export function ServerTerminal({
   }
 
   return (
-    /* min-h-[60vh] 是单列布局的高度下限（窄屏堆叠时给终端一个可用高度）；
-       与 dashboard-page 的分栏同档切到 min-h-0——分栏后终端改为吃满剩余高度 */
     <section
       data-testid="server-terminal"
-      className="@container animate-mcs-fade-up mcs-delay-4 flex min-h-[60vh] flex-1 flex-col overflow-hidden rounded-mcs-md border border-mcs-border-container shadow-mcs-card @5xl:min-h-0"
-      style={{ background: 'var(--mcs-terminal-bg)' }}
+      className="@container flex min-h-60 flex-1 flex-col overflow-hidden bg-mcs-terminal-bg @xl/dashboard:min-h-44 @3xl/dashboard:min-h-[max(17rem,45svh)] @5xl/dashboard:min-h-48"
     >
-      {/* 工具栏（实底）。固定 h-10 且不换行 ⇒ 内联内容必须自己压成单行，
-          故 e2e 需要能直接量到这条工具条的盒子（testid 只为那条几何断言存在） */}
       <div
         data-testid="terminal-toolbar"
-        className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-mcs-border-muted bg-mcs-bg-muted px-2"
+        className="flex shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-mcs-border-muted bg-mcs-bg-muted px-2.5 py-2 @xs:gap-x-2 @xs:px-3 @2xl:gap-x-3 @2xl:px-4 @2xl:py-2.5"
       >
-        <div className="flex min-w-0 items-center gap-2">
-          <InstanceControls />
-          {/* 宽容器下才渲染：工具条固定 h-10 且不换行，空间不够时内联内容会溢出到右侧图标按钮
-              **底下**（实测 375/480 下点「看诊断」落到「显示 JVM 警告」）。门槛由提示条自己按
-              本卡宽度判（见 CrashPointerNotice 的 @[750px]），插槽不替它定档 */}
-          {headerNotice}
-        </div>
-        <div className="flex items-center gap-1">
+        <CardTitle className="flex shrink-0 items-center gap-1.5">
+          <TerminalSquare className="hidden size-4 text-mcs-accent-fg @xs:block" aria-hidden />
+          终端
+        </CardTitle>
+        {headerNotice}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto px-1 @xs:px-2"
+          disabled={!instanceId}
+          onClick={() => useUiStore.getState().setPerfSheetInstanceId(instanceId)}
+        >
+          <Activity className="hidden size-3.5 @xs:block" aria-hidden />
+          查卡顿
+        </Button>
+        <div
+          role="group"
+          aria-label="日志工具"
+          className="flex shrink-0 items-center gap-0.5 text-mcs-text-muted @xs:gap-1"
+        >
           <IconButton
             tooltip={`搜索终端内容（${primaryModifierLabel()}+F）`}
             tooltipSide="bottom"
@@ -430,54 +438,108 @@ export function ServerTerminal({
           >
             <Search aria-hidden />
           </IconButton>
-          <IconButton
-            tooltip={showJvmWarnings ? '隐藏 JVM 警告' : '显示 JVM 警告'}
-            tooltipSide="bottom"
-            onClick={() => setShowJvmWarnings((v) => !v)}
-            aria-label={showJvmWarnings ? '隐藏 JVM 警告' : '显示 JVM 警告'}
-          >
-            {showJvmWarnings ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
-          </IconButton>
-          <IconButton
-            tooltip="复制终端内容"
-            tooltipSide="bottom"
-            onClick={handleCopy}
-            aria-label="复制终端内容"
-          >
-            {copied ? <Check className="text-mcs-success-fg" aria-hidden /> : <Copy aria-hidden />}
-          </IconButton>
-          <IconButton
-            tooltip="清空终端"
-            tooltipSide="bottom"
-            onClick={handleClear}
-            aria-label="清空终端"
-          >
-            <Eraser aria-hidden />
-          </IconButton>
-          <IconButton
-            tooltip="下载日志"
-            tooltipSide="bottom"
-            onClick={() => void handleDownload()}
-            disabled={downloading}
-            aria-label="下载日志"
-          >
-            {downloading ? (
-              <Loader2 className="animate-spin" aria-hidden />
-            ) : (
-              <Download aria-hidden />
-            )}
-          </IconButton>
+          {compact ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="secondary">
+                  日志工具
+                  <ChevronDown aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" collisionPadding={12}>
+                <DropdownMenuItem
+                  className="min-h-10"
+                  onSelect={() => setShowJvmWarnings((v) => !v)}
+                >
+                  {showJvmWarnings ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+                  {showJvmWarnings ? '隐藏 JVM 警告' : '显示 JVM 警告'}
+                </DropdownMenuItem>
+                <DropdownMenuItem className="min-h-10" onSelect={handleCopy}>
+                  <Copy aria-hidden />
+                  复制终端内容
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="min-h-10"
+                  disabled={downloading}
+                  onSelect={() => void handleDownload()}
+                >
+                  <Download aria-hidden />
+                  下载日志
+                </DropdownMenuItem>
+                <DropdownMenuItem className="min-h-10" onSelect={handleClear}>
+                  <Eraser aria-hidden />
+                  清空终端
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <>
+              <IconButton
+                tooltip={showJvmWarnings ? '隐藏 JVM 警告' : '显示 JVM 警告'}
+                tooltipSide="bottom"
+                onClick={() => setShowJvmWarnings((v) => !v)}
+                aria-label={showJvmWarnings ? '隐藏 JVM 警告' : '显示 JVM 警告'}
+              >
+                {showJvmWarnings ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+              </IconButton>
+              <IconButton
+                tooltip="复制终端内容"
+                tooltipSide="bottom"
+                onClick={handleCopy}
+                aria-label="复制终端内容"
+              >
+                {copied ? (
+                  <Check className="text-mcs-success-fg" aria-hidden />
+                ) : (
+                  <Copy aria-hidden />
+                )}
+              </IconButton>
+              <IconButton
+                tooltip="清空终端"
+                tooltipSide="bottom"
+                onClick={handleClear}
+                aria-label="清空终端"
+              >
+                <Eraser aria-hidden />
+              </IconButton>
+              <IconButton
+                tooltip="下载日志"
+                tooltipSide="bottom"
+                onClick={() => void handleDownload()}
+                disabled={downloading}
+                aria-label="下载日志"
+              >
+                {downloading ? (
+                  <Loader2 className="animate-spin" aria-hidden />
+                ) : (
+                  <Download aria-hidden />
+                )}
+              </IconButton>
+            </>
+          )}
         </div>
       </div>
 
-      {/* 终端区 */}
+      {logsFailed && (
+        <NoticeBanner variant="error" className="shrink-0 rounded-none">
+          <span className="flex flex-wrap items-center justify-between gap-1">
+            <span>历史日志加载失败</span>
+            <NoticeBannerAction
+              onClick={() => void logsQuery.refetch()}
+              disabled={logsQuery.isFetching}
+            >
+              重试读取日志
+            </NoticeBannerAction>
+          </span>
+        </NoticeBanner>
+      )}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {/* 搜索条（右上浮层）：Enter/下按钮向后、Shift+Enter/上按钮向前、Esc 关闭清除高亮回焦点终端 */}
         {search.open && (
           <div
             role="search"
             aria-label="终端内容搜索"
-            className="absolute right-2 top-2 z-(--mcs-z-local) flex items-center gap-1 rounded-mcs-md border border-mcs-border-container bg-popover p-1 shadow-mcs-raised"
+            className="absolute inset-x-2 top-2 z-(--mcs-z-local) flex items-center gap-1 rounded-mcs-md border border-mcs-border-container bg-popover p-1 shadow-mcs-raised @sm:left-auto"
           >
             <Input
               value={search.query}
@@ -497,7 +559,7 @@ export function ServerTerminal({
               }}
               placeholder="搜索终端内容..."
               aria-label="搜索终端内容"
-              className="h-7 w-44 text-mcs-xs"
+              className="h-7 flex-1 md:text-mcs-xs @sm:w-44 @sm:flex-none"
               autoFocus
             />
             <span
@@ -534,9 +596,13 @@ export function ServerTerminal({
           aria-label="终端输出"
           className="sr-only"
         />
-        <div ref={containerRef} className="absolute inset-0 p-2" data-testid="xterm-container" />
-        {isLoading && buffer.length === 0 ? (
-          // B17 首屏骨架：日志未到前占位（xterm 已挂载，日志到达自动替换）
+        {/* FitAddon 按父元素边框盒算列数；用 inset 留白，避免把内距算进画布。 */}
+        <div
+          ref={containerRef}
+          className="absolute inset-3 @2xl:inset-x-4"
+          data-testid="xterm-container"
+        />
+        {!logsFailed && logsQuery.isLoading && !hasLogs ? (
           <div
             className="pointer-events-none absolute inset-0 flex flex-col gap-2.5 p-4"
             role="status"
@@ -551,17 +617,15 @@ export function ServerTerminal({
               />
             ))}
           </div>
-        ) : buffer.length === 0 ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-mcs-text-muted">
+        ) : !logsFailed && !hasLogs ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-mcs-terminal-fg">
             <TerminalSquare className="size-4" aria-hidden />
             <span className="text-mcs-xs">等待服务器日志...</span>
           </div>
         ) : null}
       </div>
-      {/* 停止状态条：随 isRunning 显隐的 DOM 元素而非 xterm 画布内容——
-          画布只追加不可擦除，标记行写进画布后，刷新时 isRunning
-          短暂为 false 的竞态会让「运行中」服务器永久残留停止标记（实测） */}
-      {!isRunning && buffer.length > 0 && (
+      {/* 日志与实例快照独立到达。只有明确停止才将缓冲标为最后日志。 */}
+      {stopped && hasLogs && (
         <div
           className="shrink-0 border-t border-mcs-border-muted bg-mcs-bg-muted px-3 py-1.5 text-center text-mcs-xs text-mcs-text-muted"
           role="status"

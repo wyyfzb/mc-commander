@@ -7,18 +7,25 @@ import { create } from 'zustand'
  * - overlayRunner：仪表盘挂载时的终端回显执行器（高优先级，卸载自动回退）
  * 面板消费 runner = overlayRunner ?? baseRunner
  */
+type CommandRunner = (command: string) => void
+
 interface CommandBusState {
-  /** 全局执行器（CommandBridge 注册） */
-  baseRunner: ((command: string) => void) | null
-  /** 终端回显执行器（仪表盘 CommandInput 注册） */
-  overlayRunner: ((command: string) => void) | null
-  setBaseRunner: (runner: ((command: string) => void) | null) => void
-  setOverlayRunner: (runner: ((command: string) => void) | null) => void
+  /** 全局执行器（CommandBridge 注册；快捷命令需确认时在此拦截） */
+  baseRunner: CommandRunner | null
+  /** 快捷执行器（CommandBridge 注册；不复用专家输入通道） */
+  shortcutRunner: CommandRunner | null
+  /** 终端专家输入执行器（仪表盘 CommandInput 注册，不弹命令确认） */
+  overlayRunner: CommandRunner | null
+  setBaseRunner: (runner: CommandRunner | null) => void
+  setShortcutRunner: (runner: CommandRunner | null) => void
+  setOverlayRunner: (runner: CommandRunner | null) => void
 }
 
 export const useCommandBus = create<CommandBusState>()((set) => ({
   baseRunner: null,
+  shortcutRunner: null,
   overlayRunner: null,
   setBaseRunner: (runner) => set({ baseRunner: runner }),
+  setShortcutRunner: (runner) => set({ shortcutRunner: runner }),
   setOverlayRunner: (runner) => set({ overlayRunner: runner }),
 }))

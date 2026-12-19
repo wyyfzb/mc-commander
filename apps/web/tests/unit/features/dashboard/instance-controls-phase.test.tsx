@@ -127,6 +127,8 @@ describe('InstanceControls 启动确认（EULA 前置条件前移）', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '停止' }))
     expect(screen.getByText('关闭服务器')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveTextContent(mockInstanceStatus.name)
+    expect(screen.getByRole('dialog')).toHaveTextContent('3 名玩家当前在线')
   })
 
   it('重启经确认发起，收到新进程启动回执才提示', async () => {
@@ -184,7 +186,7 @@ describe('InstanceControls phase 中间态', () => {
     expect(stop).toBeDisabled()
     expect(stop.querySelector('.animate-spin')).not.toBeNull()
 
-    expect(screen.getByRole('button', { name: '启动' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '启动' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重启' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
 
@@ -215,7 +217,7 @@ describe('InstanceControls phase 中间态', () => {
     for (const name of ['停止', '重启', '保存']) {
       expect(screen.getByRole('button', { name })).toBeEnabled()
     }
-    expect(screen.getByRole('button', { name: '启动' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '启动' })).not.toBeInTheDocument()
   })
 
   it('无 phase（原行为）：运行中服务器停止可用且可触发确认', () => {

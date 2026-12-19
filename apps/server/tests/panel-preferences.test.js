@@ -40,7 +40,9 @@ describe('面板偏好', () => {
     const payload = {
       commandPresets: ['time set day', 'gamemode creative'],
       announcementPresets: [{ name: '重启预告', content: '服务器将在 5 分钟后重启' }],
-      kits: [{ name: '新手包', icon: '🌱', desc: '起步用', items: [{ id: 'bread', count: 16 }] }],
+      kits: [
+        { name: '新手包', icon: 'bread', desc: '起步用', items: [{ id: 'bread', count: 16 }] },
+      ],
       quickTeleports: { hideOrigin: true, items: [{ name: '出生点', x: 0, y: 64, z: 0 }] },
       notificationPreferences: {
         level: 'record-only',

@@ -1,8 +1,4 @@
-/**
- * InventoryTab 测试：41 格布局 / 数量角标 / hover tooltip / 子 Tab 切换 / 快照与截断提示 / 空态三分支
- * mock 数据为结构占位（虚构玩家 Steve/Alex），严禁真实玩家/服务器信息
- */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -235,7 +231,7 @@ describe('InventoryTab 格子浮层（点按取解释，非 hover-only）', () =
 })
 
 describe('InventoryTab 子 Tab 切换', () => {
-  it('切到末影箱显示 27 格 + 统计 + 存档说明', async () => {
+  it('末影箱沿用整份数据的实时来源、27 格及空位数', async () => {
     const user = userEvent.setup()
     renderTab(
       samplePlayer({
@@ -252,7 +248,8 @@ describe('InventoryTab 子 Tab 切换', () => {
     expect(screen.getByAltText('netherite_ingot')).toBeInTheDocument()
     expect(screen.getByText('1/27')).toBeInTheDocument()
     expect(screen.getByText('26')).toBeInTheDocument() // 空位
-    expect(screen.getByText('末影箱数据来自玩家存档（playerdata EnderItems）')).toBeInTheDocument()
+    expect(screen.getByText('实时读取')).toBeInTheDocument()
+    expect(screen.queryByText(/玩家存档/)).not.toBeInTheDocument()
     // 玩家物品栏专属内容不再显示
     expect(screen.queryByText('头盔')).not.toBeInTheDocument()
   })
@@ -297,35 +294,78 @@ describe('InventoryTab 提示条', () => {
   })
 })
 
-describe('InventoryTab 空态三分支', () => {
-  it('封禁 → 锁图标提示', () => {
-    renderTab(makePlayer({ isBanned: true, inventory: makeInventory() }))
-    expect(screen.getByText('该玩家已被封禁，无法查看物品栏')).toBeInTheDocument()
+describe('InventoryTab 采集状态', () => {
+  it.each([{ isBanned: true }, { gameMode: 'spectator' as const }])(
+    '封禁或旁观不遮住已有快照 %j',
+    (overrides) => {
+      renderTab(makePlayer({ ...overrides, inventory: makeInventory({ source: 'snapshot' }) }))
+      expect(screen.getAllByTestId('inv-slot')).toHaveLength(41)
+      expect(screen.getByText(/存档快照/)).toBeVisible()
+    },
+  )
+
+  it('在线缺测不能断言通道故障，读取条件和重试可达', async () => {
+    const user = userEvent.setup()
+    const onRetry = vi.fn()
+    render(<InventoryTab player={makePlayer({ inventory: null })} onRetry={onRetry} />)
+    expect(screen.getByText('未取得物品栏数据')).toBeVisible()
+    expect(screen.getByText(/无法判断是否为空/)).toBeVisible()
+    expect(screen.queryByText(/RCON 不可用|RCON 未连接/)).not.toBeInTheDocument()
+    expect(screen.queryAllByTestId('inv-slot')).toHaveLength(0)
+    await user.click(screen.getByText('查看读取条件'))
+    expect(screen.getByText(/RCON.*存档/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: '重试' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('离线缺测不推断文件不存在', () => {
+    renderTab(makePlayer({ isOnline: false, inventory: null }))
+    expect(screen.getByText(/未取得存档快照/)).toBeVisible()
+    expect(screen.queryByText(/无 playerdata 存档文件/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['failed', /读取失败/],
+    ['truncated', /截断/],
+    ['incomplete', /读取不完整/],
+  ] as const)('读取异常 %s 不当成未采集', (inventoryIssue, hint) => {
+    renderTab(makePlayer({ inventoryIssue }))
+    expect(screen.getByText(hint)).toBeVisible()
+    expect(screen.queryByText('未取得物品栏数据')).not.toBeInTheDocument()
     expect(screen.queryAllByTestId('inv-slot')).toHaveLength(0)
   })
 
-  it('旁观模式 → 无物品栏提示', () => {
-    renderTab(makePlayer({ gameMode: 'spectator', inventory: makeInventory() }))
-    expect(screen.getByText('旁观模式无物品栏')).toBeInTheDocument()
+  it('实时读取截断但有完整快照：来源和原因都可见，空位统计属于快照', async () => {
+    const user = userEvent.setup()
+    renderTab(
+      makePlayer({ inventoryIssue: 'truncated', inventory: makeInventory({ source: 'snapshot' }) }),
+    )
+    expect(screen.getByText(/截断/)).toBeVisible()
+    expect(screen.getByText(/存档快照/)).toBeVisible()
+    expect(screen.queryByText('实时读取')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: '末影箱' }))
+    expect(screen.getByText(/末影箱为空/)).toBeVisible()
   })
 
-  it('在线且无数据 → RCON 不可用', () => {
-    renderTab(makePlayer({ isOnline: true, inventory: null }))
-    expect(screen.getByText('RCON 不可用')).toBeInTheDocument()
-    expect(screen.getByText(/请确认服务器已开启 RCON/)).toBeInTheDocument()
+  it('只有部分读数时保留物品，不把未知槽统计成空位', async () => {
+    const user = userEvent.setup()
+    renderTab(makePlayer({ inventory: makeInventory({ partial: true, main: [makeItem()] }) }))
+    expect(screen.getByAltText('diamond')).toBeInTheDocument()
+    expect(screen.getByText(/仅显示已获取部分/)).toBeVisible()
+    expect(screen.queryByText('1/27')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: '末影箱' }))
+    expect(screen.queryByText(/空位|末影箱为空|0\/27/)).not.toBeInTheDocument()
   })
 
-  it('离线且无数据 → 无存档数据', () => {
-    renderTab(makePlayer({ isOnline: false, inventory: null }))
-    expect(screen.getByText('无存档数据')).toBeInTheDocument()
-    expect(screen.getByText(/无 playerdata 存档文件/)).toBeInTheDocument()
+  it('物品名称保留模组命名空间，不重复添加原版前缀', async () => {
+    const user = userEvent.setup()
+    renderTab(makePlayer({ inventory: makeInventory({ main: [makeItem({ id: 'example:gem' })] }) }))
+    await user.click(screen.getByRole('button', { name: 'example:gem' }))
+    expect(await screen.findByText('example:gem')).toBeVisible()
   })
+})
 
-  it('封禁优先于无数据分支', () => {
-    renderTab(makePlayer({ isBanned: true, isOnline: true, inventory: null }))
-    expect(screen.getByText('该玩家已被封禁，无法查看物品栏')).toBeInTheDocument()
-    expect(screen.queryByText('RCON 不可用')).not.toBeInTheDocument()
-  })
+describe('InventoryTab 键盘导航', () => {
   it('漫游焦点：每张格网只占一个 Tab 落点，方向键按网格几何走不出行', async () => {
     const user = userEvent.setup()
     const player = samplePlayer()

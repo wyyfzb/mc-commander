@@ -140,7 +140,7 @@ export function DatapackPanel({
   const canCreate = supportsDatapackCreate(mcVersion)
 
   return (
-    <Card className="flex flex-col gap-3" size="default">
+    <Card className="@container flex flex-col gap-3" surface="plain" size="flush">
       <CardHeader className="flex flex-row items-center justify-between gap-2">
         <CardTitle className="flex items-center gap-2">
           <Package className="size-4" aria-hidden="true" />
@@ -291,7 +291,7 @@ export function DatapackPanel({
               status 落定后收掉，会让用户在首帧开始输入、随后连输入框一起消失 */}
           {mcVersionPending ? null : canCreate ? (
             <>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-col items-start gap-1.5 @lg:flex-row @lg:items-center">
                 <Input
                   className="h-7"
                   value={newId}

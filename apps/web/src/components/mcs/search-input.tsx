@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback, type ChangeEvent, type Ref } from 'react'
 import { Search, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
@@ -30,10 +31,20 @@ interface SearchInputProps {
 }
 
 const SIZE_STYLES = {
-  default: { input: 'h-10 pl-8', icon: 'size-3.5', iconPos: 'left-2.5', clear: 'right-2' },
-  // 紧凑档只缩高度，字号随 ui/input 基座（基座声明 md:text-sm，产物里带变体的规则排在后面，
-  // 会盖掉调用点未加变体的字号类——要显式改字号必须带 md: 同档）
-  sm: { input: 'h-7 pl-7', icon: 'size-3', iconPos: 'left-2', clear: 'right-2' },
+  default: {
+    input: 'pl-9',
+    icon: 'size-4 left-3',
+    clear: 'right-1.5',
+    padding: 'pr-10',
+    button: 'icon-sm',
+  },
+  sm: {
+    input: 'h-7 pl-7 py-0 md:text-mcs-xs',
+    icon: 'size-3.5 left-2',
+    clear: 'right-0.5 focus-visible:-outline-offset-2',
+    padding: 'pr-8',
+    button: 'icon-xs',
+  },
 } as const
 
 export function SearchInput({
@@ -79,7 +90,7 @@ export function SearchInput({
     }
   }, [])
 
-  const prClass = value && clearable ? 'pr-8' : ''
+  const prClass = value && clearable ? s.padding : ''
 
   return (
     <div className={cn('relative', className)}>
@@ -87,7 +98,6 @@ export function SearchInput({
         className={cn(
           'pointer-events-none absolute top-1/2 -translate-y-1/2 text-mcs-text-muted',
           s.icon,
-          s.iconPos,
         )}
         aria-hidden
       />
@@ -101,17 +111,16 @@ export function SearchInput({
         data-testid={testId}
       />
       {value && clearable && (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size={s.button}
           onClick={handleClear}
           aria-label="清空搜索"
-          className={cn(
-            'absolute top-1/2 -translate-y-1/2 rounded-mcs-xs p-0.5 text-mcs-text-muted hover:bg-mcs-state-hover hover:text-mcs-text-default',
-            s.clear,
-          )}
+          className={cn('absolute top-1/2 -translate-y-1/2 rounded-mcs-xs', s.clear)}
         >
           <X className="size-3.5" aria-hidden />
-        </button>
+        </Button>
       )}
     </div>
   )

@@ -1,19 +1,4 @@
-/**
- * BackupPanel —— 备份页里的「备份列表」区块
- * - 区块结构：标题「备份列表」→ 摘要行（最近一条 completed 备份）+「立即备份」
- *   → 快照机制说明（收进信息入口）→ 备份列表（最近 10 条）
- * - 行：状态图标（tone 浅底；进行中转圈）→ 名称 → 时间·大小 → 状态徽章
- *   （backupStatusTone+backupStatusLabel）→ 下载/恢复/删除
- * - 下载仅 completed（服务端 GET /backups/:id/download 同约束），blob → a[download]
- *   触发浏览器保存；下载中按钮转圈禁用，失败 toast
- * - 恢复仅 completed；任一行 restoring 或
- *   恢复请求在途 → 全列表恢复按钮禁用；creating/restoring 行
- *   不可删除（服务端互斥状态机拒绝）
- * - 30s 轮询（useBackups 自带）+ 服务端备份事件即时失效；确认框 ConfirmDialog（danger）
- * - 实底卡片（列表/表单实底）；tone 类 bg-mcs-{tone}-bg-subtle + text-mcs-{tone}-fg
- *   + border-mcs-{tone}-border（token 唯一来源 src/styles/）
- */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   ArchiveRestore,
@@ -30,7 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { LoadingButton } from '@/components/mcs/loading-button'
-import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { NoticeBanner, NoticeBannerAction } from '@/components/mcs/notice-banner'
 import { StaleQueryNotice } from '@/components/mcs/data-states'
 import { toast } from 'sonner'
 import { ErrorCode, getFriendlyErrorText } from '@/api/errors'
@@ -41,13 +26,13 @@ import type { BackupItem } from '@/api/types'
 import { useConnectionStore } from '@/stores/connection'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { IconButton } from '@/components/mcs/icon-button'
+import { EmptyState } from '@/components/mcs/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
 import { cn } from '@/lib/utils'
 import { StatusPill } from '@/components/mcs/status-pill'
 import { ProgressBar } from '@/components/mcs/progress-bar'
-import { Card } from '@/components/mcs/card'
+import { Card, CardTitle } from '@/components/mcs/card'
 import { InfoHint } from '@/components/mcs/info-hint'
 import { NoTranslate } from '@/components/mcs/no-translate'
 import { useBackupProgressStore } from '@/stores/backup-progress'
@@ -67,15 +52,41 @@ import {
   useDeleteBackup,
   useRestoreBackup,
 } from '../queries'
-import { useInstances } from '@/api/queries'
-import { useInstanceStatus } from '@/api/queries'
+import { useInstances, useInstanceStatus } from '@/api/queries'
 import { useStopInstance } from '@/hooks/use-instance-stop'
 
 /** 备份面板只挂在一台服务器上：无服务器的空态由页面（backups-page）统一承担 */
 interface BackupPanelProps {
   instanceId: string
 }
-import { EmptyState } from '@/components/mcs/empty-state'
+
+function backupMeta(backup: BackupItem) {
+  const date = formatBackupDate(backup.createdAt) || '时间未知'
+  const size = formatBackupSize(backup.size)
+  return size ? `${date} · ${size}` : date
+}
+
+function backupName(backup: BackupItem) {
+  return backup.name.trim() || '未命名备份'
+}
+
+function canDelete(backup: BackupItem) {
+  return backup.status === 'completed' || backup.status === 'failed'
+}
+
+function sameBackupIdentity(left: BackupItem, right: BackupItem) {
+  return (
+    left.id === right.id &&
+    left.instanceId === right.instanceId &&
+    left.name === right.name &&
+    left.createdAt === right.createdAt &&
+    left.updatedAt === right.updatedAt &&
+    left.worldName === right.worldName &&
+    left.size === right.size &&
+    left.status === right.status &&
+    left.sourceArchiveId === right.sourceArchiveId
+  )
+}
 
 /**
  * 下载文件名：快照名 + 创建时间戳（紧凑 yyyyMMdd-HHmm，随本地时区）+ .tar.gz。
@@ -94,9 +105,10 @@ export function buildBackupDownloadName(backup: Pick<BackupItem, 'name' | 'creat
 
 export function BackupPanel({ instanceId }: BackupPanelProps) {
   const navigate = useNavigate()
-  /** 待确认的恢复/删除目标（null = 对话框关闭） */
+  const panel = useRef<HTMLElement>(null)
+  const [checking, setChecking] = useState<'restore' | 'delete' | null>(null)
+  const restoreTrigger = useRef<HTMLButtonElement | null>(null)
   const [restoreTarget, setRestoreTarget] = useState<BackupItem | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<BackupItem | null>(null)
   /** 恢复危险确认：服务器名输入（不匹配禁用确认） */
   const [restoreInput, setRestoreInput] = useState('')
   /** 是否展开全部备份（默认只显示最近 10 条，超出时提供展开入口） */
@@ -104,11 +116,18 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
 
   // 服务器名（恢复危险确认输入匹配；无服务器时按钮路径已拦截）
   const instancesQuery = useInstances()
-  const instanceName = instancesQuery.data?.find((i) => i.id === instanceId)?.name ?? ''
+  const instance = instancesQuery.data?.find((i) => i.id === instanceId)
+  const instanceName = instance?.name ?? ''
+  const instanceKnown =
+    !!instance && queryPhase(instancesQuery) === 'ready' && !instancesQuery.isPaused
   // 运行状态走查询而非 useServerStore.status：后者只由仪表盘页写入，其他页读到 null
   const statusQuery = useInstanceStatus(instanceId)
   const stopMutation = useStopInstance()
-  const isRunning = statusQuery.data?.isRunning ?? false
+  const statusKnown =
+    statusQuery.data?.id === instanceId &&
+    queryPhase(statusQuery) === 'ready' &&
+    !statusQuery.isPaused
+  const isRunning = statusKnown && statusQuery.data?.isRunning === true
 
   const backupsQuery = useBackups(instanceId)
   /** 列表相位：有旧值可留时不把一次轮询抖动呈现成整屏故障 */
@@ -118,11 +137,30 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
   const restoreMutation = useRestoreBackup(instanceId)
   const deleteMutation = useDeleteBackup(instanceId)
   const cancelMutation = useCancelBackupOperation(instanceId)
-  // WS 进度推送（1s 节流）：rsync 路径有百分比；robocopy/ditto 降级路径无推送，
-  // 进度条退化为转圈不确定态
-  const progress = useBackupProgressStore((s) => s.progress[instanceId])
-  // 确认目标由契约层单一派生（服务器名 → 无名称时退到备份名 → 再退到备份 id）：
-  // 空名服务器下服务器名确认会空转（空串天然匹配），服务端同用这一条派生链
+  const backups = backupsQuery.data ?? []
+  const isTruncated = backups.length > 10
+  const items = showAll ? backups : backups.slice(0, 10)
+  const lastCompleted = backups.find((b) => b.status === 'completed')
+  // 同服互斥覆盖折叠行；进度只属于当前操作，不能把上一次的百分比交给新任务。
+  const active = backups.find((b) => b.status === 'creating' || b.status === 'restoring')
+  const activeInProgress = !!active || createMutation.isPending || restoreMutation.isPending
+  const restoring = restoreMutation.isPending || active?.status === 'restoring'
+  const inProgressLabel = restoring ? '恢复中' : '备份中'
+  const pushed = useBackupProgressStore((s) => s.progress[instanceId])
+  const progress =
+    pushed && active?.id === pushed.backupId && pushed.kind === (restoring ? 'restore' : 'create')
+      ? pushed
+      : undefined
+  const listReady = backupsPhase === 'ready' && !backupsQuery.isPaused && !backupsQuery.isFetching
+  const canCancel =
+    !!active && active.instanceId === instanceId && listReady && !cancelMutation.isPending
+  const deleting = checking === 'delete' || deleteMutation.isPending
+  const restoringBusy = checking === 'restore' || restoreMutation.isPending
+  const currentRestoreTarget =
+    restoreTarget &&
+    restoreTarget.instanceId === instanceId &&
+    restoreTarget.status === 'completed' &&
+    backups.some((b) => sameBackupIdentity(b, restoreTarget))
   const restoreConfirm = restoreTarget
     ? restoreConfirmTarget({
         instanceName,
@@ -130,34 +168,22 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
         backupId: restoreTarget.id,
       })
     : ''
-  // 两侧都 trim（与服务端比对口径一致）：升级前库里的名字可能带首尾空白，
-  // 按原样比对会让按钮永久禁用（有备份却恢复不了）
-  const restoreInputMatches = restoreInput.trim() === restoreConfirm
-  // 服务器列表未回时 instanceName 是占位空串，此刻放行只会发出一个注定 400 的提交
-  // （服务端按服务器名全等比对，空串命中的是「服务器名恰好为空」那类语义）——等名字到了再放行。
-  // 注意不能用 instanceName.trim() === '' 当判据：真的无名称服务器本就以空串确认（服务端接受）
-  const instanceNameLoaded = instancesQuery.data !== undefined
-
-  const backups = backupsQuery.data ?? []
-  /** 默认展示最近 10 条，用户可展开全部（避免列表无限增长） */
-  const isTruncated = backups.length > 10
-  const items = showAll ? backups : backups.slice(0, 10)
-  /** 最近一条 completed 备份（上次备份信息行数据源；服务端列表已按时间倒序） */
-  const lastCompleted = backups.find((b) => b.status === 'completed')
-  /** 恢复中：任一行 restoring 或恢复请求在途 → 全列表恢复按钮禁用（检查全量，防止截断后遗漏） */
-  const restoringLocked = restoreMutation.isPending || backups.some((b) => b.status === 'restoring')
-
-  /** 本服务器有进行中的备份/恢复（请求在途覆盖轮询间隙）→ 显示进度区与取消入口 */
-  const activeInProgress =
-    createMutation.isPending ||
-    restoreMutation.isPending ||
-    backups.some((b) => b.status === 'creating' || b.status === 'restoring')
-  const inProgressLabel =
-    restoreMutation.isPending || backups.some((b) => b.status === 'restoring') ? '恢复中' : '备份中'
+  const canRestore =
+    currentRestoreTarget &&
+    listReady &&
+    instanceKnown &&
+    statusKnown &&
+    statusQuery.data?.isRunning === false &&
+    !stopMutation.isPending &&
+    !activeInProgress &&
+    !checking &&
+    restoreInput.trim() === restoreConfirm
 
   const handleCancel = async () => {
+    if (!canCancel) return
     try {
       await cancelMutation.mutateAsync()
+      toast.info('已请求取消，请等待操作结果')
       // 终态由 backup/restoreCancelled 事件推送（通知中心可见），此处不重复播报
     } catch (e) {
       // 40904＝点下时操作刚结束（良性竞态）：列表失效后自然看到终态，
@@ -170,13 +196,19 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
     }
   }
 
-  const lastBackupText = lastCompleted
-    ? `上次备份：${[formatBackupDate(lastCompleted.createdAt), formatBackupSize(lastCompleted.size)]
-        .filter(Boolean)
-        .join(' · ')}`
-    : '尚未创建备份'
+  const lastBackupText =
+    backupsPhase === 'loading'
+      ? '正在读取备份列表…'
+      : backupsPhase !== 'ready'
+        ? '暂时无法确认上次备份，请重试'
+        : lastCompleted
+          ? `上次备份：${backupMeta(lastCompleted)}`
+          : backups.length
+            ? '暂无已就绪的备份'
+            : '尚未创建备份'
 
   const handleCreate = async () => {
+    if (!listReady || activeInProgress) return
     try {
       await createMutation.mutateAsync()
       toast.success('备份任务已启动')
@@ -185,75 +217,97 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
     }
   }
 
+  // 写端按编号寻址。确认时重读列表，拦住两次轮询间的换档、重新挂载和状态变化。
+  const checkTarget = async (target: BackupItem) => {
+    const owner = panel.current
+    const latest = await backupsQuery.refetch()
+    if (!owner?.isConnected || owner.dataset.instanceId !== instanceId) return false
+    if (latest.isError || latest.isPaused || latest.isFetching) {
+      toast.error('无法确认最新备份，请重试')
+      return false
+    }
+    if (!latest.data?.some((b) => sameBackupIdentity(b, target) && b.instanceId === instanceId)) {
+      toast.error('备份已变化，请重新核对')
+      return false
+    }
+    return true
+  }
+
   const handleRestoreConfirm = async () => {
-    if (!restoreTarget) return
-    const target = restoreTarget
-    setRestoreTarget(null)
-    setRestoreInput('')
+    if (!canRestore || !restoreTarget) return
+    setChecking('restore')
     try {
+      if (!(await checkTarget(restoreTarget))) return
       await restoreMutation.mutateAsync({
-        backupId: target.id,
-        confirmName: restoreConfirmTarget({
-          instanceName,
-          backupName: target.name,
-          backupId: target.id,
-        }),
+        backupId: restoreTarget.id,
+        confirmName: restoreInput.trim(),
       })
+      setRestoreTarget(null)
+      setRestoreInput('')
       toast.success('恢复已开始，完成后请启动服务器生效')
     } catch (e) {
       toast.error(`恢复失败：${getFriendlyErrorText(e)}`)
+      void statusQuery.refetch()
+    } finally {
+      setChecking(null)
     }
   }
 
-  const handleDeleteConfirm = async () => {
-    if (!deleteTarget) return
-    const target = deleteTarget
-    setDeleteTarget(null)
+  const handleDeleteConfirm = async (target: BackupItem) => {
+    if (
+      !listReady ||
+      deleting ||
+      !canDelete(target) ||
+      target.instanceId !== instanceId ||
+      !backups.some((b) => sameBackupIdentity(b, target))
+    )
+      return
+    setChecking('delete')
     try {
+      if (!(await checkTarget(target))) return
       await deleteMutation.mutateAsync(target.id)
-      toast.success('备份已删除')
+      toast.success(`已删除备份 #${target.id}`)
     } catch (e) {
       toast.error(`删除失败：${getFriendlyErrorText(e)}`)
+    } finally {
+      setChecking(null)
     }
   }
 
   return (
-    <Card as="div" size="flush" className="overflow-hidden">
-      {/* 区块标题：页面级标题由 PageHeader 承担，这里只标这一块是「备份列表」 */}
-      <div className="flex items-center gap-2 px-4 pb-3 pt-4">
-        <span
-          className="flex size-7 shrink-0 items-center justify-center rounded-mcs-sm bg-mcs-success-bg-subtle text-mcs-success-fg"
-          aria-hidden
-        >
-          <HardDrive className="size-3.5" />
-        </span>
-        <h3 className="flex items-center gap-1 text-mcs-lg font-semibold text-mcs-text-default">
+    <Card
+      as="div"
+      ref={panel}
+      data-instance-id={instanceId}
+      size="flush"
+      className="@container/backup overflow-hidden"
+    >
+      <div className="flex flex-wrap items-center gap-2 px-4 pt-4">
+        <CardTitle className="flex items-center gap-1">
           备份列表
           {/* 保留策略服务端可配且 API 未暴露，不硬编码数值——避免与服务端实际配置漂移 */}
           <InfoHint label="快照备份说明">
-            快照备份：未修改文件零拷贝增量传输，超出保留策略自动清理（默认保留策略见服务端配置）
+            每份快照都可独立恢复。支持增量复制时会复用未修改的文件，超出保留策略的快照会被自动清理。
           </InfoHint>
-        </h3>
-      </div>
-
-      {/* 上次备份信息行 + 立即备份（在途禁用 + 备份中...） */}
-      <div className="flex items-center gap-3 border-t border-mcs-border-subtle px-4 py-3">
-        <p
-          className="min-w-0 flex-1 truncate text-mcs-sm text-mcs-text-muted"
-          title={lastBackupText}
-        >
-          {lastBackupText}
-        </p>
+        </CardTitle>
         <LoadingButton
-          variant="outline"
-          size="sm"
+          className="ml-auto"
           loading={createMutation.isPending}
           loadingText="备份中..."
+          disabled={!listReady || activeInProgress}
           onClick={() => void handleCreate()}
         >
-          <CloudUpload className="size-3.5" aria-hidden />
+          <CloudUpload aria-hidden />
           立即备份
         </LoadingButton>
+      </div>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-4 pt-1.5 pb-3 text-mcs-sm">
+        <p className="text-mcs-text-muted">{lastBackupText}</p>
+        {lastCompleted && backupsPhase === 'ready' && (
+          <span className="break-all font-medium">
+            可恢复至 {backupName(lastCompleted)} #{lastCompleted.id}
+          </span>
+        )}
       </div>
 
       {/* 进行中进度区：WS 推送有百分比走进度条，否则转圈不确定态；取消请求
@@ -263,6 +317,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
           data-testid="backup-progress"
           className="flex items-center gap-3 border-t border-mcs-border-subtle px-4 py-2.5"
         >
+          {active && <span className="mcs-num text-mcs-xs">#{active.id}</span>}
           {progress ? (
             <div className="min-w-0 flex-1">
               <div className="mb-1 flex items-center justify-between gap-2">
@@ -284,6 +339,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
           <LoadingButton
             variant="outline"
             size="sm"
+            disabled={!canCancel}
             loading={cancelMutation.isPending}
             loadingText="取消中..."
             onClick={() => void handleCancel()}
@@ -295,7 +351,12 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
       )}
 
       {/* 列表 / 空态 / 骨架 */}
-      <div className="mt-2 border-t border-mcs-border-subtle">
+      <div className="border-t border-mcs-border-subtle">
+        {backupsQuery.isPaused && (
+          <NoticeBanner variant="warning" className="m-2">
+            网络已断开，请恢复连接后再核对备份。
+          </NoticeBanner>
+        )}
         {backupsPhase === 'stale' && (
           <StaleQueryNotice
             className="m-2"
@@ -303,7 +364,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
             onRetry={() => void backupsQuery.refetch()}
           />
         )}
-        {backupsQuery.isLoading ? (
+        {backupsPhase === 'loading' ? (
           <div data-testid="backup-skeletons" aria-label="加载备份中" className="space-y-1 p-4">
             {Array.from({ length: 3 }, (_, i) => (
               <div key={i} className="flex items-center gap-3 py-2">
@@ -323,7 +384,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
             hint={`无法获取备份列表：${getFriendlyErrorText(backupsQuery.error)}`}
             action={{ label: '重试', onClick: () => void backupsQuery.refetch() }}
           />
-        ) : items.length === 0 ? (
+        ) : !listReady && items.length === 0 ? null : items.length === 0 ? (
           /* 空态：引导立即备份或配置定时备份（后者跳 /tasks） */
           <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center text-mcs-text-muted">
             <HardDrive className="size-8 opacity-60" aria-hidden />
@@ -338,11 +399,18 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
             <div className="divide-y divide-mcs-border-subtle">
               {items.map((backup) => (
                 <BackupRow
-                  key={backup.id}
+                  key={`${instanceId}:${backup.id}`}
                   backup={backup}
-                  restoringLocked={restoringLocked}
-                  onRestore={setRestoreTarget}
-                  onDelete={setDeleteTarget}
+                  instanceName={instanceName || instanceId}
+                  ready={listReady && backup.instanceId === instanceId}
+                  deleting={deleting}
+                  restoringLocked={activeInProgress}
+                  onRestore={(record, trigger) => {
+                    restoreTrigger.current = trigger
+                    setRestoreTarget(record)
+                  }}
+                  canCancel={canCancel && active?.id === backup.id}
+                  onDelete={handleDeleteConfirm}
                   onCancel={() => void handleCancel()}
                 />
               ))}
@@ -350,7 +418,7 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
             {/* 底栏：总数统计（始终显示）+ 展开/收起按钮（仅超出时显示） */}
             <div className="flex items-center justify-between border-t border-mcs-border-subtle px-4 py-2.5">
               <span className="text-mcs-xs text-mcs-text-muted">
-                共 {backups.length} 条备份
+                {backups.length === 100 ? '最近' : '共'} {backups.length} 条备份
                 {isTruncated && !showAll && `，已显示 ${items.length} 条`}
               </span>
               {isTruncated && (
@@ -378,11 +446,14 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
         )}
       </div>
 
-      {/* 恢复确认：红色警示 + 影响说明 + 信息块（快照名/时间/覆盖范围）+ 输入服务器名确认（不匹配禁用）。
-          按钮点名备份（`恢复到「<备份名>」`）：同服务器有多条快照，通用动词读不出回滚到哪一条；
-          备份名可能为空（服务端允许），此时退到备份 id ── */}
       <ConfirmDialog
         open={restoreTarget !== null}
+        onCloseAutoFocus={(event) => {
+          if (restoreTrigger.current?.isConnected) {
+            event.preventDefault()
+            restoreTrigger.current.focus()
+          }
+        }}
         onOpenChange={(open) => {
           if (!open) {
             setRestoreTarget(null)
@@ -390,33 +461,53 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
           }
         }}
         title="恢复备份（危险操作）"
-        description={`将用备份 “${restoreTarget?.name ?? ''}” 覆盖当前世界数据，且不可撤销。当前世界自该备份后的所有变化将永久丢失，在线玩家会被断开。`}
+        description="整份恢复会覆盖世界、插件、模组、配置和白名单等数据。快照后的更改将丢失，此操作不可撤销。"
         confirmText={`恢复到「${
           restoreTarget ? confirmTargetLabel(restoreTarget.name) || `#${restoreTarget.id}` : ''
         }」`}
         cancelText="取消"
         danger
-        warning="流程：停止 → 校验 level.dat → 原子替换 → 重启"
-        loading={restoreMutation.isPending}
-        confirmDisabled={!restoreInputMatches || !instanceNameLoaded}
+        warning="请先停服。恢复成功后需手动启动服务器，不会回退服务端 JAR。"
+        loading={restoringBusy}
+        confirmDisabled={!canRestore}
         onConfirm={() => void handleRestoreConfirm()}
       >
-        {/* 运行中：服务端强制要求停机，不在这里补一个停止按钮，用户就只能到恢复这一步
-            才收到 40003 报错——那正是「错误预防」失败。就地给停止入口，不必跨页往返 */}
-        {isRunning && (
-          <NoticeBanner variant="warning" icon={ServerOff} role="alert" className="mb-2">
-            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              服务器正在运行，恢复前需要先停止。
-              <LoadingButton
-                size="xs"
-                variant="outline"
-                loading={stopMutation.isPending}
-                onClick={() => stopMutation.mutate(instanceId)}
-              >
-                停止服务器
-              </LoadingButton>
-            </span>
+        {!restoringBusy && (!currentRestoreTarget || !listReady) ? (
+          <NoticeBanner variant="warning" role="alert">
+            无法确认最新备份，请取消后重新核对。
           </NoticeBanner>
+        ) : !restoringBusy && activeInProgress ? (
+          <NoticeBanner variant="warning" role="alert">
+            这台服务器正在{inProgressLabel}，请等待结束。
+          </NoticeBanner>
+        ) : !instanceKnown || !statusKnown ? (
+          <NoticeBanner variant="warning" role="alert">
+            无法确认服务器名称或运行状态。{' '}
+            <NoticeBannerAction
+              onClick={() => {
+                void instancesQuery.refetch()
+                void statusQuery.refetch()
+              }}
+            >
+              重试
+            </NoticeBannerAction>
+          </NoticeBanner>
+        ) : (
+          isRunning && (
+            <NoticeBanner variant="warning" icon={ServerOff} role="alert">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                服务器正在运行。停止后在线玩家会断开连接。
+                <LoadingButton
+                  size="sm"
+                  variant="outline"
+                  loading={stopMutation.isPending}
+                  onClick={() => stopMutation.mutate(instanceId)}
+                >
+                  停止服务器
+                </LoadingButton>
+              </span>
+            </NoticeBanner>
+          )
         )}
 
         {/* 目标快照信息块：名称/时间/覆盖范围（恢复为目录快照复制，非命令下发，故无命令预览） */}
@@ -424,105 +515,90 @@ export function BackupPanel({ instanceId }: BackupPanelProps) {
           <div className="flex items-center gap-1.5">
             <HardDrive className="size-3 shrink-0 text-mcs-accent-fg" aria-hidden />
             <span
-              className="truncate font-mono text-mcs-text-default"
-              title={restoreTarget?.name ?? ''}
+              className="min-w-0 break-all text-mcs-sm font-semibold text-mcs-text-default"
+              title={restoreTarget ? `${backupName(restoreTarget)} #${restoreTarget.id}` : ''}
             >
-              {restoreTarget?.name ?? ''}
+              {restoreTarget ? `${backupName(restoreTarget)} #${restoreTarget.id}` : ''}
             </span>
           </div>
           {restoreTarget && (
-            <div className="flex items-center gap-1.5">
-              <CalendarClock className="size-3 shrink-0 text-mcs-text-muted" aria-hidden />
-              <span>
-                快照时间：
-                {[formatBackupDate(restoreTarget.createdAt), formatBackupSize(restoreTarget.size)]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            </div>
+            <>
+              <div className="flex items-center gap-1.5">
+                <CalendarClock className="size-3 shrink-0 text-mcs-text-muted" aria-hidden />
+                <span>快照时间：{backupMeta(restoreTarget)}</span>
+              </div>
+              <p className="break-all">实例 ID：{restoreTarget.instanceId}</p>
+            </>
           )}
           <div className="flex items-center gap-1.5">
             <ServerOff className="size-3 shrink-0 text-mcs-error-fg" aria-hidden />
-            <span>覆盖范围：服务器「{instanceName}」全部世界数据</span>
+            <span className="break-all">
+              目标服务器：{instanceName.trim() || instanceId} · 存档：{restoreTarget?.worldName}
+            </span>
           </div>
         </div>
         <div className="flex flex-col gap-1.5">
           <NoTranslate className="flex flex-col gap-1.5">
             <label
               htmlFor="restore-confirm-input"
-              className="text-mcs-xs font-semibold text-mcs-text-muted"
+              className="break-all text-mcs-xs font-semibold text-mcs-text-muted"
             >
-              输入{instanceName.trim() === '' ? '备份名' : '服务器名'}「{restoreConfirm}」以确认
+              输入
+              {instanceName.trim()
+                ? '服务器名'
+                : restoreTarget?.name.trim()
+                  ? '备份名'
+                  : '备份编号'}
+              「{restoreConfirm}」以确认
             </label>
             {/* 归 ui/input 基座，只保留危险语义焦点环（确认框的「红色 = 不可逆」提示） */}
             <Input
               id="restore-confirm-input"
+              disabled={!instanceKnown || restoringBusy}
               value={restoreInput}
               onChange={(e) => setRestoreInput(e.target.value)}
               placeholder={restoreConfirm}
               className="font-mono focus-visible:border-mcs-error-fg focus-visible:ring-mcs-error-fg"
             />
           </NoTranslate>
-          {/* 确认目标取自服务器列表：读不到名字时确认按钮会一直禁用，必须给出原因
-              （否则用户只看到一个永远点不动的按钮，不知道是加载失败还是自己没输对） */}
-          {!instanceNameLoaded && (
-            <p className="text-mcs-xs text-mcs-text-muted">
-              {instancesQuery.isError
-                ? '服务器信息加载失败，无法确认恢复，请刷新页面重试'
-                : '正在加载服务器信息…'}
-            </p>
-          )}
         </div>
       </ConfirmDialog>
-
-      {/* 删除确认（危险操作：此操作不可撤销） */}
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={`删除备份 “${deleteTarget?.name ?? ''}”？`}
-        description={`确定要删除备份 “${deleteTarget?.name ?? ''}” 吗？`}
-        warning={
-          deleteTarget?.sourceArchiveId
-            ? `此条目挂载自归档 ${deleteTarget.sourceArchiveId}：删除会一并删除磁盘上的原归档快照（不复制，没有第二份副本）`
-            : '此操作不可撤销'
-        }
-        confirmText="删除"
-        danger
-        loading={deleteMutation.isPending}
-        onConfirm={() => void handleDeleteConfirm()}
-      />
     </Card>
   )
 }
 
-/** 单行备份：状态图标 → 名称/时间·大小 → 状态徽章 → 恢复/删除 */
 function BackupRow({
   backup,
+  instanceName,
+  ready,
+  deleting,
   restoringLocked,
   onRestore,
   onDelete,
+  canCancel,
   onCancel,
 }: {
   backup: BackupItem
-  /** 页面级恢复中锁：任一行 restoring 或恢复请求在途时全列表恢复禁用 */
+  instanceName: string
+  ready: boolean
+  deleting: boolean
   restoringLocked: boolean
-  onRestore: (backup: BackupItem) => void
-  onDelete: (backup: BackupItem) => void
-  /** 进行中行显示取消入口（取消按服务器发起，两模式共用同一 mutation） */
+  canCancel: boolean
+  onRestore: (backup: BackupItem, trigger: HTMLButtonElement) => void
+  onDelete: (backup: BackupItem) => Promise<void>
   onCancel: () => void
 }) {
+  const [deleteSnapshot, setDeleteSnapshot] = useState<BackupItem | null>(null)
+  const confirmation = deleteSnapshot ?? backup
+  const deletable = ready && !deleting && canDelete(backup)
+  const confirmed = deleteSnapshot && sameBackupIdentity(deleteSnapshot, backup) && deletable
   const status = backup.status
   const tone = backupStatusTone(status)
-  const iconToneClasses = toneClasses(tone)
-  const name = backup.name
+  const name = backupName(backup)
   const isInProgress = status === 'creating' || status === 'restoring'
-  /** 可恢复 = 已完成（进行中不可操作） */
-  const canRestore = status === 'completed'
-  /** 可下载 = 已完成（服务端仅放行 completed，非完成 40000） */
-  const canDownload = canRestore
-  const metaLine = [formatBackupDate(backup.createdAt), formatBackupSize(backup.size)]
-    .filter(Boolean)
-    .join(' · ')
+  const completed = status === 'completed'
+  const metaLine = backupMeta(backup)
+  const identity = `${name} #${backup.id}`
 
   const config = useConnectionStore()
   /** 下载在途（行级独立 loading，不影响其他行按钮） */
@@ -550,91 +626,146 @@ function BackupRow({
   }
 
   return (
-    <div className="flex items-center gap-3 px-4 py-3">
-      {/* 状态图标（tone 浅底；备份中/恢复中转圈，失败 error 图标，其余硬盘图标） */}
-      <span
-        className={cn(
-          'flex size-9 shrink-0 items-center justify-center rounded-mcs-sm',
-          iconToneClasses,
-        )}
-        aria-hidden
-      >
-        {isInProgress ? (
-          <Loader2 className="size-4 animate-spin" />
-        ) : status === 'failed' ? (
-          <CircleAlert className="size-4" />
-        ) : (
-          <HardDrive className="size-4" />
-        )}
-      </span>
-
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-mcs-sm font-semibold text-mcs-text-default" title={name}>
-            {name}
-          </span>
+    <div
+      role="group"
+      aria-label={identity}
+      className="flex flex-col gap-3 px-4 py-3 @2xl/backup:flex-row @2xl/backup:items-center"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-3 @2xl/backup:items-center">
+        <span
+          className={cn(
+            'hidden size-9 shrink-0 items-center justify-center rounded-mcs-sm @2xl/backup:flex',
+            toneClasses(tone),
+          )}
+          aria-hidden
+        >
+          {isInProgress ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : status === 'failed' ? (
+            <CircleAlert className="size-4" />
+          ) : (
+            <HardDrive className="size-4" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="break-all text-mcs-sm font-semibold text-mcs-text-default">
+              {name}
+            </span>
+            <span className="mcs-num text-mcs-xs text-mcs-text-muted">#{backup.id}</span>
+          </div>
+          <p className="mt-1 text-mcs-xs text-mcs-text-muted">{metaLine}</p>
+          {status === 'failed' && (
+            <p className="mt-1 text-mcs-xs text-mcs-text-muted">
+              不可恢复或下载。请用「立即备份」重新创建。
+            </p>
+          )}
+          {backup.sourceArchiveId && (
+            <p className="mt-1 break-all text-mcs-xs text-mcs-text-muted">
+              挂载自 {backup.sourceArchiveId}，删除会清除原归档。
+            </p>
+          )}
         </div>
-        {/* 时间 · 大小（size 空则不显示，避免尾部分隔符） */}
-        <p className="mt-0.5 truncate text-mcs-xs text-mcs-text-muted" title={metaLine}>
-          {metaLine}
-        </p>
+        <StatusPill tone={tone} className="text-mcs-xs">
+          {backupStatusLabel(status)}
+        </StatusPill>
       </div>
-
-      {/* 状态徽章（backupStatusTone + label） */}
-      <StatusPill tone={tone} className="text-mcs-xs">
-        {backupStatusLabel(status)}
-      </StatusPill>
-
-      {/* 下载（仅 completed 可下载；下载中转圈禁用，行级 loading） */}
-      <IconButton
-        aria-label={`${name} 下载`}
-        disabled={!canDownload || downloading}
-        title={downloading ? '正在下载...' : !canDownload ? '仅已就绪的备份可下载' : undefined}
-        className="text-mcs-accent-fg"
-        onClick={() => void handleDownload()}
-      >
-        {downloading ? (
-          <Loader2 className="size-3.5 animate-spin" aria-hidden />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          aria-label={`${name} 下载 #${backup.id}`}
+          disabled={!completed || downloading || !ready}
+          title={downloading ? '正在下载...' : !completed ? '仅已就绪的备份可下载' : undefined}
+          onClick={() => void handleDownload()}
+        >
+          {downloading ? (
+            <Loader2 className="animate-spin" aria-hidden />
+          ) : (
+            <Download aria-hidden />
+          )}
+          下载
+        </Button>
+        <Button
+          variant="outline"
+          aria-label={`${name} 恢复 #${backup.id}`}
+          disabled={!completed || restoringLocked || !ready}
+          title={
+            restoringLocked
+              ? '备份或恢复进行中，请稍候'
+              : !completed
+                ? '仅已就绪的备份可恢复'
+                : undefined
+          }
+          onClick={(event) => onRestore(backup, event.currentTarget)}
+        >
+          <ArchiveRestore aria-hidden />
+          恢复
+        </Button>
+        {isInProgress ? (
+          <Button
+            variant="ghost"
+            className="ml-auto"
+            aria-label={`${name} 取消 #${backup.id}`}
+            disabled={!canCancel}
+            onClick={onCancel}
+          >
+            <X aria-hidden />
+            取消
+          </Button>
         ) : (
-          <Download className="size-3.5" aria-hidden />
+          <ConfirmDialog
+            trigger={
+              <Button
+                variant="ghost"
+                className="ml-auto text-mcs-error-fg hover:text-mcs-error-fg hover:bg-mcs-state-hover-error"
+                aria-label={`${name} 删除 #${backup.id}`}
+                disabled={!deletable}
+              >
+                <Trash2 aria-hidden />
+                删除
+              </Button>
+            }
+            open={deleteSnapshot !== null}
+            onOpenChange={(open) => setDeleteSnapshot(open && deletable ? backup : null)}
+            title={`删除备份 #${confirmation.id}？`}
+            description={
+              confirmation.status === 'failed'
+                ? '将删除这条失败记录及残留的快照文件，不影响当前世界。'
+                : '删除后不能再用这份备份恢复。请核对服务器、备份名称和时间。'
+            }
+            warning={
+              confirmation.sourceArchiveId
+                ? `此条目挂载自归档 ${confirmation.sourceArchiveId}：删除会一并删除磁盘上的原归档快照（不复制，没有第二份副本）`
+                : '此操作不可撤销'
+            }
+            confirmText={`删除备份 #${confirmation.id}`}
+            danger
+            loading={deleting}
+            confirmDisabled={!confirmed}
+            onConfirm={() => {
+              if (confirmed) void onDelete(deleteSnapshot).then(() => setDeleteSnapshot(null))
+            }}
+          >
+            <div className="flex min-w-0 flex-col gap-1.5 rounded-mcs-sm bg-mcs-bg-default p-3 text-mcs-sm">
+              <p className="break-all font-semibold">
+                {backupName(confirmation)} #{confirmation.id}
+              </p>
+              <p className="break-all">服务器：{instanceName}</p>
+              <p className="break-all">实例 ID：{confirmation.instanceId}</p>
+              <p className="break-all">存档：{confirmation.worldName}</p>
+              <p>{backupMeta(confirmation)}</p>
+              <StatusPill tone={backupStatusTone(confirmation.status)} className="self-start">
+                {backupStatusLabel(confirmation.status)}
+              </StatusPill>
+            </div>
+            {!deleting && !confirmed && (
+              <NoticeBanner role="alert" variant="error">
+                无法确认最新备份，请取消后重试。
+              </NoticeBanner>
+            )}
+          </ConfirmDialog>
         )}
-      </IconButton>
-      {/* 恢复（仅 completed；restoring 中全列表禁用） */}
-      <IconButton
-        aria-label={`${name} 恢复`}
-        disabled={!canRestore || restoringLocked}
-        // 禁用原因提示（无提示会让用户误以为功能损坏）
-        title={
-          restoringLocked
-            ? '其他备份正在恢复中，请稍候'
-            : !canRestore
-              ? '仅已就绪的备份可恢复'
-              : undefined
-        }
-        className="text-mcs-accent-fg"
-        onClick={() => onRestore(backup)}
-      >
-        <ArchiveRestore className="size-3.5" aria-hidden />
-      </IconButton>
-      {/* 进行中行显示取消（取消请求异步生效，点击后按钮交由页面级 pending）；否则删除 */}
-      {isInProgress ? (
-        <IconButton
-          aria-label={`${name} 取消`}
-          title="取消当前备份/恢复"
-          className="text-mcs-error-fg hover:bg-mcs-state-hover-error"
-          onClick={onCancel}
-        >
-          <X className="size-3.5" aria-hidden />
-        </IconButton>
-      ) : (
-        <IconButton
-          aria-label={`${name} 删除`}
-          className="text-mcs-error-fg hover:bg-mcs-state-hover-error"
-          onClick={() => onDelete(backup)}
-        >
-          <Trash2 className="size-3.5" aria-hidden />
-        </IconButton>
-      )}
+      </div>
     </div>
   )
 }

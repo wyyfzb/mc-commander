@@ -66,6 +66,8 @@ vi.mock('@/api/queries', () => ({
           {
             id: 1,
             command: 'say demo',
+            instanceId: 'demo',
+            response: null,
             success: true,
             source: 'web',
             durationMs: 12,

@@ -22,6 +22,18 @@
  * - JFR 的 `fps` 段在服务端恒为 0（无客户端），本模块不读该段。
  */
 
+// 原版 26.3 同一行还含 Target 和分位数；目标刻间隔不代表实际处理耗时。
+export function parseTickMillis(text) {
+  const match =
+    /(?:average time per tick|(?:average )?tick time|mean)\s*:\s*(\d+(?:\.\d+)?)\s*ms\b/i.exec(
+      text,
+    ) ??
+    /^(\d+(?:\.\d+)?)\s*ms per tick\b/i.exec(text) ??
+    /^MSPT(?:\s+mean)?[\s:=]+(\d+(?:\.\d+)?)\b/i.exec(text);
+  const ms = Number(match?.[1]);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /** 单刻预算（毫秒）：20 TPS 即每刻 50 ms，超出就开始掉 TPS */
 const MSPT_BUDGET_MS = 50;
 /** 单刻耗时占掉一半预算：还没掉 TPS，但余量已经不多 */
