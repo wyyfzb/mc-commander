@@ -15,7 +15,7 @@
  * - 数据流：useDeployStore（progress/deploying/lastResult/cancelling/startDeploy/finishDeploy/resetDeploy）
  *   + useDeployStatusFallback（挂载/断线兜底快照）+ useDeployInstance().mutateAsync + apiCancelDeploy；关闭时 resetDeploy
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CloudDownload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
@@ -61,11 +61,10 @@ export interface DeployDialogProps {
 export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogProps) {
   const config = useConnectionStore()
   const [step, setStep] = useState(0)
-  const [form, setForm] = useState<DeployForm>({ ...INITIAL_FORM })
+  const [draft, setDraft] = useState<Partial<DeployForm>>({})
+  const type = draft.type ?? INITIAL_FORM.type
   /** EULA 同意（默认不勾；不参与 dirty 判定——流程性同意而非部署配置） */
   const [eulaAgreed, setEulaAgreed] = useState(false)
-  /** 基线（自动回填的版本/加载器同步基线：不算用户改动） */
-  const baselineRef = useRef<DeployForm>({ ...INITIAL_FORM })
   const [nameError, setNameError] = useState('')
   const [result, setResult] = useState<DeployResult | null>(null)
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
@@ -84,8 +83,8 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
   const deployMutation = useDeployInstance()
   // 服务端快照兜底：刷新/断线后恢复在途进度，并作为「禁止重复部署」的服务端真值
   const { duplicateDeployBlocked } = useDeployStatusFallback()
-  const versionsQuery = useServerVersions(form.type)
-  // 版本列表失败 → 本地缓存兜底（仍可部署）；useMemo 稳定引用（回填 effect 依赖）
+  const versionsQuery = useServerVersions(type)
+  // 版本列表失败时使用本地缓存，加载期间不提前选定版本。
   const versions = useMemo(
     () =>
       versionsQuery.data?.versions ??
@@ -104,12 +103,23 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
       ),
     [totalMemory, overviewQuery.data],
   )
-  const recommendMemory = `${recommendNewInstanceGB(budget.availableGB, budget.allocatableGB)}G`
-  const memoryTouchedRef = useRef(false)
+  const recommendGB = recommendNewInstanceGB(budget.availableGB, budget.allocatableGB)
+  const defaults: DeployForm = {
+    ...INITIAL_FORM,
+    version: versions[0] ?? '',
+    loader: loaders[0] ?? '',
+    memory: `${recommendGB}G`,
+  }
+  // 仅存手动选择，自动推荐与关闭确认使用同一份默认值。
+  const form: DeployForm = { ...defaults, ...draft }
+  const dirty =
+    form.type !== defaults.type ||
+    form.version !== defaults.version ||
+    form.loader !== defaults.loader ||
+    form.name !== defaults.name ||
+    form.memory !== defaults.memory
 
-  // 打开时重置表单与部署状态（自动回填前的基线同步见下方 effect）。
-  // 恢复场景例外：store 中已有进行中的部署（页面刷新后 WS 连接补发恢复的
-  // 进度）→ 保留进度直接显示部署视图，重置会丢掉恢复态
+  // 在途部署可以从常驻进度条重新进入，终态不属于新向导。
   useEffect(() => {
     if (!open) return
     const store = useDeployStore.getState()
@@ -122,78 +132,22 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
     if (!resuming) {
       store.resetDeploy()
     }
-    setStep(0)
-    setForm({ ...INITIAL_FORM })
-    baselineRef.current = { ...INITIAL_FORM }
-    setResult(null)
-    setNameError('')
-    setEulaAgreed(false)
-    setCloseConfirmOpen(false)
-    setCancelConfirmId(null)
   }, [open])
 
-  // 系统内存就绪 → 推荐值覆盖默认 2G。
-  // 与表单重置同周期
-  useEffect(() => {
-    if (open) memoryTouchedRef.current = false
-  }, [open])
-
-  useEffect(() => {
-    if (memoryTouchedRef.current) return
-    setForm((f) => {
-      if (f.memory === recommendMemory) return f
-      baselineRef.current = { ...baselineRef.current, memory: recommendMemory }
-      return { ...f, memory: recommendMemory }
-    })
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- recommendMemory 由预算派生，setter/ref 稳定引用
-  }, [recommendMemory, open])
-
-  // 预算变小（别的服务器占走了内存）而当前值超出上限 → 拉回上限。
-  // 不静默下发装不下的量：服务端不校验，用户会拿到一个必然互相抢内存的服务器
-  useEffect(() => {
-    if (memoryTouchedRef.current) return
-    const maxGB = Math.max(1, Math.floor(budget.availableGB * 2) / 2)
-    setForm((f) => {
-      const cur = Number.parseFloat(f.memory)
-      if (Number.isFinite(cur) && cur >= 1 && cur <= maxGB) return f
-      const next = `${maxGB}G`
-      baselineRef.current = { ...baselineRef.current, memory: next }
-      return { ...f, memory: next }
-    })
-  }, [budget.availableGB])
-
-  // 版本列表就绪 → 自动回填首个版本，并同步基线。
-  // 依赖含 open 且用函数式更新内部判空：打开向导时重置清空 version，但 effect 读到的
-  // form.version 是渲染快照（旧值非空）会误判「已选」跳过回填——函数式更新读取最新
-  // state，仅在真正为空时回填并同步基线（用户手动选择的版本不受影响）
-  useEffect(() => {
-    const first = versions[0]
-    if (first == null) return
-    setForm((f) => {
-      if (f.version !== '') return f
-      baselineRef.current = { ...baselineRef.current, version: first }
-      return { ...f, version: first }
-    })
-  }, [versions, open])
-
-  // 加载器列表就绪 → 自动回填首个 loader（时序同版本）
-  useEffect(() => {
-    const first = loaders[0]
-    if (first == null) return
-    setForm((f) => {
-      if (f.loader !== '') return f
-      baselineRef.current = { ...baselineRef.current, loader: first }
-      return { ...f, loader: first }
-    })
-  }, [loaders, open])
-
-  /** dirty：与基线对比（用户改动过任意字段） */
-  const dirty =
-    form.type !== baselineRef.current.type ||
-    form.version !== baselineRef.current.version ||
-    form.loader !== baselineRef.current.loader ||
-    form.name !== baselineRef.current.name ||
-    form.memory !== baselineRef.current.memory
+  // 关闭时仍要接收部署回执；下一次打开才清空本地表单。
+  const [wasOpen, setWasOpen] = useState(open)
+  if (wasOpen !== open) {
+    setWasOpen(open)
+    if (open) {
+      setStep(0)
+      setDraft({})
+      setResult(null)
+      setNameError('')
+      setEulaAgreed(false)
+      setCloseConfirmOpen(false)
+      setCancelConfirmId(null)
+    }
+  }
 
   /**
    * 服务端报告在途部署 → 禁止再次发起（重复部署会产出重复服务器目录与 DB 记录）。
@@ -211,11 +165,20 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
 
   const changeType = (type: ServerType) => {
     if (type === form.type) return
-    // 切换类型重置版本与加载器（新数据就绪后自动回填）
-    setForm((f) => ({ ...f, type, version: '', loader: '' }))
+    // 版本和加载器只对选定的服务端类型有效。
+    setDraft((current) => {
+      const next = { ...current, type }
+      delete next.version
+      delete next.loader
+      return next
+    })
   }
 
   const handleNext = () => {
+    if (step === 0) {
+      // 离开版本选择后，清单刷新不能替换用户已核对的版本和加载器。
+      setDraft((current) => ({ ...current, version: form.version, loader: form.loader }))
+    }
     if (step === 1 && form.name.trim() === '') {
       setNameError('请填写服务器名称')
       // 只显示一行小字时，用户点完「下一步」看不出哪里没填（焦点仍在按钮上，
@@ -399,9 +362,9 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
                 onTypeChange={changeType}
                 onVersionChange={(v) => {
                   setNameError('')
-                  setForm((f) => ({ ...f, version: v }))
+                  setDraft((f) => ({ ...f, version: v }))
                 }}
-                onLoaderChange={(loader) => setForm((f) => ({ ...f, loader }))}
+                onLoaderChange={(loader) => setDraft((f) => ({ ...f, loader }))}
               />
             )}
 
@@ -409,17 +372,13 @@ export function DeployDialog({ open, onOpenChange, onDeployed }: DeployDialogPro
               <DeployStepConfig
                 form={form}
                 budget={budget}
-                recommendGB={recommendNewInstanceGB(budget.availableGB, budget.allocatableGB)}
+                recommendGB={recommendGB}
                 nameError={nameError}
                 onNameChange={(name) => {
                   setNameError('')
-                  setForm((f) => ({ ...f, name }))
+                  setDraft((f) => ({ ...f, name }))
                 }}
-                onMemoryChange={(memory) => {
-                  // 用户改过内存后，推荐值不得再覆盖它
-                  memoryTouchedRef.current = true
-                  setForm((f) => ({ ...f, memory }))
-                }}
+                onMemoryChange={(memory) => setDraft((f) => ({ ...f, memory }))}
               />
             )}
 

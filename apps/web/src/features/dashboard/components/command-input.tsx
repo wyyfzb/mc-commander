@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   ArrowRight,
   Check,
@@ -73,8 +73,27 @@ export function CommandInput({
   active?: boolean
   compact?: boolean
 }) {
+  const preferenceGeneration = usePanelPreferencesStore((s) => s.generation)
+  return (
+    <CommandSession
+      key={preferenceGeneration}
+      preferenceGeneration={preferenceGeneration}
+      active={active}
+      compact={compact}
+    />
+  )
+}
+
+function CommandSession({
+  active,
+  compact,
+  preferenceGeneration,
+}: {
+  active: boolean
+  compact: boolean
+  preferenceGeneration: number
+}) {
   const [showPresets, setShowPresets] = useState(false)
-  const instanceId = useServerStore((s) => s.instanceId)
   const status = useServerStore((s) => (s.status?.id === s.instanceId ? s.status : null))
   const isStarting = status?.startupState === 'starting'
   const canSend = status?.isRunning === true && !isStarting
@@ -86,7 +105,6 @@ export function CommandInput({
   const presets = usePanelPreferencesStore(
     (s) => s.remote?.commandPresets ?? DEFAULT_COMMAND_PRESETS,
   )
-  const preferenceGeneration = usePanelPreferencesStore((s) => s.generation)
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const inputRevisionRef = useRef(0)
@@ -145,14 +163,6 @@ export function CommandInput({
   const [presetError, setPresetError] = useState<PresetError | null>(null)
   const [savingPreset, setSavingPreset] = useState(false)
   const savingPresetRef = useRef(false)
-  useEffect(() => {
-    setPresetError(null)
-    setDeleteTarget(null)
-    setEditingIndex(null)
-    setDraft('')
-    savingPresetRef.current = false
-    setSavingPreset(false)
-  }, [preferenceGeneration])
 
   const completions: CompletionItem[] =
     value.startsWith('/') && !completionAccepted ? completeCommands(value) : []
@@ -161,15 +171,6 @@ export function CommandInput({
   /** 补全项 id 前缀（aria-activedescendant 指向它） */
   const completionIdPrefix = useId()
 
-  // 概况下终端不可见，命令面板由全局执行器反馈结果。
-  const setOverlayRunner = useCommandBus((s) => s.setOverlayRunner)
-  useEffect(() => {
-    if (!active) return
-    setOverlayRunner((cmd) => send(cmd))
-    return () => setOverlayRunner(null)
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- send 是组件内普通函数（非 useCallback），加入会每帧重注册 runner
-  }, [instanceId, canSend, isStarting, active])
-
   interface CommandRequest {
     instanceId: string
     command: string
@@ -177,7 +178,7 @@ export function CommandInput({
     config: ConnectionConfig
   }
 
-  const mutation = useMutation({
+  const { mutate } = useMutation({
     mutationFn: async ({ instanceId: targetId, command, config: requestConfig }: CommandRequest) =>
       apiSendCommand(requestConfig, targetId, command),
     onSuccess: (response, request) => {
@@ -208,29 +209,41 @@ export function CommandInput({
     },
   })
 
-  const send = (command: string, inputRevision: number | null = null) => {
-    const trimmed = command.trim()
-    const target = useServerStore.getState()
-    const targetId = target.instanceId
-    const targetStatus = target.status
-    const targetCanSend =
-      targetStatus?.id === targetId &&
-      targetStatus.isRunning &&
-      targetStatus.startupState !== 'starting'
-    if (!trimmed || !targetId || sendingRef.current) return
-    if (!targetCanSend) {
-      if (targetStatus?.startupState === 'starting') toast.info('服务器正在启动，就绪后可发送命令')
-      return
-    }
-    sendingRef.current = true
-    setSending(true)
-    mutation.mutate({
-      instanceId: targetId,
-      command: trimmed,
-      inputRevision,
-      config: { ...useConnectionStore.getState() },
-    })
-  }
+  const send = useCallback(
+    (command: string, inputRevision: number | null = null) => {
+      const trimmed = command.trim()
+      const target = useServerStore.getState()
+      const targetId = target.instanceId
+      const targetStatus = target.status
+      const targetCanSend =
+        targetStatus?.id === targetId &&
+        targetStatus.isRunning &&
+        targetStatus.startupState !== 'starting'
+      if (!trimmed || !targetId || sendingRef.current) return
+      if (!targetCanSend) {
+        if (targetStatus?.startupState === 'starting')
+          toast.info('服务器正在启动，就绪后可发送命令')
+        return
+      }
+      sendingRef.current = true
+      setSending(true)
+      mutate({
+        instanceId: targetId,
+        command: trimmed,
+        inputRevision,
+        config: { ...useConnectionStore.getState() },
+      })
+    },
+    [mutate],
+  )
+
+  // 概况下终端不可见，命令面板由全局执行器反馈结果。
+  const setOverlayRunner = useCommandBus((s) => s.setOverlayRunner)
+  useEffect(() => {
+    if (!active) return
+    setOverlayRunner(send)
+    return () => setOverlayRunner(null)
+  }, [active, send, setOverlayRunner])
 
   /** 入列历史（shell 语义：与最近一条相同则跳过；超出上限裁头）——落库由服务端在命令执行处完成 */
   const pushHistory = (command: string, status: CommandStatus, error?: string) => {
@@ -465,7 +478,7 @@ export function CommandInput({
         </NoticeBanner>
       )}
       {/* 历史导航状态指示器 */}
-      {navStatus && navRef.current != null && (
+      {navStatus && (
         <div
           className={cn('flex items-center gap-1 text-mcs-xs', {
             'text-mcs-success-fg': navStatus.status === 'responded',

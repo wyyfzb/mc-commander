@@ -760,8 +760,8 @@ test.describe('仪表盘', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await setupConnection(page)
     await page.goto('/dashboard')
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(1000) // 等统计卡数据渲染
+    await expect(page.getByRole('status', { name: '服务器就绪状态' })).toHaveText('已就绪')
+    await expect(page.getByLabel('服务器命令输入')).toBeEnabled()
     await maybeShot(page, 'dashboard-dark.png')
 
     await page.keyboard.press('Control+k')

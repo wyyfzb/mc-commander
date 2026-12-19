@@ -239,8 +239,7 @@ test.describe('文件页 长目录虚拟滚动', () => {
     await setupConnection(page)
     await injectLongFileList(page)
     await page.goto('/files')
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(600)
+    await page.getByRole('button', { name: '选择文件 fixture-0000.txt' }).waitFor()
 
     const snap = () =>
       page.evaluate(() => {
@@ -320,8 +319,6 @@ test.describe('文件页 长目录虚拟滚动', () => {
     await setupConnection(page)
     await injectLongFileList(page, true)
     await page.goto('/files')
-    await page.waitForLoadState('networkidle')
-
     await expect(page.getByText(/条目过多，仅显示前/)).toBeVisible()
   })
 
@@ -330,8 +327,6 @@ test.describe('文件页 长目录虚拟滚动', () => {
     await setupConnection(page)
     await injectLongFileList(page, false)
     await page.goto('/files')
-    await page.waitForLoadState('networkidle')
-    await page.waitForTimeout(400)
 
     // 就绪门：列表没加载出来时「找不到横幅」同样成立——先证明列表真的在，
     // 再断言横幅缺席（否则请求失败/夹具失效都会假绿）

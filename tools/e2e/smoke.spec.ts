@@ -530,10 +530,9 @@ test.describe('冒烟', () => {
     await setupConnection(page)
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/')
-    await page.waitForLoadState('networkidle')
-    // 就绪门：networkidle 只代表网络静默，不保证 React 已挂载——Ctrl+K 若早于
-    // CommandPalette 注册 window keydown 监听就会丢键（空按），并行 worker 冷启动下偶发
-    await expect(page.locator('#main-content')).toBeVisible({ timeout: 30_000 })
+    // 仪表盘会持续轮询，按实例状态和命令入口判断首屏是否可用。
+    await expect(page.getByRole('status', { name: '服务器就绪状态' })).toHaveText('已就绪')
+    await expect(page.getByLabel('服务器命令输入')).toBeEnabled()
     await maybeShot(page, 'dashboard-dark.png')
 
     // 可重试的按键：Ctrl+K 是**切换**语义，丢键（早于监听注册）时重按即开——用 toPass
