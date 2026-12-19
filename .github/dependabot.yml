@@ -2,11 +2,8 @@ version: 2
 # 依赖只由**根 lock 一份**描述（仓库是 npm workspaces，三个包跟着根 lock 走），
 # 故 npm 只需一个条目；分四个目录各一条会让同一依赖出现多份互相打架的 PR。
 #
-# 前缀用 fix(deps) 而非 chore(deps)：release-please 只把 feat/fix/perf/revert 当
-# 「用户可见」，chore 一律 hidden ⇒ 用 chore 的依赖升级既进不了 CHANGELOG、也不 bump 版本，
-# 安全修复会静默留在 main 上不随产物发出。开发工具（Biome/oxlint 这类）的升级不改变交付物，
-# 但**统一分组**把它们并成每周至多一个 PR ⇒ 至多切一个 patch 版本，不会「每升一次格式化器
-# 就发一次版」；要避免这次 patch，把它与下一个 fix/feat 一起合即可。
+# fix(deps) 让 release-please 把依赖修复纳入发版。常规更新按验证范围分组，
+# 安全更新不进常规组；共享的 croner、zod 随服务端运行时一起验证。
 #
 # `vitest` 与 `@vitest/coverage-v8` 是**已知无法自动化的例外**：一律 ignore，由维护者成对升级。
 # 根因是 peer 需求**不对称**：`@vitest/coverage-v8` 把 vitest 钉成精确同版（非 optional），
@@ -46,7 +43,61 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     groups:
-      minor-and-patch:
+      server-runtime:
+        patterns:
+          - adm-zip
+          - better-sqlite3
+          - croner
+          - dotenv
+          - express
+          - helmet
+          - iconv-lite
+          - js-yaml
+          - multer
+          - prismarine-nbt
+          - qrcode
+          - rcon-client
+          - ws
+          - zod
+        update-types: [minor, patch]
+      web-runtime:
+        patterns:
+          - "@monaco-editor/*"
+          - "@tanstack/*"
+          - "@xterm/*"
+          - class-variance-authority
+          - clsx
+          - cmdk
+          - lucide-react
+          - monaco-editor
+          - radix-ui
+          - react
+          - react-dom
+          - react-router
+          - sonner
+          - tailwind-merge
+          - tw-animate-css
+          - write-excel-file
+          - zustand
+        update-types: [minor, patch]
+      build-tools:
+        patterns:
+          - "@tailwindcss/*"
+          - "@types/*"
+          - "@vitejs/*"
+          - rolldown
+          - shadcn
+          - tailwindcss
+          - typescript
+          - vite
+          - vite-plugin-pwa
+          - workbox-build
+        update-types: [minor, patch]
+      test-tools:
+        patterns: ["@playwright/*", "@testing-library/*", jsdom, msw, supertest]
+        update-types: [minor, patch]
+      code-quality:
+        patterns: ["@biomejs/biome", culori, oxlint]
         update-types: [minor, patch]
 
   - package-ecosystem: github-actions
