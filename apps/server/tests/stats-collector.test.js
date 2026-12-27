@@ -830,7 +830,7 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
     expect(inst._worldTime).toBe(13000);
     expect(inst._worldDay).toBe(5);
     expect(inst._weather).toBe('rain');
-    expect(weather).toEqual([{ weather: 'rain' }]);
+    expect(weather).toEqual([{ weather: 'rain', source: 'save', baseline: true }]);
     expect(perf).toHaveLength(1);
     expect(perf[0].worldTime).toBe(13000);
     expect(perf[0].worldDay).toBe(5);
@@ -841,7 +841,10 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
     // 天气转雷暴：仅 weatherUpdate，无 performanceUpdate（时间未变）
     writeWeatherDat(inst, 1, 1);
     await inst._collectWorldState();
-    expect(weather).toEqual([{ weather: 'rain' }, { weather: 'thunder' }]);
+    expect(weather).toEqual([
+      { weather: 'rain', source: 'save', baseline: true },
+      { weather: 'thunder', source: 'save', baseline: false },
+    ]);
     expect(perf).toHaveLength(1);
   });
 
@@ -869,7 +872,7 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
     inst2.on('weatherUpdate', (e) => weather.push(e));
     await expect(inst2._collectWorldState()).resolves.toBeUndefined();
     expect(inst2._worldTime).toBeNull();
-    expect(weather).toEqual([{ weather: 'thunder' }]);
+    expect(weather).toEqual([{ weather: 'thunder', source: 'save', baseline: true }]);
   });
 
   it('RCON 未启用跳过时间查询但仍轮询天气；天气 fixture 缺失不发事件', async () => {
@@ -884,7 +887,7 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
     expect(weather).toHaveLength(0); // 无 weather.dat/level.dat → null 不更新
     writeWeatherDat(inst, 1, 0);
     await inst._collectWorldState();
-    expect(weather).toEqual([{ weather: 'rain' }]);
+    expect(weather).toEqual([{ weather: 'rain', source: 'save', baseline: true }]);
     expect(perf).toHaveLength(0);
   });
 });
@@ -947,8 +950,18 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
     expect(rcon2).not.toHaveBeenCalled(); // 连接失败路径不触达 RCON
   });
 
+  it('同名重连不补发上一会话的血量、位置和入睡状态', async () => {
+    const inst = fullRconInstance(new Map([['Steve', makePlayer('Steve')]]));
+    stubPlayerQueries(inst);
+    await inst._collectPlayerStats();
+    inst.players.set('Steve', makePlayer('Steve'));
+    expect(inst._playerStatsSnapshot()).toEqual({ players: [] });
+  });
+
   it('全链路采集：血量/坐标/护甲/入睡解析、缓存更新、入睡事件与计数广播', async () => {
     const inst = fullRconInstance(new Map([['Steve', makePlayer('Steve')]]));
+    stubPlayerQueries(inst, { sleep: 'Steve has the following entity data: 0s' });
+    await inst._collectPlayerStats();
     stubPlayerQueries(inst);
     const perf = collectPerf(inst);
     const sleeps = [];
@@ -959,6 +972,7 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
       'data get entity Steve Health',
       'data get entity Steve Pos',
       'data get entity Steve SleepTimer',
+      'data get entity Steve Dimension',
     ]);
     expect(inst._queryAttribute).toHaveBeenCalledTimes(1);
     const player = inst.players.get('Steve');
@@ -1039,7 +1053,7 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
     expect(stats[0].players[0].position).toBeNull();
     expect(stats[0].players[0].isSleeping).toBe(false);
 
-    // players 迭代产出但 get 返回空（退出竞态）：跳过缓存写入仍入 stats
+    // players 迭代产出但 get 返回空（退出竞态）：不得广播离场玩家
     class GhostMap extends Map {
       get(name) {
         return name === 'Ghost' ? null : super.get(name);
@@ -1049,8 +1063,7 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
     const stats2 = [];
     inst2.on('playerStatsUpdate', (e) => stats2.push(e));
     await inst2._collectPlayerStats();
-    expect(stats2).toHaveLength(1);
-    expect(stats2[0].players[0].name).toBe('Ghost');
+    expect(stats2).toHaveLength(0);
   });
 
   it('多玩家采集：单玩家循环异常隔离跳过，其余玩家照常入列', async () => {
@@ -1083,10 +1096,10 @@ describe('_playerStatsSnapshot：供订阅补发的当前值', () => {
       ['Alice', {}],
       ['Bob', {}],
     ]);
-    inst._lastPlayerStats = [
-      { name: 'Alice', health: 20 },
-      { name: 'Steve', health: 3 }, // 已离场：最近一轮采集时在，现在不在名单里
-    ];
+    inst._lastPlayerStats = new WeakMap([
+      [inst.players.get('Alice'), { name: 'Alice', health: 20 }],
+      [{}, { name: 'Steve', health: 3 }],
+    ]);
 
     expect(_playerStatsSnapshot.call(inst)).toEqual({ players: [{ name: 'Alice', health: 20 }] });
   });

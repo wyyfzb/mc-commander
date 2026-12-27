@@ -3,11 +3,19 @@
  * 挂载方式与 level-dat 域一致：由宿主模块 Object.assign
  * 原型注入复用，模块函数体内 this 语义与类内定义完全一致（实例方法调用时 this
  * 绑定实例）。域外协作方法（_loadPlayerData、
- * _savePlayerData、_todayKey、_emitDeathAggregated、_emitPerformance）留宿主类内，
+ * _savePlayerData、_todayKey、_emitPerformance）留宿主类内，
  * 经 this 按原型链解析。
  */
 
 import { parseTickMillis } from './perf-parse.js';
+import { stripVTControlCharacters } from 'node:util';
+import {
+  beginDeathTracking,
+  markDeath,
+  confirmRespawn,
+  reconcileDeaths,
+  reconcileSavedDeaths,
+} from './game-events.js';
 
 /**
  * 取日志行的**消息体**（剥掉 `[时间] [线程/级别]: ` 前缀）。
@@ -22,7 +30,11 @@ import { parseTickMillis } from './perf-parse.js';
  * 二者都不满足「行首即事件形态」。裸行（无前缀）剥离是空操作，两种形态都兼容。
  */
 function logMessageBody(line) {
-  return line.replace(/^(?:\[[^\]]*\]\s*)*:\s*/, '');
+  // Paper 的 ANSI 颜色跨越名字和进度；26.3 的系统公告有独立前缀。
+  return stripVTControlCharacters(line)
+    .replace(/^(?:\[[^\]]*\]\s*)*:\s*/, '')
+    .replace(/^System chat: /, '')
+    .trimEnd();
 }
 
 /**
@@ -88,6 +100,11 @@ export function _parseOutput(text) {
 
   for (const line of lines) {
     const body = logMessageBody(line);
+    const chat = body.match(/^(?:\[Not Secure\] )?<([^\s\]<>[]+)>\s+(.+)/);
+    if (chat) {
+      this.emit('playerChat', { name: chat[1], message: chat[2] });
+      continue;
+    }
     const tpsMatch = body.match(/^(\d+\.\d+) TPS\b/);
     if (tpsMatch) this.tps = Number(tpsMatch[1]);
     if (
@@ -132,7 +149,7 @@ export function _parseOutput(text) {
     // 死亡事件 — 使用更精确的正则避免误匹配
     // MC 26.2 日志格式: "Player was slain by Zombie" / "Player fell from a high place"
     const deathMatch = body.match(
-      /^([^\s\]<>[]+) (was slain by|was killed by|was shot by|was fireballed by|was blown up by|was stung by|was pummeled by|was squashed by|was impaled on|fell from a high place|fell off|drowned|blew up|hit the ground too hard|tried to swim in lava|went up in flames|burned to death|was pricked to death|was doomed to fall|was shot off|starved to death|suffocated in a wall|withered away|froze to death|died|was lost|disconnected|experienced kinetic energy)(?:\s+(.+))?/,
+      /^([^\s\]<>[]+) (was slain by|was killed by|was killed|was shot by|was fireballed by|was blown up by|was stung by|was pummeled by|was squashed by|was impaled on|fell from a high place|fell off|drowned|blew up|hit the ground too hard|tried to swim in lava|went up in flames|burned to death|was pricked to death|was doomed to fall|was shot off|starved to death|suffocated in a wall|withered away|froze to death|died|was lost|experienced kinetic energy|fell out of the world|fell into the void|was struck by lightning|was squished too much|was obliterated by a sonically-charged shriek)(?:\s+(.+))?$/,
     );
     if (deathMatch) {
       const playerName = deathMatch[1];
@@ -166,66 +183,59 @@ export function _parseOutput(text) {
         'froze to death': '冻死了',
         died: '死了',
         'was lost': '迷失了',
-        disconnected: '断开了连接',
+        'was killed': '死亡',
+        'fell out of the world': '掉出了世界',
+        'fell into the void': '掉入虚空',
+        'was struck by lightning': '被闪电击中',
+        'was squished too much': '被挤死',
+        'was obliterated by a sonically-charged shriek': '被音波击杀',
         'experienced kinetic energy': '经历了动能',
       };
       const causeZh = deathCauseZh[cause] || cause;
-      const message = killer ? `${causeZh}（by ${killer}）` : causeZh;
-      this._addPlayerEvent(playerName, 'death', message);
-      // 走聚合通道：团灭等批量场景 5s 窗口合并，多条玩家死亡只广播一条
-      this._emitDeathAggregated(playerName, message, killer);
+      const message = killer ? `${causeZh}（${killer}）` : causeZh;
+      markDeath(this, playerName, message, / by$/.test(cause) ? killer : undefined);
     }
 
-    const achievementMatch = body.match(/^([^\s\]<>[]+) has made the advancement \[(.+)\]/);
-    if (achievementMatch) {
-      this._addPlayerEvent(achievementMatch[1], 'achievement', `获得成就: ${achievementMatch[2]}`);
-      this.emit('achievement', { name: achievementMatch[1], advancement: achievementMatch[2] });
-    }
-
-    const challengeMatch = body.match(/^([^\s\]<>[]+) has completed the challenge \[(.+)\]/);
-    if (challengeMatch) {
-      this._addPlayerEvent(challengeMatch[1], 'achievement', `完成挑战: ${challengeMatch[2]}`);
+    const advancement = body.match(
+      /^([^\s\]<>[]+) has (made the advancement|reached the goal|completed the challenge) \[(.+)\]$/,
+    );
+    if (advancement) {
+      const [, name, action, title] = advancement;
+      const challenge = action === 'completed the challenge';
+      const goal = action === 'reached the goal';
+      const verb = challenge ? '完成挑战' : goal ? '达成目标' : '获得进度';
+      this._addPlayerEvent(name, 'achievement', `${verb}: ${title}`);
       this.emit('achievement', {
-        name: challengeMatch[1],
-        advancement: challengeMatch[2],
-        isChallenge: true,
+        name,
+        advancement: title,
+        ...(challenge ? { isChallenge: true } : goal ? { isGoal: true } : {}),
       });
     }
 
-    const respawnMatch = body.match(/^([^\s\]<>[]+) respawned/);
-    if (respawnMatch) {
-      this._addPlayerEvent(respawnMatch[1], 'respawn', '已重生');
-      // 广播复活事件给 WebSocket 客户端
-      this.emit('playerRespawn', { name: respawnMatch[1] });
-    }
+    const respawn = body.match(/^([^\s\]<>[]+) respawned$/);
+    if (respawn) confirmRespawn(this, respawn[1]);
 
-    // ── 聊天事件解析 ──
-    // MC 日志格式: "<Player> message"；真实服务端输出行带 "[时间] [线程/级别]: " 前缀，
-    // 剥离后再锚定行首——裸聊天行无前缀，剥离为空操作，两种形态均兼容
-    // `[Not Secure] ` 是服务端给**未签名**聊天加的前缀（离线模式、未启用安全档案时
-    // 全部聊天都带它）。剥离前缀后它仍在消息体里，不认它会让这类聊天的面板事件恒空。
-    const chatMatch = body.match(/^(?:\[Not Secure\] )?<([^\s\]<>[]+)>\s+(.+)/);
-    if (chatMatch) {
-      this.emit('playerChat', { name: chatMatch[1], message: chatMatch[2] });
-    }
-
+    const feedback = body.match(/^\[[^\]<>:[]+: (.+)\]$/)?.[1] ?? body;
     // ── 存档事件日志解析 ──
     // "Saving" 是存档开始，"Saved the game" 是存档完成，仅在完成时记录真实时刻
-    if (line.includes('Saved the game')) {
+    if (feedback === 'Saved the game') {
       this._lastSaveTime = new Date().toISOString();
       // 存档落盘=世界体积增长点：标记 _getWorldSize 缓存失效（顶层目录 mtime 感知不到子目录写入）
       this._worldSizeDirty = true;
       // 推送面在线时这一次保存已由 `notification/server/saved` 上报（同一个事件两个来源
       // 会报两次），事实照记、事件不重发。按当时状态判断而不是禁用整条解析：推送一掉线
       // 这里立刻接回，名单与状态都不依赖它。
-      if (!this._msmpNotifConnected) this.emit('status', { event: 'save' });
+      if (!this._msmpNotifConnected) {
+        reconcileSavedDeaths(this);
+        this.emit('status', { event: 'save' });
+      }
     }
 
     // ── 时间变化日志解析 ──
     // 旧版 MC 日志格式: "Set the time to 1000" (玩家/控制台执行 /time set 时输出)
     // MC 26.1+ 日志格式: "Set the time to 1000" 仍可能输出，但 Time Marker 设置可能无数字
     // 兜底匹配：解析包含 "Set the time to <number>" 的日志行
-    const timeLogMatch = line.match(/Set the time to (\d+)/i);
+    const timeLogMatch = feedback.match(/^Set the time to (\d+)$/i);
     if (timeLogMatch) {
       this._worldTime = parseInt(timeLogMatch[1], 10) % 24000;
       this._emitPerformance();
@@ -239,21 +249,22 @@ export function _parseOutput(text) {
     // ── 天气变化日志解析 ──
     // MC 日志格式: "Changing to clear/rainy/thundering weather" 或 "Set the weather to clear/rain/thunder"
     // 注意：仅命令触发的天气变化会输出日志；自然天气变化无日志，依赖 _collectWorldState 轮询 level.dat
-    if (
-      line.match(/Changing to (clear|rainy|thundering) weather/i) ||
-      line.match(/Set the weather to (clear|rain|thunder)/i)
-    ) {
-      const lower = line.toLowerCase();
-      if (lower.includes('thunder')) {
-        this._weather = 'thunder';
-      } else if (lower.includes('rain')) {
-        this._weather = 'rain';
-      } else {
-        this._weather = 'clear';
+    const weather = feedback.match(
+      /^(?:Changing to (clear|rainy|thundering) weather|Set the weather to (clear|rain|thunder))$/i,
+    );
+    if (weather) {
+      const value = (weather[1] ?? weather[2]).toLowerCase();
+      const next = value.startsWith('thunder')
+        ? 'thunder'
+        : value.startsWith('rain')
+          ? 'rain'
+          : 'clear';
+      if (!this._savedWeather) this._savedWeather = this._weather;
+      if (next !== this._weather) {
+        this._weather = next;
+        this.emit('weatherUpdate', { weather: next });
       }
-      this.emit('weatherUpdate', { weather: this._weather });
     }
-
     // ── 玩家睡觉日志解析 ──
     // 注意：Vanilla MC 不输出 "has gone to sleep" 日志，入睡计数依赖 RCON 轮询
     // _collectPlayerStats 每 5 秒查询 SleepTimer 并更新 _sleepingPlayers，此处不再累加
@@ -265,6 +276,27 @@ export function _parseOutput(text) {
   }
 }
 
+const rosterOnly = new WeakMap();
+function broadcastJoin(mc, player, source, first) {
+  if (first && source !== 'sample') {
+    const key = mc._todayKey();
+    if (!mc._todayNewCache || mc._todayNewCache.date !== key)
+      mc._todayNewCache = { date: key, count: 0 };
+    mc._todayNewCache.count++;
+  }
+  if (source === 'sample') rosterOnly.set(player, first);
+  else {
+    beginDeathTracking(mc, player);
+    mc._addPlayerEvent(player.name, 'join', '进入服务器');
+  }
+  mc.emit('playerJoin', {
+    name: player.name,
+    joinTime: player.joinTime,
+    totalPlayTime: player.totalPlayTime,
+    source,
+  });
+}
+
 /// 处理玩家加入：载入落盘历史、开新会话、登记在线表并广播。
 /// 日志解析与名单对账（roster-sync）共用此唯一入口——加入语义只有一份实现，
 /// 免得对账来的玩家在累计时长、会话与事件上与日志来的分叉。
@@ -273,9 +305,17 @@ export function _parseOutput(text) {
 /// （名单先到、`joined the game` 行后到，或反之），不设此守卫会重复计一次
 /// 今日新增、多记一条 join 事件与通知，并把先登记那次开的会话整段丢掉
 /// （每次都从落盘历史重建条目）。
-export function _registerPlayerJoin(playerName) {
+export function _registerPlayerJoin(playerName, source = 'log') {
   const existing = this.players.get(playerName);
-  if (existing) return existing;
+  if (existing) {
+    // 名单先到只能证明在线；收到同一会话的进服证据才播报一次。
+    if (source !== 'sample' && rosterOnly.has(existing)) {
+      const first = rosterOnly.get(existing);
+      rosterOnly.delete(existing);
+      broadcastJoin(this, existing, source, first);
+    }
+    return existing;
+  }
   const playerIp = this._pendingIps.get(playerName) || '';
   this._pendingIps.delete(playerName);
   // 从持久化文件加载已有总游戏时长与会话历史
@@ -302,25 +342,18 @@ export function _registerPlayerJoin(playerName) {
   // 今日新增计数：savedData 无任何历史（时长/会话/事件全空）= 首次加入
   const isFirstJoin =
     !savedData.totalPlayTime && !savedData.sessions?.length && !savedData.events?.length;
-  if (isFirstJoin) {
-    const key = this._todayKey();
-    if (!this._todayNewCache || this._todayNewCache.date !== key) {
-      this._todayNewCache = { date: key, count: 0 };
-    }
-    this._todayNewCache.count++;
-  }
   this.players.set(playerName, player);
-  this._addPlayerEvent(playerName, 'join', '进入服务器');
-  this.emit('playerJoin', player);
+  broadcastJoin(this, player, source, isFirstJoin);
   return player;
 }
 
 /// 处理玩家离开：保存数据、累计在线时长、关闭会话、记录"离开服务器"事件、移除在线表并广播。
 /// 主动离开（left the game）与被动离开（踢出/封禁/断开连接/服务器关闭）共用；
 /// 玩家不在在线表时直接返回，避免重复记录。
-export function _handlePlayerLeave(playerName) {
+export function _handlePlayerLeave(playerName, source = 'log') {
   const player = this.players.get(playerName);
   if (!player) return;
+  reconcileDeaths(this, player);
   player.lastSeen = Date.now();
   const now = Date.now();
   const sessionSeconds = player.joinTime ? Math.floor((now - player.joinTime) / 1000) : 0;
@@ -338,14 +371,18 @@ export function _handlePlayerLeave(playerName) {
   // 必须先记 leave 事件再落盘：_savePlayerData 序列化的是内存 playerEvents，
   // 若先保存，磁盘上永远缺 leave 事件；随后该玩家被移出在线表，
   // 60s 定时保存不会再为其补写，进程退出后 leave 事件将永久丢失。
-  this._addPlayerEvent(playerName, 'leave', '离开服务器');
+  this._addPlayerEvent(
+    playerName,
+    'leave',
+    source === 'sample' ? '名单同步时已离线' : '离开服务器',
+  );
   this._savePlayerData(playerName, player);
   // 减少入睡计数（玩家离开时自动起床）
-  if (this._sleepingPlayers > 0) {
+  if (player._cachedDetails?.isSleeping && this._sleepingPlayers > 0) {
     this._sleepingPlayers = Math.max(0, this._sleepingPlayers - 1);
   }
   this.players.delete(playerName);
-  this.emit('playerLeave', { name: playerName });
+  this.emit('playerLeave', { name: playerName, source });
 }
 
 export function _addPlayerEvent(playerName, type, message) {

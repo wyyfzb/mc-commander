@@ -19,7 +19,7 @@ describe('notification-preferences', () => {
     expect(prefs).toEqual({
       level: 'faults-and-alerts',
       scope: null,
-      playerPresence: 'record',
+      gameEvents: [],
     })
   })
 
@@ -27,13 +27,13 @@ describe('notification-preferences', () => {
     useNotificationPreferenceStore.getState().replaceAll({
       level: 'faults-only',
       scope: 'inst-1',
-      playerPresence: 'toast',
+      gameEvents: ['join', 'leave'],
     })
 
     expect(readNotificationPreferences()).toEqual({
       level: 'faults-only',
       scope: 'inst-1',
-      playerPresence: 'toast',
+      gameEvents: ['join', 'leave'],
     })
   })
 
@@ -41,7 +41,7 @@ describe('notification-preferences', () => {
     useNotificationPreferenceStore.getState().replaceAll({
       level: 'record-only',
       scope: 'inst-1',
-      playerPresence: 'toast',
+      gameEvents: ['join', 'leave'],
     })
 
     useNotificationPreferenceStore.getState().replaceAll(undefined)
@@ -59,7 +59,7 @@ describe('notification-preferences', () => {
     useNotificationPreferenceStore.getState().replaceAll({
       level: 'record-only',
       scope: null,
-      playerPresence: 'record',
+      gameEvents: [],
     })
 
     expect(Object.keys(localStorage)).toHaveLength(0)

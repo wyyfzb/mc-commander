@@ -64,12 +64,9 @@ describe('WS 载荷契约观测', () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it('death 的两种真实形态都通过：单条与 5s 窗口聚合的批量', () => {
+  it('死亡公告和同一玩家的存档补录均为有效载荷', () => {
     observeWsPayload('playerDeath', { name: 'Steve', cause: '被射杀' });
-    observeWsPayload('playerDeath', {
-      players: [{ name: 'Steve', cause: '被射杀' }],
-      count: 1,
-    });
+    observeWsPayload('playerDeath', { name: 'Steve', source: 'save', count: 2 });
     expect(errorSpy).not.toHaveBeenCalled();
   });
 

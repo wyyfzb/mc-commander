@@ -19,8 +19,8 @@ export class NotificationModel {
       .prepare(`
       INSERT INTO notifications (
         instance_id, category, type, severity, title, body, group_key,
-        remind, anomaly, correlation_id, actor, occurred_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        remind, anomaly, correlation_id, actor, occurred_at, game_event
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
       .run(
         fact.instanceId ?? null,
@@ -35,6 +35,7 @@ export class NotificationModel {
         fact.correlationId ?? null,
         fact.actor ?? 'system',
         fact.occurredAt ?? toDbUtcString(Date.now()),
+        fact.game ? JSON.stringify(fact.game) : null,
       );
     return Number(result.lastInsertRowid);
   }
@@ -54,6 +55,8 @@ export class NotificationModel {
     beforeId = null,
     instanceId = null,
     unreadOnly = false,
+    remindOnly = false,
+    gameOnly = false,
     anomalyOnly = false,
   } = {}) {
     const db = getDb();
@@ -68,7 +71,9 @@ export class NotificationModel {
       params.push(instanceId);
     }
     if (anomalyOnly) where.push('anomaly = 1');
+    if (gameOnly) where.push('game_event IS NOT NULL');
     if (unreadOnly) where.push('read_at IS NULL');
+    if (remindOnly) where.push('remind = 1');
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const rows = db
       .prepare(`SELECT * FROM notifications ${whereSql} ORDER BY id DESC LIMIT ?`)
@@ -80,7 +85,12 @@ export class NotificationModel {
    * 未读数。`remindOnly` 只计会点铃铛的条目（铃铛徽标口径），否则计全部未读事实
    * （「标记筛选为已读」的可用性口径——普通记录也能被标读）。
    */
-  static countUnread({ instanceId = null, anomalyOnly = false, remindOnly = true } = {}) {
+  static countUnread({
+    instanceId = null,
+    gameOnly = false,
+    anomalyOnly = false,
+    remindOnly = true,
+  } = {}) {
     const db = getDb();
     const where = ['read_at IS NULL'];
     const params = [];
@@ -90,6 +100,7 @@ export class NotificationModel {
       params.push(instanceId);
     }
     if (anomalyOnly) where.push('anomaly = 1');
+    if (gameOnly) where.push('game_event IS NOT NULL');
     const row = db
       .prepare(`SELECT COUNT(*) AS n FROM notifications WHERE ${where.join(' AND ')}`)
       .get(...params);
@@ -116,17 +127,22 @@ export class NotificationModel {
    * 每次批量标读生成唯一 `batch` 令牌，撤销按它精确回滚——不凭时间戳猜批次，
    * 同一秒内的单独标读或后续批次都不会被误恢复。
    */
-  static markReadBefore(beforeId, { instanceId = null, anomalyOnly = false } = {}) {
+  static markReadBefore(
+    beforeId,
+    { instanceId = null, gameOnly = false, anomalyOnly = false, remindOnly = false } = {},
+  ) {
     const db = getDb();
     const readAt = db.prepare('SELECT CURRENT_TIMESTAMP AS t').get().t;
     const batch = randomUUID();
     const where = ['read_at IS NULL', 'id <= ?'];
     const params = [readAt, batch, beforeId];
+    if (remindOnly) where.push('remind = 1');
     if (instanceId != null) {
       where.push('instance_id = ?');
       params.push(instanceId);
     }
     if (anomalyOnly) where.push('anomaly = 1');
+    if (gameOnly) where.push('game_event IS NOT NULL');
     const result = db
       .prepare(`UPDATE notifications SET read_at = ?, read_batch = ? WHERE ${where.join(' AND ')}`)
       .run(...params);
@@ -165,6 +181,7 @@ export class NotificationModel {
       type: row.type,
       severity: row.severity,
       title: row.title,
+      ...(row.game_event ? { game: JSON.parse(row.game_event) } : {}),
       body: row.body,
       groupKey: row.group_key,
       remind: row.remind === 1,

@@ -83,17 +83,19 @@ export async function _reconcilePlayers() {
   // 玩家——服务器已停 ⇒ 后续对账永远取不到名单 ⇒ 按「保持现状」语义永不清除。
   // 代际比对同时挡住 stop→start：实例又在运行了，但那是新的一轮，旧名单不该生效。
   const epoch = this._rosterEpoch;
+  const baseline = new Map(this.players);
   const roster = await this._fetchOnlineRoster();
   if (!this.isRunning || epoch !== this._rosterEpoch) return;
   if (!roster) return;
   const online = new Set(roster.names);
-  for (const name of [...this.players.keys()]) {
-    if (!online.has(name)) this._handlePlayerLeave(name);
+  for (const [name, player] of baseline) {
+    if (!online.has(name) && this.players.get(name) === player)
+      this._handlePlayerLeave(name, 'sample');
   }
   for (const name of roster.names) {
-    if (this.players.has(name)) continue;
+    if (baseline.has(name) || this.players.has(name)) continue;
     // 来源 IP 未知（那行登录日志已错过）：留给界面按未知呈现，不拿上一次会话的旧值顶替
-    this._registerPlayerJoin(name);
+    this._registerPlayerJoin(name, 'sample');
   }
 }
 

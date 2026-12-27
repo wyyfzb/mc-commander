@@ -202,7 +202,7 @@ describe('WebhookService._buildPlatformRequest 各平台格式', () => {
     );
     expect(
       WebhookService._feishuText('player.achievement', { name: 'Steve', advancement: '获取升级' }),
-    ).toContain('Steve 获得成就 [获取升级]');
+    ).toContain('Steve 获得了进度 [获取升级]');
   });
 
   it('未知事件兜底原始类型（ping 已是已知事件，用真正未注册的类型验证兜底）', () => {

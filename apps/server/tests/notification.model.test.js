@@ -30,6 +30,7 @@ beforeAll(() => {
       remind INTEGER NOT NULL,
       anomaly INTEGER NOT NULL DEFAULT 0,
       correlation_id TEXT,
+      game_event TEXT,
       actor TEXT NOT NULL,
       occurred_at TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -38,6 +38,7 @@
  */
 
 import { WebSocket } from 'ws';
+import { reconcileSavedDeaths } from './game-events.js';
 import { logger } from '../../utils/logger.js';
 
 /**
@@ -64,6 +65,7 @@ export const MSMP_NOTIFICATION_ALLOWLIST = new Set([
   'minecraft:notification/server/saving',
   'minecraft:notification/server/saved',
   // 在线名单：立即登记加入/离开，不再等下一轮对账
+  'minecraft:notification/gamerules/updated',
   'minecraft:notification/players/joined',
   'minecraft:notification/players/left',
   // 官方名单变化（白名单/管理员/封禁/IP 封禁）
@@ -401,6 +403,7 @@ export function _msmpNotifHandleMessage(data) {
     this._lastSaveTime = new Date().toISOString();
     // 存档落盘=世界体积增长点：标记缓存失效（与 stdout 侧同一处理）
     this._worldSizeDirty = true;
+    reconcileSavedDeaths(this);
     this.emit('status', { event: 'save' });
   } else if (method === 'minecraft:notification/server/started') {
     this._markStartupReady();
@@ -408,13 +411,23 @@ export function _msmpNotifHandleMessage(data) {
   // `server/saving` 刻意不做事：面板与存档相关的用户可见状态只有「上次保存时刻」，
   // 那是完成时刻；它也没有 stdout 对应物，没有要去重的东西。
 
-  // ── 二期：在线名单（走与日志/对账同一份幂等入口）──
+  if (method === 'minecraft:notification/gamerules/updated') {
+    const rule = Array.isArray(params) ? params[0] : null;
+    if (
+      typeof rule?.key === 'string' &&
+      /^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(rule.key) &&
+      (typeof rule.value === 'boolean' || Number.isSafeInteger(rule.value))
+    ) {
+      this.emit('gameruleChanged', { key: rule.key, value: rule.value });
+    }
+  }
+
   if (method === 'minecraft:notification/players/joined') {
     const name = _msmpNotificationTarget(method, params);
-    if (name) this._registerPlayerJoin(name);
+    if (name) this._registerPlayerJoin(name, 'msmp');
   } else if (method === 'minecraft:notification/players/left') {
     const name = _msmpNotificationTarget(method, params);
-    if (name) this._handlePlayerLeave(name);
+    if (name) this._handlePlayerLeave(name, 'msmp');
   }
 
   // ── 二期：官方名单变化（面板外的 /op、/whitelist、/ban 也要让界面能跟上）──

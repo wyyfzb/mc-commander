@@ -7,6 +7,7 @@
  * - 加载骨架行 + 空态 + Toast 反馈
  */
 import { useState } from 'react'
+import { GAME_EVENTS } from '@mc-commander/schemas'
 import {
   Select,
   SelectContent,
@@ -89,13 +90,7 @@ const EMPTY_FORM: WebhookForm = {
 }
 
 const EVENT_LABELS: Record<string, string> = {
-  'player.join': '玩家加入',
-  'player.leave': '玩家离开',
-  'player.death': '玩家死亡',
-  'player.respawn': '玩家重生',
-  'player.chat': '玩家聊天',
-  'player.sleep': '玩家睡觉',
-  'player.achievement': '玩家成就',
+  ...Object.fromEntries(Object.values(GAME_EVENTS).map(({ webhook, label }) => [webhook, label])),
   'instance.start': '服务器启动',
   'instance.stop': '服务器停止',
   'instance.crash': '服务器崩溃',
@@ -699,9 +694,14 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
                   </span>
                 </NoticeBanner>
               )}
+              {effectiveEvents.includes('player.chat') && (
+                <NoticeBanner variant="warning">
+                  公开聊天内容和玩家名会发送到这个渠道。
+                </NoticeBanner>
+              )}
               {eventsMode === 'all' ? (
                 <p className="text-mcs-xs text-mcs-text-muted">
-                  已订阅全部 {eventTypes?.length ?? 0} 个可用事件。
+                  保存后将订阅当前 {eventTypes?.length ?? 0} 个可用事件。
                 </p>
               ) : (
                 <>
@@ -713,7 +713,7 @@ export default function WebhookPage({ embedded = false }: { embedded?: boolean }
                         onClick={() => toggleEvent(evt)}
                         aria-pressed={form.events.includes(evt)}
                         className={cn(
-                          'rounded-mcs-xs border px-2 py-0.5 text-mcs-2xs transition-colors cursor-pointer',
+                          'min-h-8 rounded-mcs-xs border px-2 py-1 text-mcs-xs transition-colors cursor-pointer',
                           form.events.includes(evt)
                             ? TONE_SELECTED_CLASSES
                             : 'border-mcs-border-muted text-mcs-text-muted hover:border-mcs-border-default',

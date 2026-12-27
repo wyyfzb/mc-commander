@@ -14,7 +14,7 @@ function buildQuery(params: NotificationsQuery): string {
   if (params.limit != null) qs.set('limit', String(params.limit))
   if (params.beforeId != null) qs.set('beforeId', String(params.beforeId))
   if (params.instanceId) qs.set('instanceId', params.instanceId)
-  if (params.view === 'anomaly') qs.set('view', 'anomaly')
+  if (params.view && params.view !== 'all') qs.set('view', params.view)
   const q = qs.toString()
   return q ? `?${q}` : ''
 }

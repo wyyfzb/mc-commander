@@ -155,27 +155,14 @@ export const wsNameListChangedPayloadSchema = z.object({
   target: z.string(),
 })
 
-/**
- * 玩家事件的载荷。**按事件逐条声明字段**，不写成一份「全字段可选」的通用形状：
- * 后者对任何对象都成立（`{}` 也通过），等于没有契约。
- *
- * `playerDeath` 有两种形态：单条死亡带 `name`/`cause`，5s 窗口内的批量死亡
- * （团灭等）合并成 `{ players: [...], count }` 一条——两者都是合法载荷，故用
- * union 表达，而不是让 `players` 变成可选字段。
- */
-const playerDeathEntrySchema = z.object({
-  name: z.string(),
-  /** 已中文化的死因描述（含击杀者时形如「被射杀（by Steve）」） */
-  cause: z.string().optional(),
-  /** 击杀者名（仅玩家/实体击杀时存在） */
-  killer: z.string().optional(),
-})
-
+/** 死亡公告按人即时转发；存档差额只有次数，不包含推测的死因。 */
 export const wsPlayerDeathPayloadSchema = z.union([
-  playerDeathEntrySchema,
+  z.object({ name: z.string(), source: z.literal('save'), count: z.number().int().positive() }),
   z.object({
-    players: z.array(playerDeathEntrySchema),
-    count: z.number(),
+    name: z.string(),
+    source: z.literal('log').optional(),
+    cause: z.string().optional(),
+    killer: z.string().optional(),
   }),
 ])
 
@@ -214,6 +201,7 @@ export const wsAchievementPayloadSchema = z.object({
   name: z.string(),
   advancement: z.string(),
   isChallenge: z.boolean().optional(),
+  isGoal: z.boolean().optional(),
 })
 
 export const wsWeatherPayloadSchema = z.object({
@@ -313,7 +301,7 @@ export const wsPlayerStatsPayloadSchema = z.object({
       health: z.number().nullable(),
       armor: z.number().nullable(),
       position: z.object({ x: z.number(), y: z.number(), z: z.number() }).nullable(),
-      isSleeping: z.boolean(),
+      isSleeping: z.boolean().nullable(),
     }),
   ),
 })

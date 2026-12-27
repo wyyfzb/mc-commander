@@ -12,33 +12,17 @@ import {
  */
 
 describe('buildNotifications 文案模板', () => {
-  it('playerJoin → 中文文案', () => {
-    const [n] = buildNotifications({ type: 'playerJoin', data: { name: 'Steve' } })
-    expect(n).toMatchObject({ type: 'join', category: 'game', content: 'Steve 加入了游戏' })
-  })
-
-  it('playerDeath 团灭聚合事件逐条生成', () => {
-    const ns = buildNotifications({
-      type: 'playerDeath',
-      data: {
-        players: [
-          { name: 'A', cause: '被僵尸杀死' },
-          { name: 'B', cause: '坠落' },
-        ],
-        count: 2,
-      },
-    })
-    expect(ns).toHaveLength(2)
-    expect(ns[0]?.content).toBe('A 被僵尸杀死')
-    expect(ns[1]?.content).toBe('B 坠落')
-  })
-
-  it('achievement 区分挑战', () => {
-    const [n] = buildNotifications({
-      type: 'achievement',
-      data: { name: 'Steve', advancement: '钻石!', isChallenge: true },
-    })
-    expect(n?.content).toBe('Steve 完成了挑战 [钻石!]')
+  it.each([
+    'playerJoin',
+    'playerLeave',
+    'playerDeath',
+    'playerRespawn',
+    'achievement',
+    'playerChat',
+    'playerSleep',
+    'weatherUpdate',
+  ])('%s 原始帧不重复生成游戏通知', (type) => {
+    expect(buildNotifications({ type, data: { name: 'Steve', weather: 'thunder' } })).toEqual([])
   })
 
   it('进程启动回执不承诺 Minecraft 已就绪', () => {
@@ -90,11 +74,6 @@ describe('buildNotifications 文案模板', () => {
       expect(buildNotifications({ type: 'worldUpgrade', data: { state: 'wat' } })).toEqual([])
       expect(buildNotifications({ type: 'worldUpgrade', data: {} })).toEqual([])
     })
-  })
-
-  it('weatherUpdate 英文映射中文', () => {
-    const [n] = buildNotifications({ type: 'weatherUpdate', data: { weather: 'thunder' } })
-    expect(n?.content).toBe('天气变为雷暴')
   })
 
   it('备份/恢复类缺省文案', () => {

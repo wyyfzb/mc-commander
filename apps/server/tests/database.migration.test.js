@@ -26,7 +26,7 @@ describe('数据库 v5 迁移 - scheduled_tasks.last_run_status', () => {
   });
 
   it('空库执行全部迁移后版本为 20，收件箱表已建好', () => {
-    expect(db.pragma('user_version', { simple: true })).toBe(20);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     const table = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notifications'")
       .get();
@@ -42,7 +42,7 @@ describe('数据库 v5 迁移 - scheduled_tasks.last_run_status', () => {
     db.close();
     db = initDatabase();
 
-    expect(db.pragma('user_version', { simple: true })).toBe(20);
+    expect(db.pragma('user_version', { simple: true })).toBe(21);
     expect(db.prepare('SELECT * FROM instances WHERE id = ?').get('migration-test')).toMatchObject({
       auto_start: 1,
       auto_restart: 0,

@@ -34,21 +34,30 @@ function positiveInt(value) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function inboxFilters({ instanceId, view }) {
+  return {
+    instanceId: typeof instanceId === 'string' ? instanceId : null,
+    anomalyOnly: view === 'anomaly',
+    gameOnly: view === 'game' || view === 'game-unread',
+    unreadOnly: view === 'game-unread',
+    remindOnly: view === 'game-unread',
+  };
+}
+
 export function createNotificationRoutes() {
   const router = Router();
 
   router.get('/notifications', (req, res) => {
     const limit = Math.min(positiveInt(req.query.limit) ?? DEFAULT_LIMIT, MAX_LIMIT);
     const beforeId = positiveInt(req.query.beforeId);
-    const instanceId = typeof req.query.instanceId === 'string' ? req.query.instanceId : null;
-    const anomalyOnly = req.query.view === 'anomaly';
+    const filters = inboxFilters(req.query);
+    const { instanceId } = filters;
 
     // 多取一条判是否还有下一页，不额外 COUNT
     const rows = NotificationModel.findAll({
       limit: limit + 1,
       beforeId,
-      instanceId,
-      anomalyOnly,
+      ...filters,
     });
     const hasMore = rows.length > limit;
     const items = hasMore ? rows.slice(0, limit) : rows;
@@ -56,12 +65,10 @@ export function createNotificationRoutes() {
     res.json(
       validatedSuccess(notificationListSchema, {
         items,
-        unreadCount: NotificationModel.countUnread({ instanceId, anomalyOnly }),
-        unreadRecords: NotificationModel.countUnread({
-          instanceId,
-          anomalyOnly,
-          remindOnly: false,
-        }),
+        unreadCount: NotificationModel.countUnread({ ...filters, remindOnly: true }),
+        unreadGame: NotificationModel.countUnread({ instanceId, gameOnly: true }),
+        unreadAnomaly: NotificationModel.countUnread({ instanceId, anomalyOnly: true }),
+        unreadRecords: NotificationModel.countUnread(filters),
         hasMore,
       }),
     );
@@ -77,10 +84,10 @@ export function createNotificationRoutes() {
     '/notifications/read-all',
     validateBody(notificationsReadAllBodySchema),
     (req, res) => {
-      const { updated, batch } = NotificationModel.markReadBefore(req.body.beforeId, {
-        instanceId: req.body.instanceId ?? null,
-        anomalyOnly: req.body.view === 'anomaly',
-      });
+      const { updated, batch } = NotificationModel.markReadBefore(
+        req.body.beforeId,
+        inboxFilters(req.body),
+      );
       if (updated > 0) onInboxChanged('read');
       res.json(success({ updated, batch }));
     },

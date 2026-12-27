@@ -236,7 +236,7 @@ describe('_reconcilePlayers 补齐面板缺席期间的加入', () => {
     expect(p.sessions.at(-1).end).toBeNull();
   });
 
-  it('无落盘档案 → 走 _registerPlayerJoin（记 join 事件 + playerJoin 广播）', async () => {
+  it('接管时名单只刷新在线状态，不记刚加入', async () => {
     const inst = makeInstance('fresh');
     const events = [];
     inst.on('playerJoin', (p) => events.push(p));
@@ -247,8 +247,10 @@ describe('_reconcilePlayers 补齐面板缺席期间的加入', () => {
     const p = inst.players.get('Alex');
     expect(p).toBeDefined();
     expect(Date.now() - p.joinTime).toBeLessThan(5000);
-    expect(inst.playerEvents.get('Alex')[0].type).toBe('join');
-    expect(events).toEqual([p]);
+    expect(inst.playerEvents.has('Alex')).toBe(false);
+    expect(events).toEqual([
+      { name: 'Alex', joinTime: p.joinTime, totalPlayTime: 0, source: 'sample' },
+    ]);
   });
 
   it('取不到名单 → 保持现状，不清空已有在线玩家', async () => {
@@ -319,7 +321,7 @@ describe('_reconcilePlayers 运行期纠偏', () => {
     expect(inst.players.size).toBe(0);
     expect(player.sessions[0].end).not.toBeNull();
     expect(player.totalPlayTime).toBeGreaterThanOrEqual(60);
-    expect(events).toEqual([{ name: 'Steve' }]);
+    expect(events).toEqual([{ name: 'Steve', source: 'sample' }]);
   });
 
   it('名单与内存一致时不产生任何事件', async () => {

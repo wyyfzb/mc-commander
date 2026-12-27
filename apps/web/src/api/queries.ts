@@ -355,8 +355,11 @@ export function useMarkAllNotificationsRead() {
   const config = useConnectionStore()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (body: { beforeId: number; view?: 'anomaly' | 'all'; instanceId?: string }) =>
-      apiMarkNotificationsReadAll(config, body),
+    mutationFn: (body: {
+      beforeId: number
+      view?: NotificationsQuery['view']
+      instanceId?: string
+    }) => apiMarkNotificationsReadAll(config, body),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.notificationsRoot() }),
   })
 }

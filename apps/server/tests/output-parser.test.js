@@ -222,9 +222,10 @@ describe('_parseOutput stdout 行解析（真实样本驱动）', () => {
     expect(inst._todayNewCache.count).toBe(1);
     // 预置 joinTime 10 秒前，验证离场时长累计
     player.joinTime = Date.now() - 10000;
+    player._cachedDetails = { isSleeping: true };
     inst._sleepingPlayers = 2;
     inst._parseOutput('[12:00:05] [Server thread/INFO]: Steve left the game');
-    expect(leaves).toEqual([{ name: 'Steve' }]);
+    expect(leaves).toEqual([{ name: 'Steve', source: 'log' }]);
     expect(inst.players.has('Steve')).toBe(false);
     expect(inst._sleepingPlayers).toBe(1);
     // 会话关闭 + 落盘：影子档案（键是 UUID）存在且携带累计时长

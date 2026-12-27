@@ -6,7 +6,7 @@
  *    + 「全部折叠」按钮
  * 2. 会话树时间线：
  *    - 会话节点（sessions）：start/end（epoch 毫秒）+ 时长，默认折叠（「登录日志N」）；展开显示会话内事件
- *    - 事件行 7 类型（player.events：join/leave/death/respawn/achievement/sleep/wake），各配语义色+图标+中文标签
+ *    - 行为事件与采样发现的维度变化，各配语义色+图标+中文标签
  *      （语义色映射：join=success/leave=muted/death=error/respawn=info/achievement=accent/sleep=purple/wake=warning，用 --mcs-* token）
  *    - 会话间离线间隔节点「离线 · X时X分」（相邻 sessions 的 gap 计算）
  * 3. 空态：无事件/会话时提示「暂无日志数据」
@@ -83,6 +83,7 @@ const EVENT_META: Record<
   string,
   { label: string; icon: LucideIcon; color: string; badge: string }
 > = {
+  dimension: { label: '维度变化', icon: RotateCcw, ...eventTone('info') },
   join: { label: '进入', icon: LogIn, ...eventTone('success') },
   leave: { label: '离开', icon: LogOut, ...EVENT_NEUTRAL },
   death: { label: '死亡', icon: Skull, ...eventTone('error') },
@@ -277,14 +278,12 @@ function SessionRow({
 function EventRow({ event }: { event: PlayerEvent }) {
   const meta = EVENT_META[event.type] ?? { label: '事件', icon: Circle, ...EVENT_NEUTRAL }
   const Icon = meta.icon
-  // 成就/挑战消息去前缀（JS String.replace 仅替换首个匹配）
-  const message =
+  const progress =
     event.type === 'achievement'
-      ? event.message.replace('获得成就: ', '').replace('完成挑战: ', '')
-      : event.message
-  // 完成挑战 vs 获得进度
-  const label =
-    event.type === 'achievement' && event.message.includes('完成挑战') ? '完成挑战' : meta.label
+      ? /^(获得进度|获得成就|完成挑战|达成目标): (.+)$/.exec(event.message)
+      : null
+  const message = progress?.[2] ?? event.message
+  const label = progress && progress[1] !== '获得成就' ? progress[1] : meta.label
 
   return (
     <div className="flex items-center gap-1.5 py-1">
@@ -294,7 +293,9 @@ function EventRow({ event }: { event: PlayerEvent }) {
       >
         {label}
       </span>
-      <span className="min-w-0 flex-1 truncate text-mcs-xs text-mcs-text-default">{message}</span>
+      <span className="min-w-0 flex-1 text-mcs-xs text-mcs-text-default wrap-anywhere">
+        {message}
+      </span>
       <span className="shrink-0 font-mono text-mcs-2xs text-mcs-text-muted">
         {formatFullDateTime(event.timestamp)}
       </span>

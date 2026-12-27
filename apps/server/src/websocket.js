@@ -788,7 +788,11 @@ export function setupWebSocket(wss, serverManager) {
   });
 
   serverManager.on('instance:nameListChanged', (data) => {
-    broadcast(data.instanceId, WSEvents.NAME_LIST_CHANGED, data);
+    broadcast(
+      data.instanceId,
+      WSEvents.NAME_LIST_CHANGED,
+      data.list === 'ipBans' ? { ...data, target: '' } : data,
+    );
   });
 
   serverManager.on('instance:playerJoin', (data) => {
@@ -868,7 +872,11 @@ export function setupWebSocket(wss, serverManager) {
   // 监听器注册：统一在 try 中注册并记录注册失败
   const EVENT_HANDLERS = [
     ['instance:playerDeath', (data) => broadcast(data.instanceId, WSEvents.PLAYER_DEATH, data)],
-    ['instance:playerRespawn', (data) => broadcast(data.instanceId, WSEvents.PLAYER_RESPAWN, data)],
+    [
+      'instance:playerRespawn',
+      ({ instanceId, name }) =>
+        broadcast(instanceId, WSEvents.PLAYER_RESPAWN, { instanceId, name }),
+    ],
     ['instance:playerChat', (data) => broadcast(data.instanceId, WSEvents.PLAYER_CHAT, data)],
     ['instance:achievement', (data) => broadcast(data.instanceId, WSEvents.ACHIEVEMENT, data)],
     [

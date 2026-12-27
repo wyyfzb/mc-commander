@@ -115,13 +115,56 @@ describe('useNotificationToasts', () => {
   it('全局窗口 5s 内播报达上限后静默丢弃', () => {
     renderToasts()
 
-    emit([makeItem({ type: 'join', severity: 'info', title: 'P1 加入了游戏' })])
-    emit([makeItem({ type: 'leave', severity: 'info', title: 'P2 离开了游戏' })])
-    emit([makeItem({ type: 'death', severity: 'info', title: 'P3 死亡' })])
-    emit([makeItem({ type: 'achievement', severity: 'info', title: 'P4 达成成就' })])
-    emit([makeItem({ type: 'sleep', severity: 'info', title: 'P5 入睡' })])
+    emit([
+      makeItem({
+        type: 'join',
+        severity: 'info',
+        title: 'P1 加入了游戏',
+        game: { type: 'join', name: 'P1', source: 'log' },
+      }),
+    ])
+    emit([
+      makeItem({
+        type: 'leave',
+        severity: 'info',
+        title: 'P2 离开了游戏',
+        game: { type: 'leave', name: 'P2', source: 'log' },
+      }),
+    ])
+    emit([
+      makeItem({
+        type: 'death',
+        severity: 'info',
+        title: 'P3 死亡',
+        game: { type: 'death', name: 'P3', source: 'log' },
+      }),
+    ])
+    emit([
+      makeItem({
+        type: 'achievement',
+        severity: 'info',
+        title: 'P4 达成成就',
+        game: {
+          type: 'achievement',
+          name: 'P4',
+          source: 'log',
+          frame: 'goal',
+          advancement: '目标',
+        },
+      }),
+    ])
+    emit([
+      makeItem({
+        type: 'sleep',
+        severity: 'info',
+        title: 'P5 入睡',
+        game: { type: 'sleep', name: 'P5', sleeping: true, source: 'sample' },
+      }),
+    ])
 
     expect(mockedToast).toHaveBeenCalledTimes(4)
+    emit([makeItem({ type: 'serverCrash', severity: 'critical' })])
+    expect(mockedToast.error).toHaveBeenCalledOnce()
   })
 
   it('带服务器的事实给出「查看服务器」动作', () => {

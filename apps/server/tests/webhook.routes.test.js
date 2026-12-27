@@ -102,12 +102,12 @@ function getApp() {
 }
 
 describe('Webhook 路由', () => {
-  it('GET /webhooks/event-types 只返回可投递的 12 种事件', async () => {
+  it('GET /webhooks/event-types 只返回可投递的 16 种事件', async () => {
     const res = await request(getApp()).get('/api/v1/webhooks/event-types');
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('ok');
     expect(Array.isArray(res.body.data)).toBe(true);
-    expect(res.body.data).toHaveLength(12);
+    expect(res.body.data).toHaveLength(16);
     expect(res.body.data).toContain('player.join');
     expect(res.body.data).not.toContain('ping');
     expect(res.body.data).not.toContain('backup.create');

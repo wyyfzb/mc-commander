@@ -1,5 +1,5 @@
 import { NotificationModel } from '../db/notification.model.js';
-import { alertFacts, buildFact, factsFromEvent } from './notification-catalog.js';
+import { GAME_SOURCES, alertFacts, buildFact, factsFromEvent } from './notification-catalog.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -14,15 +14,8 @@ import { logger } from '../utils/logger.js';
 
 /** 需要翻译成事实的事件；高频进度事件（*Progress）不在列 */
 const EVENT_NAMES = [
-  'instance:playerJoin',
-  'instance:playerLeave',
-  'instance:playerDeath',
-  'instance:playerRespawn',
-  'instance:achievement',
-  'instance:playerChat',
-  'instance:playerSleep',
+  ...Object.keys(GAME_SOURCES),
   'instance:status',
-  'instance:weatherUpdate',
   'instance:worldUpgrade',
   'instance:performanceUpdate',
   'instance:taskFailed',
@@ -40,7 +33,7 @@ const EVENT_NAMES = [
   'deployProgress',
 ];
 
-/** 同事实去重窗口：stdout 与名单对账可能在同一秒各报一次加入/保存/状态 */
+/** 运维事件去重窗口：同一次保存或状态变化可能经多个来源上报。 */
 export const DEDUPE_WINDOW_MS = 5_000;
 
 /** 收件箱保留期（天） */
@@ -48,7 +41,7 @@ export const RETENTION_DAYS = 30;
 
 /**
  * 偏好策略：只改「是否点铃铛」，不改记录与 anomaly 口径。
- * 顺序有意义——只记录 > 实例范围 > 玩家上下线显式例外 > 仅故障。
+ * 顺序有意义——只记录 > 实例范围 > 游戏订阅 > 仅故障。
  */
 export function applyPreferencePolicy(row, prefs) {
   const p = prefs?.notificationPreferences;
@@ -57,7 +50,7 @@ export function applyPreferencePolicy(row, prefs) {
   if (p.scope && row.instanceId && row.instanceId !== p.scope) {
     return { ...row, remind: false };
   }
-  if ((row.type === 'join' || row.type === 'leave') && p.playerPresence === 'toast') {
+  if (row.game && p.gameEvents?.includes(row.type)) {
     return { ...row, remind: true };
   }
   if (p.level === 'faults-only' && row.severity !== 'critical') {
@@ -91,6 +84,8 @@ export function setupNotificationBus({ serverManager, onChanged = () => {}, getP
   }
 
   function isDuplicate(fact) {
+    // 游戏动作按来源识别：同文聊天、短时重连和连续死亡都是独立事实。
+    if (fact.game) return false;
     const now = Date.now();
     for (const [key, ts] of recent) {
       if (now - ts > DEDUPE_WINDOW_MS) recent.delete(key);
@@ -160,7 +155,19 @@ export function setupNotificationBus({ serverManager, onChanged = () => {}, getP
       instanceAlerts.delete(instanceId);
     }
 
-    return ingest(factsFromEvent(eventName, data, ctx));
+    const facts = factsFromEvent(eventName, data, ctx);
+    for (const fact of facts) {
+      const game = fact.game;
+      if (!game?.name) continue;
+      const instance = serverManager.getInstance?.(instanceId);
+      const player = instance?.players?.get(game.name);
+      const uuid = player?.uuid ?? instance?._getPlayerUuid?.(game.name);
+      if (typeof uuid === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(uuid)) {
+        game.uuid = uuid;
+        if (player) player.uuid = uuid;
+      }
+    }
+    return ingest(facts);
   }
 
   for (const eventName of EVENT_NAMES) {

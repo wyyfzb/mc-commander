@@ -71,7 +71,7 @@ describe('使用向导（真实文档）', () => {
       .getAllByRole('link')
       .map((a) => a.getAttribute('href'))
       .filter((h): h is string => h !== null && h.startsWith('#'))
-    expect(anchors).toHaveLength(12)
+    expect(anchors).toHaveLength(13)
     const missing = anchors.filter((h) => document.getElementById(h.slice(1)) === null)
     expect(missing).toEqual([])
   })

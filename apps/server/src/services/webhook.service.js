@@ -8,6 +8,8 @@
  * - 背压保护（单 webhook 最大 5 并发）
  */
 import crypto from 'crypto';
+import { GAME_EVENTS } from '@mc-commander/schemas';
+import { GAME_SOURCES, factsFromEvent, gameTitle } from './notification-catalog.js';
 import { WebhookModel } from '../db/index.js';
 import { httpPost } from '../utils/http-client.js';
 import { checkPublicUrl } from '../utils/url-guard.js';
@@ -16,13 +18,7 @@ import { logger } from '../utils/logger.js';
 // 可订阅事件白名单：与 setupWebhookDispatch 实际桥接的事件一一对应。
 // 只列真会投递的事件——列了却不派发，用户会以为已订阅成功。
 export const WEBHOOK_EVENT_TYPES = [
-  'player.join',
-  'player.leave',
-  'player.death',
-  'player.respawn',
-  'player.chat',
-  'player.sleep',
-  'player.achievement',
+  ...Object.values(GAME_EVENTS).map((event) => event.webhook),
   'instance.start',
   'instance.stop',
   'instance.crash',
@@ -356,13 +352,6 @@ export class WebhookService {
   static _platformMessage(eventType, payload) {
     const d = payload ?? {};
     const EVENT_TEXT = {
-      'player.join': () => `${d.name ?? '玩家'} 加入了游戏`,
-      'player.leave': () => `${d.name ?? '玩家'} 离开了游戏`,
-      'player.death': () => `${d.name ?? '玩家'} ${d.cause ?? '死亡'}`,
-      'player.respawn': () => `${d.name ?? '玩家'} 已重生`,
-      'player.chat': () => `${d.name ?? '玩家'}: ${d.message ?? ''}`,
-      'player.sleep': () => `${d.name ?? '玩家'} ${d.sleeping ? '入睡了' : '醒来了'}`,
-      'player.achievement': () => `${d.name ?? '玩家'} 获得成就 [${d.advancement ?? ''}]`,
       'instance.start': () => '服务器正在启动',
       'instance.stop': () => '服务器已停止',
       'instance.crash': () => `服务器意外退出${d.autoRestart ? '，正在自动重启' : ''}`,
@@ -370,7 +359,12 @@ export class WebhookService {
       'instance.save': () => '世界已保存',
       ping: () => '测试投递（收到此条说明渠道配置生效）',
     };
-    const title = EVENT_TEXT[eventType]?.() ?? `事件 ${eventType}`;
+    const gameType = Object.keys(GAME_EVENTS).find(
+      (type) => GAME_EVENTS[type].webhook === eventType,
+    );
+    const title = gameType
+      ? gameTitle({ ...d, type: gameType })
+      : (EVENT_TEXT[eventType]?.() ?? `事件 ${eventType}`);
     const instance = d.instanceId
       ? `实例：${WebhookService._serverManager?.getInstance?.(d.instanceId)?.name ?? d.instanceId}`
       : null;
@@ -453,16 +447,6 @@ export class WebhookService {
 
 // ── 事件桥接：将 MCServerManager 事件映射为 webhook 事件类型 ──
 
-const EVENT_MAP = {
-  'instance:playerJoin': 'player.join',
-  'instance:playerLeave': 'player.leave',
-  'instance:playerDeath': 'player.death',
-  'instance:playerRespawn': 'player.respawn',
-  'instance:playerChat': 'player.chat',
-  'instance:playerSleep': 'player.sleep',
-  'instance:achievement': 'player.achievement',
-};
-
 const STATUS_EVENT_MAP = {
   started: 'instance.start',
   stopped: 'instance.stop',
@@ -478,10 +462,15 @@ export function setupWebhookDispatch(serverManager) {
   // 注入 serverManager 引用供投递失败通知使用
   WebhookService._serverManager = serverManager;
 
-  // 玩家/成就等直接事件
-  for (const [srcEvent, webhookEvent] of Object.entries(EVENT_MAP)) {
-    serverManager.on(srcEvent, (data) => {
-      WebhookService.dispatch(webhookEvent, data);
+  for (const [event, type] of Object.entries(GAME_SOURCES)) {
+    serverManager.on(event, (data) => {
+      const { instanceId } = data;
+      if (!instanceId) return;
+      for (const { game } of factsFromEvent(event, data, { instanceId })) {
+        // 最近死亡坐标与内部身份只留在站内，订阅并不等于同意分享位置。
+        const { uuid: _uuid, lastDeath: _lastDeath, ...fields } = game;
+        WebhookService.dispatch(GAME_EVENTS[type].webhook, { instanceId, ...fields });
+      }
     });
   }
 

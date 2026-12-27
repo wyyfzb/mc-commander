@@ -28,6 +28,7 @@ beforeAll(() => {
       remind INTEGER NOT NULL,
       anomaly INTEGER NOT NULL DEFAULT 0,
       correlation_id TEXT,
+      game_event TEXT,
       actor TEXT NOT NULL,
       occurred_at TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -102,10 +103,15 @@ describe('事件落库与去重', () => {
     expect(changed).toHaveBeenCalledWith('new');
   });
 
-  it('同一事实在去重窗口内重复入队不增行', () => {
-    manager.emit('instance:playerJoin', { instanceId: 's1', name: 'Steve' });
-    manager.emit('instance:playerJoin', { instanceId: 's1', name: 'Steve' });
-    expect(rows()).toHaveLength(1);
+  it('同文聊天和短时重连保留每一次，首次同步名单不冒充进服', () => {
+    const player = { instanceId: 's1', name: 'Steve' };
+    manager.emit('instance:playerJoin', { ...player, source: 'sample' });
+    for (let i = 0; i < 2; i++) {
+      manager.emit('instance:playerJoin', player);
+      manager.emit('instance:playerChat', { ...player, message: '早安' });
+      manager.emit('instance:playerLeave', player);
+    }
+    expect(rows().map((r) => r.type)).toEqual(['join', 'chat', 'leave', 'join', 'chat', 'leave']);
   });
 
   it('超出窗口后同一文案可再次入队（真实重复不是同一次事实）', () => {
@@ -134,11 +140,10 @@ describe('事件落库与去重', () => {
   });
 
   it('团灭事件逐人一条', () => {
-    manager.emit('instance:playerDeath', {
-      instanceId: 's1',
-      players: [{ name: 'Steve' }, { name: 'Alex' }],
-    });
-    expect(rows()).toHaveLength(2);
+    for (const name of ['Steve', 'Alex']) {
+      manager.emit('instance:playerDeath', { instanceId: 's1', name });
+    }
+    expect(rows().map((row) => JSON.parse(row.game_event).name)).toEqual(['Steve', 'Alex']);
   });
 
   it('关键失败事实点铃铛（remind=1）', () => {
@@ -156,7 +161,7 @@ describe('事件落库与去重', () => {
       notificationPreferences: {
         level: 'faults-and-alerts',
         scope: 'deleted-server',
-        playerPresence: 'record',
+        gameEvents: [],
       },
     };
     manager.emit('instance:backupFailed', { instanceId: 's1' });
@@ -169,7 +174,7 @@ describe('事件落库与去重', () => {
       notificationPreferences: {
         level: 'faults-and-alerts',
         scope: 's1',
-        playerPresence: 'record',
+        gameEvents: [],
       },
     };
     manager.instances.set('s2', { id: 's2', name: '另一台' });
@@ -203,7 +208,7 @@ describe('偏好策略（写入时落 remind，anomaly 口径不变）', () => {
       notificationPreferences: {
         level: 'record-only',
         scope: null,
-        playerPresence: 'record',
+        gameEvents: [],
       },
     };
     manager.emit('instance:backupFailed', { instanceId: 's1' });
@@ -215,7 +220,7 @@ describe('偏好策略（写入时落 remind，anomaly 口径不变）', () => {
       notificationPreferences: {
         level: 'faults-only',
         scope: null,
-        playerPresence: 'record',
+        gameEvents: [],
       },
     };
     manager.emit('instance:performanceUpdate', { instanceId: 's1', tps: 12, cpu: 10 });
@@ -230,7 +235,7 @@ describe('偏好策略（写入时落 remind，anomaly 口径不变）', () => {
       notificationPreferences: {
         level: 'faults-and-alerts',
         scope: 's1',
-        playerPresence: 'record',
+        gameEvents: [],
       },
     };
     manager.emit('instance:backupFailed', { instanceId: 's1' });
@@ -247,12 +252,12 @@ describe('偏好策略（写入时落 remind，anomaly 口径不变）', () => {
     expect(all.find((r) => r.type === 'highMemory').remind).toBe(1);
   });
 
-  it('playerPresence=toast：玩家上下线显式点铃铛', () => {
+  it('选择游戏动态：玩家上下线显式点铃铛', () => {
     prefs = {
       notificationPreferences: {
         level: 'faults-and-alerts',
         scope: null,
-        playerPresence: 'toast',
+        gameEvents: ['join', 'leave'],
       },
     };
     manager.emit('instance:playerJoin', { instanceId: 's1', name: 'Steve' });

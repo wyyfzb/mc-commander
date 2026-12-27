@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { BellRing, ChevronDown } from 'lucide-react'
-import type { NotificationPreferences } from '@mc-commander/schemas'
+import { Checkbox } from '@/components/ui/checkbox'
+import { GAME_EVENTS, GAME_EVENT_TYPES, type NotificationPreferences } from '@mc-commander/schemas'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -50,7 +51,12 @@ const LEVELS: ReadonlyArray<{
 const ALL_SERVERS = '__all__'
 
 function samePreferences(a: NotificationPreferences, b: NotificationPreferences) {
-  return a.level === b.level && a.scope === b.scope && a.playerPresence === b.playerPresence
+  return (
+    a.level === b.level &&
+    a.scope === b.scope &&
+    a.gameEvents.length === b.gameEvents.length &&
+    a.gameEvents.every((type) => b.gameEvents.includes(type))
+  )
 }
 
 export function NotificationsPanel() {
@@ -84,6 +90,8 @@ function ReminderForm() {
   const scopeNeedsReset = !!draft.scope && !!instances && !servers.isError && !selected
   const scope = scopeNeedsReset ? null : draft.scope
   const scopeName = scope ? (selected ? instanceLabel(selected) : scope) : '所有服务器'
+  const canChooseScope =
+    !!instances?.length && (instances.length > 1 || !!draft.scope || !!prefs.scope)
   const edited = !samePreferences(draft, prefs)
   const dirty = scopeNeedsReset || edited
   const guard = useUnsavedGuard(edited && !saving)
@@ -121,12 +129,56 @@ function ReminderForm() {
     <>
       <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4 border-0 p-0">
         <p className="text-mcs-sm text-mcs-text-muted">
-          选择哪些后台事件需要提醒。关闭提醒不会删除记录。收件箱保留最近 30 天的通知记录。
+          收件箱保留最近 30
+          天的动态。关闭提醒不会删除记录。设置对本面板所有设备生效，不影响外部推送。
         </p>
+        <Card className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <CardTitle>游戏动态</CardTitle>
+            <span className="text-mcs-xs text-mcs-text-muted wrap-anywhere">范围：{scopeName}</span>
+          </div>
+          <p className="text-mcs-xs text-mcs-text-muted">
+            {draft.level === 'record-only'
+              ? prefs.level === 'record-only'
+                ? '已开启「仅记录」，游戏提醒暂停。切换下方提醒级别并保存即可恢复。'
+                : '保存后将暂停所有站内提醒，已选游戏动态仍会保留。'
+              : '勾选的动态会点亮铃铛，面板在线时还会弹出提醒。下方可设置故障和告警。'}
+          </p>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 @2xl:grid-cols-3">
+            {GAME_EVENT_TYPES.map((type) => {
+              const selected = draft.gameEvents.includes(type)
+              return (
+                <Label
+                  key={type}
+                  className="flex min-h-10 cursor-pointer items-center gap-2 text-mcs-sm"
+                >
+                  <Checkbox
+                    checked={selected}
+                    disabled={saving || draft.level === 'record-only'}
+                    onCheckedChange={(checked) =>
+                      change({
+                        gameEvents: GAME_EVENT_TYPES.filter((id) =>
+                          id === type ? checked === true : draft.gameEvents.includes(id),
+                        ),
+                      })
+                    }
+                  />
+                  {GAME_EVENTS[type].label}
+                </Label>
+              )
+            })}
+          </div>
+          <div className="space-y-1 text-mcs-xs text-mcs-text-muted">
+            <p>
+              维度和睡眠按采样记录，短暂变化可能漏过。进度和即时死亡提醒依赖游戏公告。存档可补录死亡次数，重生需确认玩家重新存活。
+            </p>
+            <p>名单与权限、游戏规则变化需要服务器实时推送。天气可能等到存档后才更新。</p>
+          </div>
+        </Card>
         <Card className="flex flex-col gap-3">
           <CardTitle>后台提醒</CardTitle>
           <p className="text-mcs-xs text-mcs-text-muted">
-            保存到当前面板，对所有设备的新通知生效，不影响外部推送。
+            故障和告警与游戏动态分开选择。「仅记录」会暂停所有站内提醒。
           </p>
           <RadioGroup
             aria-label="后台提醒"
@@ -163,26 +215,25 @@ function ReminderForm() {
               </div>
             ))}
           </RadioGroup>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mcs-border-muted pt-3">
-            <button
-              type="button"
-              className="flex min-h-9 items-center gap-2 text-mcs-sm font-medium text-mcs-text-default"
-              aria-expanded={advancedOpen}
-              onClick={() => setAdvancedOpen(!advancedOpen)}
-            >
-              <ChevronDown
-                className={cn('size-4 transition-transform', advancedOpen && 'rotate-180')}
-                aria-hidden
-              />
-              高级提醒设置
-            </button>
-            <span className="text-mcs-xs text-mcs-text-muted wrap-anywhere">
-              范围：{scopeName} · 玩家上下线：
-              {draft.level !== 'record-only' && draft.playerPresence === 'toast'
-                ? '弹窗提醒'
-                : '仅记录'}
-            </span>
-          </div>
+          {canChooseScope && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-mcs-border-muted pt-3">
+              <button
+                type="button"
+                className="flex min-h-9 items-center gap-2 text-mcs-sm font-medium text-mcs-text-default"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen(!advancedOpen)}
+              >
+                <ChevronDown
+                  className={cn('size-4 transition-transform', advancedOpen && 'rotate-180')}
+                  aria-hidden
+                />
+                高级提醒设置
+              </button>
+              <span className="text-mcs-xs text-mcs-text-muted wrap-anywhere">
+                范围：{scopeName}
+              </span>
+            </div>
+          )}
           {servers.isError && (
             <NoticeBanner variant="warning">
               服务器列表读取失败，保存时保留所选范围。{' '}
@@ -196,70 +247,44 @@ function ReminderForm() {
           )}
           {scopeNeedsReset && (
             <NoticeBanner variant="warning">
-              原先选定的服务器已不存在，保存后将按「所有服务器」处理。可在高级提醒设置中另选服务器。
+              {draft.scope === prefs.scope
+                ? '原先选定的服务器已不存在，当前提醒范围为「所有服务器」。'
+                : '刚选的服务器已不存在，保存后提醒范围将设为「所有服务器」。'}
+              {canChooseScope && '可在高级提醒设置中另选服务器。'}
             </NoticeBanner>
           )}
-          {advancedOpen && (
-            <div className="flex flex-col gap-4">
-              {!!instances?.length && (instances.length > 1 || !!draft.scope || !!prefs.scope) && (
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="notification-scope">提醒服务器</Label>
-                  <Select
-                    disabled={servers.isError || saving}
-                    value={scope ?? ALL_SERVERS}
-                    onValueChange={(value) =>
-                      change({ scope: value === ALL_SERVERS ? null : value })
-                    }
-                  >
-                    <SelectTrigger id="notification-scope" className="w-full max-w-sm">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="max-w-(--radix-select-content-available-width)">
-                      <SelectItem value={ALL_SERVERS}>所有服务器</SelectItem>
-                      {instances.map((item) => (
-                        <SelectItem key={item.id} value={item.id} className="wrap-anywhere">
-                          {instanceLabel(item)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-mcs-xs text-mcs-text-muted">
-                    整机内存、磁盘等主机告警不受服务器范围限制，仍按提醒级别判断。
-                  </p>
-                </div>
-              )}
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="notification-player-presence">玩家上下线</Label>
-                <Select
-                  disabled={saving}
-                  value={draft.playerPresence}
-                  onValueChange={(value) =>
-                    change({ playerPresence: value as NotificationPreferences['playerPresence'] })
-                  }
-                >
-                  <SelectTrigger id="notification-player-presence" className="w-full max-w-sm">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="record">仅记录</SelectItem>
-                    <SelectItem value="toast">弹窗提醒</SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-mcs-xs text-mcs-text-muted">
-                  {draft.level === 'record-only' &&
-                    '后台提醒设为「仅记录」时，玩家上下线也不会弹窗。'}
-                  聊天与其他玩家动态始终仅记录。
-                </p>
-              </div>
+          {advancedOpen && canChooseScope && (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="notification-scope">提醒服务器</Label>
+              <Select
+                disabled={servers.isError || saving}
+                value={scope ?? ALL_SERVERS}
+                onValueChange={(value) => change({ scope: value === ALL_SERVERS ? null : value })}
+              >
+                <SelectTrigger id="notification-scope" className="w-full max-w-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="max-w-(--radix-select-content-available-width)">
+                  <SelectItem value={ALL_SERVERS}>所有服务器</SelectItem>
+                  {instances.map((item) => (
+                    <SelectItem key={item.id} value={item.id} className="wrap-anywhere">
+                      {instanceLabel(item)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-mcs-xs text-mcs-text-muted">
+                整机内存、磁盘等主机告警不受服务器范围限制，仍按提醒级别判断。
+              </p>
             </div>
           )}
         </Card>
-        {error && (
-          <NoticeBanner variant="error" role="alert">
-            {error}
-          </NoticeBanner>
-        )}
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="sticky bottom-0 flex flex-wrap items-center gap-3 bg-mcs-bg-default py-2">
+          {error && (
+            <NoticeBanner variant="error" role="alert" className="w-full">
+              {error}
+            </NoticeBanner>
+          )}
           <Button onClick={() => void save()} disabled={!dirty || saving}>
             <BellRing aria-hidden />
             {saving ? '正在保存……' : '保存提醒设置'}
