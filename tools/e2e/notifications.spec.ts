@@ -23,7 +23,7 @@ test.describe('通知收件箱', () => {
     await page.request.post('/api/v1/mock/reset', { data: { only: 'notifications' } })
   })
 
-  test('徽标报未读提醒数；默认只看异常，切「全部记录」才出现普通事件', async ({ page }) => {
+  test('徽标报未读提醒数；异常与全部记录分别显示故障和普通事件', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/dashboard')
 
@@ -43,6 +43,20 @@ test.describe('通知收件箱', () => {
     await drawer.getByRole('button', { name: '全部记录' }).click()
     await expect(drawer.getByText('Steve 加入了游戏')).toBeVisible()
     await expect(drawer.getByText('备份完成', { exact: true })).toBeVisible()
+  })
+
+  test('手机从游戏动态直达同服玩家，游戏记录不混入故障', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupConnection(page)
+    await page.goto('/dashboard')
+    await page.getByRole('button', { name: /^通知，2 条未读提醒/ }).click()
+    const drawer = page.getByRole('dialog', { name: '通知' })
+    await drawer.getByRole('button', { name: '游戏动态' }).click()
+    const row = drawer.getByRole('button', { name: /Steve 加入了游戏.*查看玩家/ })
+    await expect(row).toBeVisible()
+    await expect(drawer.getByText('备份失败')).toHaveCount(0)
+    await row.click()
+    await expect(page.getByRole('dialog', { name: /Steve 详情/ })).toBeVisible()
   })
 
   test('标记当前筛选为已读清空徽标，记录本身保留', async ({ page }) => {

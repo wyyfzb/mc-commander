@@ -84,6 +84,52 @@ describe('GET /api/v1/notifications', () => {
     expect(res.body.data.items[0].instanceId).toBe('s2');
   });
 
+  it('游戏动态按服务器过滤，计数和已读不影响故障及其他服', async () => {
+    db.prepare('DELETE FROM notifications').run();
+    const game = { type: 'join', source: 'log', name: 'Steve' };
+    const fault = seed({ type: 'serverCrash', anomaly: true, remind: true });
+    const away = seed({ game, instanceId: 's2', remind: true });
+    const row = seed({ game, remind: true });
+    const res = await request(app).get('/api/v1/notifications?view=game&instanceId=s1');
+    expect(res.body.data).toMatchObject({
+      items: [{ id: row, game }],
+      unreadCount: 1,
+      unreadRecords: 1,
+    });
+    await request(app)
+      .post('/api/v1/notifications/read-all')
+      .send({ view: 'game', instanceId: 's1', beforeId: row });
+    expect([fault, away, row].map((id) => NotificationModel.findById(id).readAt === null)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it('未读游戏提醒在分页前筛选，标读只影响本服的提醒', async () => {
+    db.prepare('DELETE FROM notifications').run();
+    const game = { type: 'join', source: 'log', name: 'Steve' };
+    const quiet = seed({ game });
+    const other = seed({ game, remind: true, instanceId: 's2' });
+    const fault = seed({ type: 'serverCrash', anomaly: true, remind: true });
+    const wanted = seed({ game, remind: true });
+    const seen = seed({ game, remind: true });
+    NotificationModel.markRead([seen]);
+    for (let i = 0; i < 51; i++) seed({ game });
+    const res = await request(app).get('/api/v1/notifications?view=game-unread&instanceId=s1');
+    expect(res.body.data).toMatchObject({
+      items: [{ id: wanted }],
+      unreadRecords: 1,
+      hasMore: false,
+    });
+    await request(app)
+      .post('/api/v1/notifications/read-all')
+      .send({ view: 'game-unread', instanceId: 's1', beforeId: wanted });
+    expect(
+      [quiet, other, fault, wanted].map((id) => NotificationModel.findById(id).readAt === null),
+    ).toEqual([true, true, true, false]);
+  });
+
   it('view=anomaly 只返回目录口径的事故/告警，普通记录不出现', async () => {
     db.prepare('DELETE FROM notifications').run();
     seed({ anomaly: false, remind: true });

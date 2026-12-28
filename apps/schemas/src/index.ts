@@ -346,6 +346,8 @@ export {
 } from './audit'
 
 // 通知收件箱
+export * from './game-event'
+
 export {
   NOTIFICATION_TYPES,
   notificationTypeSchema,
@@ -517,7 +519,6 @@ export {
   quickTeleportsSchema,
   notificationPreferencesSchema,
   NOTIFICATION_LEVELS,
-  NOTIFICATION_PLAYER_PRESENCE,
   type PanelPreferenceKey,
   type PanelPreferences,
   type PanelPreferencesPatch,

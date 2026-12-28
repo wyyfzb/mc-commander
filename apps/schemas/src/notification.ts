@@ -1,11 +1,7 @@
 import { z } from 'zod'
 
-/**
- * 通知收件箱契约（P1：服务端记录面 + 管理端读取）。
- *
- * 类型 ID 是稳定标识：38 个全部保留，服务端目录（notification-catalog）按同一集合
- * 声明事实字段；两边不一致时服务端启动自检会直接报错，避免「发了但查不到」。
- */
+import { gameEventSchema } from './game-event'
+
 export const NOTIFICATION_TYPES = [
   'join',
   'leave',
@@ -14,6 +10,9 @@ export const NOTIFICATION_TYPES = [
   'achievement',
   'chat',
   'sleep',
+  'dimension',
+  'nameList',
+  'gamerule',
   'serverStart',
   'serverStop',
   'serverCrash',
@@ -61,6 +60,7 @@ export const notificationSchema = z.object({
   type: notificationTypeSchema,
   severity: notificationSeveritySchema,
   title: z.string(),
+  game: gameEventSchema.optional(),
   body: z.string().nullable(),
   groupKey: z.string(),
   /** 写入时定：true 才点铃铛/可 toast；普通记录安静留存 */
@@ -80,18 +80,21 @@ export const notificationListSchema = z.object({
   unreadCount: z.number(),
   /** 当前筛选下全部未读事实数（含普通记录）：「标记筛选为已读」的可用性口径 */
   unreadRecords: z.number(),
+  /** 当前服务器范围内，跨视图的未读提醒数。 */
+  unreadGame: z.number().optional(),
+  unreadAnomaly: z.number().optional(),
   hasMore: z.boolean(),
 })
 
 /** GET /notifications 查询：游标取上一页最后一条的 id，翻页期间新写入不挤走已看内容 */
-export const NOTIFICATION_VIEWS = ['anomaly', 'all'] as const
+export const NOTIFICATION_VIEWS = ['anomaly', 'game', 'game-unread', 'all'] as const
 export const notificationViewSchema = z.enum(NOTIFICATION_VIEWS)
 
 export const notificationsQuerySchema = z.object({
   limit: z.string().optional(),
   beforeId: z.string().optional(),
   instanceId: z.string().optional(),
-  /** anomaly = 只列目录口径的事故与新告警；缺省/ all = 全部记录 */
+  /** 未指定视图时包含所有记录。 */
   view: notificationViewSchema.optional(),
 })
 

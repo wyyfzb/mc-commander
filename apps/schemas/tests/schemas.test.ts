@@ -35,6 +35,8 @@ import {
   panelUpdateReadinessSchema,
   panelUpdateStatusSchema,
   NOTIFICATION_EVENT_TYPES,
+  GAME_EVENT_TYPES,
+  notificationPreferencesSchema,
   fileUploadQuerySchema,
   filePathRequestSchema,
   fileSaveRequestSchema,
@@ -282,6 +284,18 @@ describe('schemas 基础校验', () => {
     }
     const pong = wsMessageSchema.parse({ type: 'pong' })
     expect(pong.type).toBe('pong')
+  })
+
+  it('游戏订阅允许空选和全选，拒绝重复项与未知事件', () => {
+    const accepts = (gameEvents: string[]) =>
+      notificationPreferencesSchema.safeParse({ level: 'faults-only', scope: null, gameEvents })
+        .success
+    expect([[], GAME_EVENT_TYPES, ['death', 'death'], ['unknown']].map(accepts)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
   })
 
   it('NOTIFICATION_EVENT_TYPES 是 WS_EVENT_TYPES 子集', () => {

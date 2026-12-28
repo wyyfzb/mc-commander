@@ -130,6 +130,46 @@ beforeEach(() => {
 })
 
 describe('NotificationDrawer 服务端收件箱', () => {
+  it('游戏提醒可从异常视图找到，玩家同名但 UUID 不同不进入详情', async () => {
+    const item = makeItem({
+      instanceId: 'demo',
+      type: 'death',
+      category: 'player',
+      title: 'Steve 从高处摔落',
+      anomaly: false,
+      game: { type: 'death', name: 'Steve', uuid: 'first', source: 'log' },
+    })
+    const queries: Array<string | null> = []
+    server.use(
+      http.get('*/api/v1/notifications', ({ request }) => {
+        const view = new URL(request.url).searchParams.get('view')
+        queries.push(view)
+        return ok({
+          items: view === 'anomaly' ? [] : [item],
+          unreadGame: 1,
+          unreadAnomaly: 0,
+          unreadCount: 1,
+          unreadRecords: 1,
+          hasMore: false,
+        })
+      }),
+    )
+    const requested = vi.fn()
+    server.use(
+      http.get('*/api/v1/instances/demo/players/Steve/details', () => {
+        requested()
+        return ok({ name: 'Steve', uuid: 'second' })
+      }),
+    )
+    const { onOpenChange } = renderDrawer()
+    await userEvent.click(await screen.findByRole('button', { name: '查看 1 条未读游戏提醒' }))
+    const row = await screen.findByText('Steve 从高处摔落')
+    expect(queries.at(-1)).toBe('game-unread')
+    await userEvent.click(row)
+    await waitFor(() => expect(requested).toHaveBeenCalledOnce())
+    expect([navigateMock.mock.calls, onOpenChange.mock.calls]).toEqual([[], []])
+  })
+
   it('按 REST 列表渲染标题/正文，服务端未读数进入标题徽标', async () => {
     mockPage([
       {
@@ -638,7 +678,7 @@ describe('NotificationDrawer 语义色来源', () => {
 })
 
 describe('NOTIFICATION_TONE 类型 → 语义档', () => {
-  it('38 个通知类型全部归入预期档位，中性档不占语义六色', () => {
+  it('41 个通知类型全部归入预期档位，中性档不占语义六色', () => {
     const expected: Record<string, string[]> = {
       success: [
         'join',
@@ -671,7 +711,17 @@ describe('NOTIFICATION_TONE 类型 → 语义档', () => {
         'backupSkipped',
         'worldUpgradeStart',
       ],
-      info: ['chat', 'sleep', 'save', 'weatherChange', 'backupStart', 'restoreStart'],
+      info: [
+        'gamerule',
+        'nameList',
+        'dimension',
+        'chat',
+        'sleep',
+        'save',
+        'weatherChange',
+        'backupStart',
+        'restoreStart',
+      ],
       purple: ['achievement'],
       neutral: [
         'leave',
@@ -689,6 +739,6 @@ describe('NOTIFICATION_TONE 类型 → 语义档', () => {
         .sort()
       expect(actual, `档位 ${tone}`).toEqual([...types].sort())
     }
-    expect(Object.keys(NOTIFICATION_TONE)).toHaveLength(38)
+    expect(Object.keys(NOTIFICATION_TONE)).toHaveLength(41)
   })
 })

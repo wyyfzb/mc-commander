@@ -661,22 +661,38 @@ describe('setupWebhookDispatch 事件桥接', () => {
     setupWebhookDispatch(sm);
     expect(WebhookService._serverManager).toBe(sm);
 
-    const map = {
-      'instance:playerJoin': 'player.join',
-      'instance:playerLeave': 'player.leave',
-      'instance:playerDeath': 'player.death',
-      'instance:playerRespawn': 'player.respawn',
-      'instance:playerChat': 'player.chat',
-      'instance:playerSleep': 'player.sleep',
-      'instance:achievement': 'player.achievement',
-    };
-    let n = 0;
-    for (const [src, target] of Object.entries(map)) {
-      sm.emit(src, { seq: n });
-      expect(dispatchSpy).toHaveBeenLastCalledWith(target, { seq: n });
-      n += 1;
+    const fields = { instanceId: 'demo', name: 'Steve', ip: '1.2.3.4', sessions: [{}] };
+    const samples = [
+      ['playerJoin', 'player.join', {}],
+      ['playerLeave', 'player.leave', {}],
+      ['playerDeath', 'player.death', { cause: '摔落' }],
+      [
+        'playerRespawn',
+        'player.respawn',
+        { lastDeath: { dimension: 'minecraft:overworld', x: 1, y: 2, z: 3 } },
+      ],
+      ['playerChat', 'player.chat', { message: '早安' }],
+      ['playerSleep', 'player.sleep', { sleeping: false }],
+      ['achievement', 'player.achievement', { advancement: 'Stone Age' }],
+      [
+        'dimensionChange',
+        'player.dimension',
+        { from: 'minecraft:the_nether', to: 'minecraft:overworld' },
+      ],
+      ['nameListChanged', 'instance.lists', { list: 'ipBans', action: 'added', target: '1.2.3.4' }],
+      ['gameruleChanged', 'instance.gamerule', { key: 'minecraft:keep_inventory', value: false }],
+      ['weatherUpdate', 'instance.weather', { weather: 'rain' }],
+    ];
+    for (const [event, key, values] of samples) {
+      sm.emit(`instance:${event}`, { ...fields, ...values });
+      expect(dispatchSpy).toHaveBeenLastCalledWith(
+        key,
+        expect.objectContaining({ instanceId: 'demo' }),
+      );
     }
-    expect(dispatchSpy).toHaveBeenCalledTimes(n);
+    sm.emit('instance:playerJoin', { ...fields, source: 'sample' });
+    expect(dispatchSpy).toHaveBeenCalledTimes(samples.length);
+    expect(JSON.stringify(dispatchSpy.mock.calls)).not.toMatch(/1.2.3.4|sessions|lastDeath/);
   });
 
   it('STATUS_EVENT_MAP：状态事件按 event 子字段分发，未知状态不分发', () => {

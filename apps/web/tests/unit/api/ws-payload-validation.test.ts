@@ -55,15 +55,12 @@ describe('validateWsPayload：按契约观测载荷', () => {
     expect(validateWsPayload('playerChat', { name: 'Steve', message: 'hi' })).toEqual([])
   })
 
-  it('death 的两种真实形态都通过：单条与 5s 窗口聚合的批量', () => {
+  it('死亡公告和同一玩家的存档补录均为有效载荷', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(validateWsPayload('playerDeath', { name: 'Steve', cause: '被射杀' })).toEqual([])
-    expect(
-      validateWsPayload('playerDeath', {
-        players: [{ name: 'Steve', cause: '被射杀' }],
-        count: 1,
-      }),
-    ).toEqual([])
+    expect(validateWsPayload('playerDeath', { name: 'Steve', source: 'save', count: 2 })).toEqual(
+      [],
+    )
   })
 
   it('性能载荷缺项会被指出（这类字段消费方会逐项读取）', () => {

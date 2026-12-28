@@ -47,7 +47,7 @@ describe('面板偏好', () => {
       notificationPreferences: {
         level: 'record-only',
         scope: null,
-        playerPresence: 'record',
+        gameEvents: [],
       },
     };
 

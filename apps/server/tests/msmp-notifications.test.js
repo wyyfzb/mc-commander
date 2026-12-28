@@ -73,6 +73,7 @@ function makeInstance(
   const emitted = [];
   const inst = {
     isRunning: true,
+    players: new Map(),
     _msmpNotifActive: false,
     _msmpNotifSocket: null,
     _msmpNotifHeartbeat: null,
@@ -277,18 +278,16 @@ describe('通知处理：白名单与形态', () => {
     expect(inst.emitted.map((e) => e.name)).toEqual(['msmpNotification']);
   });
 
-  it('仍未接入的通知（gamerules/updated、server/activity 等）一律不转', () => {
-    // 白名单是唯一入口：gamerule 改动今天有属性面板自己写、server/activity 是限流的心跳，
-    // 都没有面板要跟的语义
+  it('只接收有效规则更新，不把心跳当成游戏动态', () => {
     const inst = makeInstance();
-    for (const method of [
-      'minecraft:notification/gamerules/updated',
-      'minecraft:notification/server/activity',
-    ]) {
-      inst._msmpNotifHandleMessage(Buffer.from(JSON.stringify({ jsonrpc: '2.0', method })));
-      expect(MSMP_NOTIFICATION_ALLOWLIST.has(method)).toBe(false);
-    }
-    expect(inst.emitted).toEqual([]);
+    const method = 'minecraft:notification/gamerules/updated';
+    const rule = { key: 'minecraft:show_death_messages', value: false, type: 'boolean' };
+    for (const params of [[rule], [], [{ ...rule, value: null }]])
+      inst._msmpNotifHandleMessage(Buffer.from(JSON.stringify({ method, params })));
+    expect(inst.emitted.filter((e) => e.name === 'gameruleChanged')).toEqual([
+      { name: 'gameruleChanged', payload: { key: rule.key, value: false } },
+    ]);
+    expect(MSMP_NOTIFICATION_ALLOWLIST.has('minecraft:notification/server/activity')).toBe(false);
   });
 
   it('在线名单：加入/离开走幂等入口（两来源同报一次只登记一次）', () => {

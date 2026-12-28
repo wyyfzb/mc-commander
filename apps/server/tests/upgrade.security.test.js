@@ -215,12 +215,19 @@ describe('路由 mcVersion 白名单', () => {
   });
 
   it.each(['1', '1.21', '1.21.4', '265'])('合法版本「%s」通过白名单受理 202', async (version) => {
-    const res = await request
-      .post('/api/v1/instances/inst-1/upgrade')
-      .send({ mcVersion: version, type: 'purpur' });
-    expect(res.status).toBe(202);
-    expect(res.body.status).toBe('ok');
-    expect(res.body.data.mcVersion).toBe(version);
+    // 202 只表示路由受理；真实后台下载可能在临时目录清理时仍在写入。
+    const upgrade = vi.spyOn(UpgradeService.prototype, 'upgrade').mockResolvedValue(undefined);
+    try {
+      const res = await request
+        .post('/api/v1/instances/inst-1/upgrade')
+        .send({ mcVersion: version, type: 'purpur' });
+      expect(res.status).toBe(202);
+      expect(res.body.status).toBe('ok');
+      expect(res.body.data.mcVersion).toBe(version);
+      expect(upgrade).toHaveBeenCalledWith('inst-1', version, 'purpur', undefined);
+    } finally {
+      upgrade.mockRestore();
+    }
   });
 
   it('MC_VERSION_REGEX 导出契约：路由与服务层同一口径', () => {

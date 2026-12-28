@@ -169,14 +169,12 @@ const webhooks = [
   },
 ]
 /** 与生产 WEBHOOK_EVENT_TYPES 同集：mock 只接受桥接真正会派发的事件名 */
+/** @type {typeof import('../../apps/schemas/src/game-event.ts')} */
+const { GAME_EVENTS } = await import(
+  new URL('../../apps/schemas/src/game-event.ts', import.meta.url).href
+)
 const MOCK_WEBHOOK_EVENTS = [
-  'player.join',
-  'player.leave',
-  'player.death',
-  'player.respawn',
-  'player.chat',
-  'player.sleep',
-  'player.achievement',
+  ...Object.values(GAME_EVENTS).map((event) => event.webhook),
   'instance.start',
   'instance.stop',
   'instance.crash',
@@ -206,6 +204,7 @@ function invalidWebhookEvents(events) {
  *   groupKey: string,
  *   remind: boolean,
  *   anomaly: boolean,
+ *   game?: {type:string,source:string,name:string,uuid:string},
  *   correlationId: string | null,
  *   actor: string,
  *   occurredAt: string,
@@ -257,6 +256,12 @@ const notifications = [
     type: 'join',
     severity: 'info',
     title: 'Steve 加入了游戏',
+    game: {
+      type: 'join',
+      source: 'log',
+      name: 'Steve',
+      uuid: '00000000-0000-4000-8000-000000000001',
+    },
     body: null,
     groupKey: 'e2e-demo:player',
     remind: false,
@@ -970,6 +975,11 @@ const server = createServer((req, res) => {
       panelPreferences = { ...panelPreferences, ...payload }
       return res.end(ok(panelPreferences))
     }
+    const matchesInboxView = (n, view) => {
+      if (view === 'game-unread') return !!n.game && n.remind && !n.readAt
+      if (view === 'game') return !!n.game
+      return view !== 'anomaly' || n.anomaly
+    }
     // ── 收件箱（admin）：一行一条事实，id 游标分页，标读只改 read_at ──
     if (path === '/api/v1/notifications' && req.method === 'GET') {
       const u = new URL(url, 'http://localhost')
@@ -983,17 +993,24 @@ const server = createServer((req, res) => {
       const rows = visible
         .filter((n) => !Number.isFinite(beforeId) || n.id < beforeId)
         .filter((n) => !instanceId || n.instanceId === instanceId)
-        .filter((n) => view !== 'anomaly' || n.anomaly)
+        .filter((n) => matchesInboxView(n, view))
         .sort((a, b) => b.id - a.id)
       // 计数与列表同一筛选口径：unreadCount 只计提醒（铃铛），unreadRecords 计全部未读
       const inView = visible
         .filter((n) => !instanceId || n.instanceId === instanceId)
-        .filter((n) => view !== 'anomaly' || n.anomaly)
+        .filter((n) => matchesInboxView(n, view))
       return res.end(
         ok({
           items: rows
             .slice(0, limit)
             .map(({ mockGroup: _mockGroup, readBatch: _readBatch, ...fact }) => fact),
+          unreadGame: visible.filter(
+            (n) => (!instanceId || n.instanceId === instanceId) && n.game && n.remind && !n.readAt,
+          ).length,
+          unreadAnomaly: visible.filter(
+            (n) =>
+              (!instanceId || n.instanceId === instanceId) && n.anomaly && n.remind && !n.readAt,
+          ).length,
           unreadCount: inView.filter((n) => n.remind && !n.readAt).length,
           unreadRecords: inView.filter((n) => !n.readAt).length,
           hasMore: rows.length > limit,
@@ -1038,7 +1055,7 @@ const server = createServer((req, res) => {
         if (
           (!Number.isFinite(beforeId) || n.id <= beforeId) &&
           (!payload.instanceId || n.instanceId === payload.instanceId) &&
-          (payload.view !== 'anomaly' || n.anomaly) &&
+          matchesInboxView(n, payload.view) &&
           !n.readAt
         ) {
           n.readAt = at

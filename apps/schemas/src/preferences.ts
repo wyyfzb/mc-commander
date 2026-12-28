@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { GAME_EVENT_TYPES, gameEventTypeSchema } from './game-event'
 
 /**
  * 面板级偏好（跨设备一致的那部分用户数据）。
@@ -58,19 +59,16 @@ export const quickTeleportsSchema = z.object({
   items: z.array(quickTeleportPointSchema).max(LIST_MAX),
 })
 
-/**
- * 通知偏好按「后果」声明，不按 38 个事件逐条开关：
- * - level 决定哪些事实点铃铛（服务端写入时据此落 remind，收件箱记录始终保留）
- * - scope 限定实例范围；主机级（instanceId 为空）事实不受实例范围影响
- * - playerPresence 是显式的例外项：玩家上下线默认只记录，选了才提醒
- */
+/** 提醒偏好不影响历史留存与外部订阅。 */
 export const NOTIFICATION_LEVELS = ['faults-and-alerts', 'faults-only', 'record-only'] as const
-export const NOTIFICATION_PLAYER_PRESENCE = ['record', 'toast'] as const
 
 export const notificationPreferencesSchema = z.object({
   level: z.enum(NOTIFICATION_LEVELS),
   scope: z.string().max(64).nullable(),
-  playerPresence: z.enum(NOTIFICATION_PLAYER_PRESENCE),
+  gameEvents: z
+    .array(gameEventTypeSchema)
+    .max(GAME_EVENT_TYPES.length)
+    .refine((items) => new Set(items).size === items.length),
 })
 
 /** 偏好的完整快照：任一项缺失表示该项从未被写过 */

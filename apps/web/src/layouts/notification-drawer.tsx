@@ -37,7 +37,9 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { gameAction, openGameEvent } from '@/hooks/use-notification-toasts'
+import { usePanelPreferencesStore } from '@/stores/panel-preferences'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import type { NotificationItem, NotificationTypeId, NotificationView } from '@mc-commander/schemas'
@@ -78,6 +80,9 @@ import { instanceHueFillClass } from '@/lib/instance-hue'
  */
 
 const TYPE_ICON: Record<NotificationTypeId, LucideIcon> = {
+  gamerule: Settings2,
+  dimension: Layers,
+  nameList: History,
   join: LogIn,
   leave: LogOut,
   death: Skull,
@@ -130,6 +135,9 @@ const NEUTRAL_TYPE_COLOR: ToneClasses = {
  * 用档位名而非类名建表：三处着色（底/边/图标）由一处派生，改档不会漏改其中一处。
  */
 export const NOTIFICATION_TONE: Record<NotificationTypeId, SemanticTone | 'neutral'> = {
+  gamerule: 'info',
+  dimension: 'info',
+  nameList: 'info',
   join: 'success',
   leave: 'neutral',
   death: 'error',
@@ -177,6 +185,9 @@ function notificationColor(type: NotificationTypeId): ToneClasses {
 
 /** 折叠摘要里的动词：同一小时窗口内按类型计数 */
 const GROUP_VERB: Partial<Record<NotificationTypeId, string>> = {
+  gamerule: '规则变化',
+  dimension: '维度变化',
+  nameList: '名单变化',
   join: '加入',
   leave: '离开',
   death: '死亡',
@@ -260,14 +271,37 @@ function NotificationRow({
   const color = notificationColor(item.type)
   const isPlayer = item.category === 'player'
   const unread = item.readAt === null
-  const destination = destinationOf(item)
+  const action = gameAction(item)
+  const destination = action ? { label: action, to: '' } : destinationOf(item)
+  const pending = useRef<AbortController | null>(null)
+  useEffect(() => () => pending.current?.abort(), [])
+  const source =
+    item.game?.source === 'sample' ? '状态采样' : item.game?.source === 'save' ? '存档读数' : null
 
   const open = () => {
-    if (item.readAt === null) {
-      markRead.mutate([item.id], {
-        onError: () => toast.error('标记已读失败，请重试'),
-      })
+    const markOpened = () => {
+      if (unread)
+        markRead.mutate([item.id], {
+          onError: () => toast.error('标记已读失败，请重试'),
+        })
     }
+    // 未读视图标读后会卸载当前行，须先完成身份核对，否则会中断跳转。
+    if (action) {
+      pending.current?.abort()
+      pending.current = new AbortController()
+      void openGameEvent(
+        item,
+        navigate,
+        usePanelPreferencesStore.getState().generation,
+        () => {
+          markOpened()
+          onOpenChange(false)
+        },
+        pending.current.signal,
+      )
+      return
+    }
+    markOpened()
     if (!destination) return
     onOpenChange(false)
     // 备份页按全局选中服务器渲染：先切归属再跳，否则会打开另一台服务器的备份
@@ -281,6 +315,8 @@ function NotificationRow({
   const detail = [
     serverName ?? '主机级',
     formatNotificationTime(Date.parse(item.occurredAt)),
+    unread && item.remind ? '未读提醒' : null,
+    source,
     item.body?.trim() || null,
   ]
     .filter(Boolean)
@@ -318,15 +354,21 @@ function NotificationRow({
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-mcs-xs text-mcs-text-muted">
           <Icon className={cn('size-3.5 shrink-0', color.text)} aria-hidden />
-          {unread && <span className="size-1.5 shrink-0 rounded-full bg-mcs-accent" aria-hidden />}
+          {unread &&
+            (item.remind ? (
+              <span className="font-semibold text-mcs-accent-fg">未读提醒</span>
+            ) : (
+              <span className="size-1.5 shrink-0 rounded-full bg-mcs-text-muted" aria-hidden />
+            ))}
           <span className="min-w-0 flex-auto">{serverName ?? '主机级'}</span>
+          {source && <span>{source}</span>}
           <time dateTime={item.occurredAt} className="mcs-num shrink-0">
             {formatNotificationTime(Date.parse(item.occurredAt))}
           </time>
         </span>
         <span
           className={cn(
-            'line-clamp-3 text-mcs-xs',
+            isPlayer ? 'text-mcs-sm' : 'line-clamp-3 text-mcs-xs',
             item.readAt === null
               ? 'font-medium text-mcs-text-default'
               : 'font-normal text-mcs-text-muted',
@@ -346,7 +388,7 @@ function NotificationRow({
           </span>
         )}
         {destination && (
-          <span className="flex items-center gap-0.5 text-mcs-2xs text-mcs-info-fg">
+          <span className="flex items-center gap-0.5 text-mcs-xs text-mcs-info-fg">
             {destination.label}
             <ChevronRight className="size-3" aria-hidden />
           </span>
@@ -390,7 +432,7 @@ function buildEntries(
   const groups = new Map<string, Extract<DisplayEntry, { kind: 'group' }>>()
   const entries: DisplayEntry[] = []
   for (const item of items) {
-    if (!fold || item.anomaly) {
+    if (!fold || item.anomaly || (item.game && (item.remind || item.type !== 'chat'))) {
       entries.push({ kind: 'item', item })
       continue
     }
@@ -458,7 +500,7 @@ function GroupRow({
       <Layers className="mt-0.5 size-3.5 shrink-0 text-mcs-text-muted" aria-hidden />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-mcs-xs text-mcs-text-default">
-          {unread && <span className="size-1.5 rounded-full bg-mcs-accent" aria-hidden />}
+          {unread && <span className="size-1.5 rounded-full bg-mcs-text-muted" aria-hidden />}
           <span className="tnum">
             {hourRange(entry.hour)} · {entry.serverName ?? '主机'}
           </span>
@@ -504,8 +546,14 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
   const undoMarkAll = useUndoNotificationsReadAll()
 
   const items = useMemo(() => inbox.data?.pages.flatMap((page) => page.items) ?? [], [inbox.data])
-  const unreadCount = inbox.data?.pages[0]?.unreadCount ?? 0
-  const unreadRecords = inbox.data?.pages[0]?.unreadRecords ?? 0
+  const summary = inbox.data?.pages[0]
+  const unreadGame = summary?.unreadGame ?? 0
+  const unreadAnomaly = summary?.unreadAnomaly ?? 0
+  const unreadCount =
+    summary?.unreadGame != null && summary?.unreadAnomaly != null
+      ? unreadGame + unreadAnomaly
+      : (summary?.unreadCount ?? 0)
+  const unreadRecords = summary?.unreadRecords ?? 0
   const newestId = items[0]?.id
   const forbidden = inbox.error instanceof ApiError && inbox.error.httpStatus === 403
   const instanceNames = useMemo(
@@ -513,7 +561,7 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
     [instances],
   )
   const entries = useMemo(
-    () => buildEntries(items, instanceNames, view === 'all'),
+    () => buildEntries(items, instanceNames, view !== 'anomaly'),
     [items, instanceNames, view],
   )
 
@@ -580,11 +628,17 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
     setUndo(null)
   }
 
-  const emptyCopy = effectiveFilter
-    ? '没有匹配的通知。'
-    : view === 'anomaly'
-      ? '当前范围内没有异常记录。'
-      : '最近 30 天没有通知记录。'
+  const inGame = view === 'game' || view === 'game-unread'
+  const emptyCopy =
+    view === 'game-unread'
+      ? '当前范围内没有未读游戏提醒。'
+      : effectiveFilter
+        ? '没有匹配的通知。'
+        : view === 'game'
+          ? '最近 30 天没有游戏动态。'
+          : view === 'anomaly'
+            ? '当前范围内没有异常记录。'
+            : '最近 30 天没有通知记录。'
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -633,7 +687,7 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
         </SheetHeader>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-mcs-border-muted px-4 py-2">
-          <div className="flex items-center gap-1" role="group" aria-label="通知视图">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="通知视图">
             <Button
               variant="ghost"
               size="sm"
@@ -645,6 +699,24 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
               )}
             >
               异常
+              {unreadAnomaly > 0 && (
+                <span className="text-mcs-error-fg font-semibold">
+                  {' '}
+                  · {unreadAnomaly > 99 ? '99+' : unreadAnomaly}
+                </span>
+              )}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={inGame}
+              onClick={() => changeView('game')}
+              className={cn(
+                'text-mcs-xs',
+                inGame && 'bg-mcs-accent-bg-subtle font-semibold text-mcs-accent-fg',
+              )}
+            >
+              游戏动态{unreadGame > 0 && <span> · {unreadGame > 99 ? '99+' : unreadGame}</span>}
             </Button>
             <Button
               variant="ghost"
@@ -711,6 +783,25 @@ export function NotificationDrawer({ open, onOpenChange }: NotificationDrawerPro
             </NoticeBanner>
           )}
 
+          {view === 'game-unread' ? (
+            <NoticeBanner variant="neutral">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                仅显示未读游戏提醒
+                <NoticeBannerAction onClick={() => changeView('game')}>
+                  全部游戏动态
+                </NoticeBannerAction>
+              </div>
+            </NoticeBanner>
+          ) : (
+            view !== 'all' &&
+            unreadGame > 0 && (
+              <NoticeBanner variant="neutral">
+                <NoticeBannerAction onClick={() => changeView('game-unread')}>
+                  查看 {unreadGame} 条未读游戏提醒
+                </NoticeBannerAction>
+              </NoticeBanner>
+            )
+          )}
           {activeUndo && (
             <NoticeBanner variant="success">
               <span className="flex flex-wrap items-center justify-between gap-2">

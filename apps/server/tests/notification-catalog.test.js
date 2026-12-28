@@ -10,8 +10,8 @@ import {
 } from '../src/services/notification-catalog.js';
 
 describe('通知目录冻结', () => {
-  it('38 类与共享契约逐项一致，无多无少', () => {
-    expect(NOTIFICATION_TYPES).toHaveLength(38);
+  it('游戏与运维事件和共享契约逐项一致，无多无少', () => {
+    expect(NOTIFICATION_TYPES).toHaveLength(41);
     expect(new Set(NOTIFICATION_TYPES)).toEqual(new Set(CONTRACT_TYPES));
   });
 
@@ -67,19 +67,15 @@ describe('factsFromEvent 正/反样本', () => {
     ).toBe('Steve: hi');
   });
 
-  it('团灭聚合逐人展开，不吞成员', () => {
-    const facts = factsFromEvent(
-      'instance:playerDeath',
-      {
-        players: [
-          { name: 'Steve', cause: '被僵尸击杀' },
-          { name: 'Alex', cause: '掉入岩浆' },
-        ],
-      },
-      ctx,
-    );
-    expect(facts).toHaveLength(2);
-    expect(facts.map((f) => f.title)).toEqual(['Steve 被僵尸击杀', 'Alex 掉入岩浆']);
+  it('实时死亡与存档补录明确区分，补录不猜发生时间', () => {
+    const facts = [
+      { name: 'Steve', cause: '被僵尸击杀' },
+      { name: 'Alex', source: 'save', count: 2 },
+    ].flatMap((data) => factsFromEvent('instance:playerDeath', data, ctx));
+    expect(facts.map((f) => f.title)).toEqual([
+      'Steve 被僵尸击杀',
+      'Alex 的存档补录了 2 次死亡（具体时间未知）',
+    ]);
   });
 
   it('started 且 startupState=unknown 不伪造就绪；ready 才产生启动事实', () => {

@@ -1,8 +1,13 @@
 import { toIsoUtc } from '../utils/db-time.js';
-import { NOTIFICATION_TYPES as CONTRACT_TYPES } from '@mc-commander/schemas';
+import { dimensionName } from './mc-server/game-events.js';
+import {
+  NOTIFICATION_TYPES as CONTRACT_TYPES,
+  GAME_EVENTS,
+  gameEventSchema,
+} from '@mc-commander/schemas';
 
 /**
- * 通知目录 —— 38 个稳定类型与其「事实」构造规则的唯一声明源。
+ * 通知目录 —— 事件类型与其「事实」构造规则的唯一声明源。
  *
  * 目录只负责把**已归一化**的 serverManager 事件翻译成通知事实；不订阅原始
  * `msmpNotification`（与 stdout/名单对账重复），也不承担审计写入（审计由业务路由
@@ -21,68 +26,38 @@ const OPS = 'ops';
 
 export const NOTIFICATION_CATEGORIES = /** @type {const} */ ([PLAYER, HEALTH, OPS]);
 
+export const GAME_SOURCES = {
+  'instance:playerJoin': 'join',
+  'instance:playerLeave': 'leave',
+  'instance:playerDeath': 'death',
+  'instance:playerRespawn': 'revive',
+  'instance:achievement': 'achievement',
+  'instance:playerChat': 'chat',
+  'instance:playerSleep': 'sleep',
+  'instance:dimensionChange': 'dimension',
+  'instance:nameListChanged': 'nameList',
+  'instance:gameruleChanged': 'gamerule',
+  'instance:weatherUpdate': 'weatherChange',
+};
+
 /**
  * 类型声明：severity 用 critical/warning/info；group 是折叠键后缀（主机级告警用 host）。
  * title 接收事件 data 与上下文（实例名），返回一行可读标题。
  */
 export const FACT_DEFS = {
-  join: {
-    category: PLAYER,
-    severity: 'info',
-    remind: 'never',
-    group: 'player',
-    producer: 'serverManager:instance:playerJoin',
-    title: (d) => `${d.name} 加入了游戏`,
-  },
-  leave: {
-    category: PLAYER,
-    severity: 'info',
-    remind: 'never',
-    group: 'player',
-    producer: 'serverManager:instance:playerLeave',
-    title: (d) => `${d.name} 离开了游戏`,
-  },
-  death: {
-    category: PLAYER,
-    severity: 'info',
-    remind: 'never',
-    group: 'player',
-    producer: 'serverManager:instance:playerDeath',
-    title: (d) => `${d.name} ${d.cause ?? ''}`.trim(),
-  },
-  revive: {
-    category: PLAYER,
-    severity: 'info',
-    remind: 'never',
-    group: 'player',
-    producer: 'serverManager:instance:playerRespawn',
-    title: (d) => `${d.name} 已重生`,
-  },
-  achievement: {
-    category: PLAYER,
-    severity: 'info',
-    remind: 'never',
-    group: 'player',
-    producer: 'serverManager:instance:achievement',
-    title: (d) =>
-      `${d.name} ${d.isChallenge ? '完成了挑战' : '获得了成就'} [${d.advancement ?? '未知成就'}]`,
-  },
-  chat: {
-    category: PLAYER,
-    severity: 'info',
-    remind: 'never',
-    group: 'chat',
-    producer: 'serverManager:instance:playerChat',
-    title: (d) => `${d.name}: ${d.message}`,
-  },
-  sleep: {
-    category: PLAYER,
-    severity: 'info',
-    remind: 'never',
-    group: 'player',
-    producer: 'serverManager:instance:playerSleep',
-    title: (d) => (d.sleeping ? `${d.name} 入睡了` : `${d.name} 醒来了`),
-  },
+  ...Object.fromEntries(
+    Object.entries(GAME_SOURCES).map(([event, type]) => [
+      type,
+      {
+        category: PLAYER,
+        severity: 'info',
+        remind: 'never',
+        group: type === 'chat' ? 'chat' : type === 'weatherChange' ? 'weather' : 'player',
+        producer: `serverManager:${event}`,
+        title: gameTitle,
+      },
+    ]),
+  ),
   serverStart: {
     category: HEALTH,
     severity: 'info',
@@ -152,13 +127,6 @@ export const FACT_DEFS = {
     remind: 'always',
     group: 'host:disk',
     producer: 'websocket:systemStatsUpdate',
-  },
-  weatherChange: {
-    category: HEALTH,
-    severity: 'info',
-    remind: 'never',
-    group: 'weather',
-    producer: 'serverManager:instance:weatherUpdate',
   },
   backupStart: {
     category: OPS,
@@ -343,6 +311,66 @@ export const NOTIFICATION_TYPES = Object.keys(FACT_DEFS);
 
 const WEATHER_ZH = { clear: '晴天', rain: '雨天', thunder: '雷暴' };
 
+const LISTS = { allowlist: '白名单', operators: '管理员', bans: '封禁名单', ipBans: 'IP 封禁名单' };
+const RULES = {
+  show_advancement_messages: '进度播报',
+  show_death_messages: '死亡消息',
+  keep_inventory: '死亡保留物品',
+  mob_griefing: '生物破坏',
+  do_daylight_cycle: '昼夜循环',
+  do_weather_cycle: '天气变化',
+};
+
+// 只从已知事件提取允许展示和投递的字段；在线对象包含地址、会话等无关信息。
+function projectGame(type, data) {
+  if (data.baseline || (type === 'join' && data.source === 'sample')) return null;
+  const source =
+    data.source ??
+    (type === 'nameList' || type === 'gamerule'
+      ? 'msmp'
+      : type === 'dimension' || type === 'sleep'
+        ? 'sample'
+        : 'log');
+  const input = { ...data, type, source };
+  if (type === 'nameList' && (data.list === 'ipBans' || !data.target)) delete input.target;
+  if (type === 'achievement')
+    input.frame = data.isChallenge ? 'challenge' : data.isGoal ? 'goal' : 'task';
+  const result = gameEventSchema.safeParse(input);
+  return result.success ? result.data : null;
+}
+
+export function gameTitle(game) {
+  const { name } = game;
+  switch (game.type) {
+    case 'join':
+      return `${name} 加入了游戏`;
+    case 'leave':
+      return `${name} ${game.source === 'sample' ? '已不在在线名单中' : '离开了游戏'}`;
+    case 'death':
+      return game.source === 'save'
+        ? `${name} 的存档补录了 ${game.count} 次死亡（具体时间未知）`
+        : `${name} ${game.cause || '死亡'}`;
+    case 'revive':
+      return `${name} 已重生`;
+    case 'achievement':
+      return `${name} ${game.frame === 'challenge' ? '完成了挑战' : game.frame === 'goal' ? '达成了目标' : '获得了进度'} [${game.advancement}]`;
+    case 'chat':
+      return `${name}: ${game.message}`;
+    case 'sleep':
+      return `${name} ${game.sleeping ? '入睡了' : '醒来了'}`;
+    case 'dimension':
+      return `${name} 的维度变化：${dimensionName(game.from)} → ${dimensionName(game.to)}`;
+    case 'nameList':
+      return `${LISTS[game.list]}${game.action === 'added' ? '新增' : '移除'}${game.target ? '：' + game.target : '一项'}`;
+    case 'gamerule':
+      return `游戏规则「${RULES[game.key.replace(/^minecraft:/, '')] ?? game.key}」设为${game.value === true ? '开启' : game.value === false ? '关闭' : game.value}`;
+    case 'weatherChange':
+      return `天气变为${WEATHER_ZH[game.weather]}`;
+    default:
+      return GAME_EVENTS[game.type]?.label;
+  }
+}
+
 /** 折叠键：主机级告警按 host 归属，其余按实例；缺实例时不串到别的服务器 */
 export function groupKeyFor(type, instanceId) {
   const group = FACT_DEFS[type].group;
@@ -351,41 +379,24 @@ export function groupKeyFor(type, instanceId) {
 }
 
 /**
- * 把一条归一化事件翻译成事实（可能多条：团灭聚合逐条生成）。
+ * 把归一化事件翻译成收件箱事实。
  * 返回项含 type/instanceId/title/remind；category/severity/groupKey 由 buildFact 补齐。
  */
 export function factsFromEvent(eventName, data = {}, ctx = {}) {
   const at = (type, title, remind) => ({ type, instanceId: ctx.instanceId ?? null, title, remind });
   const titleOf = (type, d = data) => FACT_DEFS[type].title(d, ctx);
 
+  if (Object.hasOwn(GAME_SOURCES, eventName)) {
+    const type = GAME_SOURCES[eventName];
+    const game = projectGame(type, data);
+    if (!game) return [];
+    const last = game.lastDeath;
+    const body = last
+      ? `最近死亡位置：${dimensionName(last.dimension)} ${last.x}, ${last.y}, ${last.z}`
+      : null;
+    return [{ ...at(type, gameTitle(game), false), game, body }];
+  }
   switch (eventName) {
-    case 'instance:playerJoin':
-      return [at('join', titleOf('join'), false)];
-    case 'instance:playerLeave':
-      return [at('leave', titleOf('leave'), false)];
-    case 'instance:playerDeath': {
-      // 团灭聚合事件逐条生成，不把成员并成一条（否则回查不到谁死了）
-      if (Array.isArray(data.players)) {
-        return data.players.map((p) => at('death', titleOf('death', p), false));
-      }
-      return [at('death', titleOf('death'), false)];
-    }
-    case 'instance:playerRespawn':
-      return [at('revive', titleOf('revive'), false)];
-    case 'instance:achievement':
-      return [at('achievement', titleOf('achievement'), false)];
-    case 'instance:playerChat':
-      return [at('chat', titleOf('chat'), false)];
-    case 'instance:playerSleep':
-      return [at('sleep', titleOf('sleep'), false)];
-    case 'instance:weatherUpdate':
-      return [
-        at(
-          'weatherChange',
-          `天气变为${WEATHER_ZH[String(data.weather)] ?? String(data.weather)}`,
-          false,
-        ),
-      ];
     case 'instance:status': {
       const ev = data?.event;
       if (ev === 'started' && data.startupState !== 'unknown') {
@@ -572,6 +583,7 @@ export function buildFact(fact, { occurredAt = new Date(), actor = 'system' } = 
     severity: def.severity,
     title: fact.title ?? def.title?.({}, {}) ?? def.producer,
     body: fact.body ?? null,
+    ...(fact.game ? { game: fact.game } : {}),
     groupKey: groupKeyFor(fact.type, fact.instanceId),
     remind: Boolean(fact.remind),
     // 目录口径的「要不要点铃铛」在偏好介入前固定下来，分诊「异常」视图据此筛

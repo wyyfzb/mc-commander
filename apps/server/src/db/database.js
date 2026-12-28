@@ -550,6 +550,13 @@ function createTables() {
     logger.info('Migration: added notifications.read_batch column');
   }
 
+  if (userVersion < 21) {
+    if (!db.pragma('table_info(notifications)').some((column) => column.name === 'game_event')) {
+      db.exec('ALTER TABLE notifications ADD COLUMN game_event TEXT');
+    }
+    db.pragma('user_version = 21');
+  }
+
   // 创建索引
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
@@ -560,6 +567,7 @@ function createTables() {
     CREATE INDEX IF NOT EXISTS idx_temp_bans_active ON temp_bans(is_active);
     CREATE INDEX IF NOT EXISTS idx_temp_bans_instance ON temp_bans(instance_id);
     CREATE INDEX IF NOT EXISTS idx_notification_events_instance ON notification_events(instance_id);
+    CREATE INDEX IF NOT EXISTS idx_notifications_reminders ON notifications(instance_id,anomaly) WHERE read_at IS NULL AND remind=1;
     CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
     CREATE INDEX IF NOT EXISTS idx_notifications_instance_created ON notifications(instance_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(read_at);

@@ -1870,81 +1870,24 @@ describe('MCServerManager', () => {
   });
 });
 
-describe('MCServerInstance - 死亡事件聚合（通知风暴防护）', () => {
-  let manager;
-
-  beforeEach(() => {
-    manager = new MCServerManager();
-  });
-
-  it('团灭批量死亡事件在 5s 窗口内聚合为单条 players 事件', () => {
-    vi.useFakeTimers();
-    try {
-      const instance = manager.createInstance({
-        id: 'death-agg',
-        name: 'Death Agg',
-        jarFile: 'server.jar',
-      });
-      const deaths = [];
-      instance.on('playerDeath', (d) => deaths.push(d));
-
-      instance._parseOutput('[12:00:00] [Server thread/INFO]: Alice was slain by Zombie');
-      instance._parseOutput('[12:00:01] [Server thread/INFO]: Bob was slain by Zombie');
-      // 5s 聚合窗口内不立即发射
-      expect(deaths.length).toBe(0);
-
-      vi.advanceTimersByTime(5100);
-      expect(deaths.length).toBe(1);
-      expect(deaths[0].players).toHaveLength(2);
-      expect(deaths[0].count).toBe(2);
-      expect(deaths[0].players[0].name).toBe('Alice');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('单条死亡事件 5s 窗口后保持原格式广播', () => {
-    vi.useFakeTimers();
-    try {
-      const instance = manager.createInstance({
-        id: 'death-single',
-        name: 'Death Single',
-        jarFile: 'server.jar',
-      });
-      const deaths = [];
-      instance.on('playerDeath', (d) => deaths.push(d));
-
-      instance._parseOutput('[12:00:00] [Server thread/INFO]: Alice was slain by Zombie');
-      expect(deaths.length).toBe(0);
-
-      vi.advanceTimersByTime(5100);
-      expect(deaths.length).toBe(1);
-      expect(deaths[0].name).toBe('Alice');
-      expect(deaths[0].players).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('窗口内单条死亡不延迟（窗口结束即发射）', () => {
-    vi.useFakeTimers();
-    try {
-      const instance = manager.createInstance({
-        id: 'death-single-delay',
-        name: 'Death Single Delay',
-        jarFile: 'server.jar',
-      });
-      const deaths = [];
-      instance.on('playerDeath', (d) => deaths.push(d));
-
-      instance._parseOutput('[12:00:00] [Server thread/INFO]: Steve was slain by Zombie');
-      vi.advanceTimersByTime(3000);
-      // 窗口未结束仍缓冲
-      expect(deaths.length).toBe(0);
-      vi.advanceTimersByTime(2500);
-      expect(deaths.length).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
+describe('MCServerInstance - 游戏事件顺序', () => {
+  it('多人死亡和同一玩家连续死亡都立即上报，重生不能排到死亡之前', () => {
+    const instance = new MCServerManager().createInstance({
+      id: 'death-order',
+      name: '测试服',
+      jarFile: 'server.jar',
+    });
+    const events = [];
+    for (const type of ['playerDeath', 'playerRespawn'])
+      instance.on(type, (d) => events.push([type, d.name]));
+    instance._parseOutput(
+      'System chat: Steve was killed\nAlex was slain by Zombie\nSteve respawned\nSteve was killed',
+    );
+    expect(events).toEqual([
+      ['playerDeath', 'Steve'],
+      ['playerDeath', 'Alex'],
+      ['playerRespawn', 'Steve'],
+      ['playerDeath', 'Steve'],
+    ]);
   });
 });

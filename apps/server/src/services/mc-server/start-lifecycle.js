@@ -16,6 +16,8 @@ import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import config from '../../config.js';
+import { StringDecoder } from 'node:string_decoder';
+import { reconcileDeaths } from './game-events.js';
 import { InstanceModel } from '../../db/index.js';
 import { reconcileTempBans } from '../../utils/ban-reconcile.js';
 import { ensureMsmpConfigured } from '../msmp.service.js';
@@ -187,6 +189,10 @@ export function _resolveStartCommand(startCommand) {
 }
 
 export function _spawnServerProcess(command, args) {
+  // Windows 管道下 Paper 按系统代码页写控制台，日志摄取与落盘文件统一使用 UTF-8。
+  if (process.platform === 'win32' && ['paper', 'purpur'].includes(this.modLoader)) {
+    args = ['-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', ...args];
+  }
   this.process = spawn(command, args, {
     cwd: this.serverPath,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -255,6 +261,8 @@ export function _initializeRuntimeState() {
   // 清空上一次会话的日志缓冲，避免冷启动时混杂旧日志
   this.logBuffer = [];
   // 流式输出的按行组装残留同样按次清零：上一轮的尾巴不能混进新一轮
+  this._stdoutDecoder = new StringDecoder('utf8');
+  this._stderrDecoder = new StringDecoder('utf8');
   this._stdoutRemainder = '';
   this._stderrRemainder = '';
   // 服务器启动时从 level.dat 读取初始天气状态和世界出生点
@@ -320,7 +328,9 @@ export function _ingestLogText(text, type = 'stdout') {
  */
 export function _ingestStreamChunk(data, type) {
   const key = type === 'stderr' ? '_stderrRemainder' : '_stdoutRemainder';
-  const raw = (this[key] || '') + data.toString();
+  const decoder = type === 'stderr' ? '_stderrDecoder' : '_stdoutDecoder';
+  this[decoder] ??= new StringDecoder('utf8');
+  const raw = (this[key] || '') + (typeof data === 'string' ? data : this[decoder].write(data));
   const lastNewline = raw.lastIndexOf('\n');
   if (lastNewline < 0) {
     // 无换行的超长输出（进度条式刷屏）：按上限强制吐出，避免 remainder 无限增长
@@ -343,7 +353,8 @@ export function _flushStreamRemainders() {
     ['_stdoutRemainder', 'stdout'],
     ['_stderrRemainder', 'stderr'],
   ]) {
-    const rest = this[key];
+    const decoder = type === 'stderr' ? this._stderrDecoder : this._stdoutDecoder;
+    const rest = (this[key] ?? '') + (decoder?.end() ?? '');
     this[key] = '';
     if (rest && rest.trim()) this._ingestLogText(rest, type);
   }
@@ -472,6 +483,7 @@ export function _finalizeStartup() {
   // 每 60 秒自动保存在线玩家数据
   this._saveTimer = setInterval(() => {
     for (const [name, player] of this.players) {
+      reconcileDeaths(this, player);
       this._savePlayerData(name, player);
     }
   }, 60000);

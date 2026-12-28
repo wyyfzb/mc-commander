@@ -48,7 +48,7 @@ beforeEach(() => {
 describe('NotificationsPanel', () => {
   it('展示后果说明与三档选项，默认「故障和告警」', () => {
     renderPanel()
-    expect(screen.getByText(/选择哪些后台事件需要提醒。关闭提醒不会删除记录。/)).toBeInTheDocument()
+    expect(screen.getByText(/收件箱保留最近 30 天的动态。/)).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /故障和告警/ })).toBeChecked()
     expect(screen.getByRole('radio', { name: /仅故障/ })).not.toBeChecked()
     expect(screen.getByRole('radio', { name: /仅记录/ })).not.toBeChecked()
@@ -72,7 +72,7 @@ describe('NotificationsPanel', () => {
       notificationPreferences: {
         level: 'record-only',
         scope: null,
-        playerPresence: 'record',
+        gameEvents: [],
       },
     })
     expect(await screen.findByRole('status')).toHaveTextContent('站内提醒设置已保存。')
@@ -92,13 +92,26 @@ describe('NotificationsPanel', () => {
     expect(screen.queryByText('站内提醒设置已保存。')).not.toBeInTheDocument()
   })
 
-  it('高级区默认收起；单一服务器不显示服务器范围', async () => {
+  it('游戏订阅按所选类型保存，仅记录时暂停而不清除选择', async () => {
+    const save = vi.spyOn(usePanelPreferencesStore.getState(), 'save').mockResolvedValue(undefined)
     const user = userEvent.setup()
     renderPanel()
+    const death = screen.getByRole('checkbox', { name: '玩家死亡' })
+    await user.click(death)
+    await user.click(screen.getByRole('radio', { name: /仅记录/ }))
+    expect(death).toBeDisabled()
+    expect(screen.getByText(/保存后将暂停所有站内提醒/)).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: /仅故障/ }))
+    await user.click(screen.getByRole('button', { name: '保存提醒设置' }))
+    expect(save).toHaveBeenCalledWith({
+      notificationPreferences: { level: 'faults-only', scope: null, gameEvents: ['death'] },
+    })
+  })
 
-    expect(screen.queryByText('提醒服务器')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /高级提醒设置/ }))
-    expect(screen.getByText('玩家上下线')).toBeInTheDocument()
+  it('单服且未限定范围时不提供空设置入口', () => {
+    renderPanel()
+    expect(screen.queryByRole('button', { name: /高级提醒设置/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '玩家加入' })).not.toBeChecked()
     expect(screen.queryByText('提醒服务器')).not.toBeInTheDocument()
   })
 
@@ -112,7 +125,7 @@ describe('NotificationsPanel', () => {
     useNotificationPreferenceStore.getState().replaceAll({
       level: 'faults-and-alerts',
       scope: 'inst-2',
-      playerPresence: 'record',
+      gameEvents: [],
     })
     const saveSpy = vi
       .spyOn(usePanelPreferencesStore.getState(), 'save')
@@ -131,7 +144,7 @@ describe('NotificationsPanel', () => {
       notificationPreferences: {
         level: 'faults-only',
         scope: 'inst-2',
-        playerPresence: 'record',
+        gameEvents: [],
       },
     })
   })
@@ -192,7 +205,7 @@ describe('NotificationsPanel', () => {
     useNotificationPreferenceStore.getState().replaceAll({
       level: 'faults-and-alerts',
       scope: 'deleted-server',
-      playerPresence: 'record',
+      gameEvents: [],
     })
     const saveSpy = vi
       .spyOn(usePanelPreferencesStore.getState(), 'save')
@@ -201,7 +214,7 @@ describe('NotificationsPanel', () => {
     renderPanel()
 
     await user.click(screen.getByRole('button', { name: /高级提醒设置/ }))
-    expect(screen.getByText(/原先选定的服务器已不存在/)).toBeInTheDocument()
+    expect(screen.getByText(/原先选定的服务器已不存在，当前提醒范围为「所有服务器」/)).toBeVisible()
     // 失效范围本身即视为待保存，否则用户没有入口把它改回来
     const save = screen.getByRole('button', { name: '保存提醒设置' })
     expect(save).toBeEnabled()
@@ -210,7 +223,7 @@ describe('NotificationsPanel', () => {
       notificationPreferences: {
         level: 'faults-and-alerts',
         scope: null,
-        playerPresence: 'record',
+        gameEvents: [],
       },
     })
   })
@@ -244,7 +257,7 @@ describe('NotificationsPanel', () => {
     useNotificationPreferenceStore.getState().replaceAll({
       level: 'record-only',
       scope: null,
-      playerPresence: 'toast',
+      gameEvents: ['join', 'leave'],
     })
 
     await waitFor(() => expect(screen.getByRole('radio', { name: /仅记录/ })).toBeChecked())

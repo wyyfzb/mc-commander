@@ -1419,11 +1419,13 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
         .mockResolvedValueOnce('Steve has the following entity data: 20.0f')
         .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]')
         .mockRejectedValueOnce(new Error('RCON timeout')) // Steve SleepTimer fail
-        .mockResolvedValueOnce('Steve has the following entity data: 8.0f') // Steve Armor
+        .mockResolvedValueOnce('Total value for attribute minecraft:generic.armor for Steve is 8.0')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Alex has the following entity data: 20.0f')
         .mockResolvedValueOnce('Alex has the following entity data: [3.0d, 64.0d, 4.0d]')
         .mockResolvedValueOnce('Alex has the following entity data: 100')
-        .mockResolvedValueOnce('Alex has the following entity data: 7.0f'); // Alex Armor
+        .mockResolvedValueOnce('Total value for attribute minecraft:generic.armor for Alex is 7.0')
+        .mockResolvedValueOnce('Alex has the following entity data: "minecraft:overworld"');
 
       await instance._collectPlayerStats();
 
@@ -1476,6 +1478,7 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
         'data get entity Steve Pos',
         'data get entity Steve SleepTimer',
         'attribute Steve minecraft:generic.armor get',
+        'data get entity Steve Dimension',
       ]);
     });
   });

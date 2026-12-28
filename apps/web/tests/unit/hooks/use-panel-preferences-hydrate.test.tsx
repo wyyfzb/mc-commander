@@ -33,13 +33,13 @@ describe('usePanelPreferencesHydrate', () => {
     // 面板 A：仅记录偏好已加载
     usePanelPreferencesStore.setState({
       remote: {
-        notificationPreferences: { level: 'record-only', scope: null, playerPresence: 'record' },
+        notificationPreferences: { level: 'record-only', scope: null, gameEvents: [] },
       },
     })
     useNotificationPreferenceStore.getState().replaceAll({
       level: 'record-only',
       scope: null,
-      playerPresence: 'record',
+      gameEvents: [],
     })
 
     const { rerender } = renderHook(() => usePanelPreferencesHydrate())
@@ -74,7 +74,7 @@ describe('usePanelPreferencesHydrate', () => {
     await waitFor(() => expect(pending).toHaveLength(2))
 
     pending[0]?.({
-      notificationPreferences: { level: 'record-only', scope: null, playerPresence: 'record' },
+      notificationPreferences: { level: 'record-only', scope: null, gameEvents: [] },
     })
     pending[1]?.({})
     await waitFor(() => expect(usePanelPreferencesStore.getState().remote).toEqual({}))

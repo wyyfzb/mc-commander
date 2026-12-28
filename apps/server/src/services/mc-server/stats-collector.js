@@ -9,6 +9,8 @@
  */
 
 import { exec } from 'child_process';
+import { pendingDeath, observeHealth, observePlayer, readHealth } from './game-events.js';
+import { isSafePlayerName } from '../../utils/player-utils.js';
 import fs from 'fs';
 import { logger } from '../../utils/logger.js';
 import { parseTickMillis } from './perf-parse.js';
@@ -132,6 +134,8 @@ export function _stopStatsCollection() {
   }
   // 代际自增：作废在途采集回调（timer 已触发、await 挂起中）的续链
   this._playerStatsEpoch++;
+  this._lastPlayerStats = null;
+  this._savedWeather = null;
   this._msptEpoch++;
   this._worldStateEpoch++;
   this.tps = null;
@@ -331,6 +335,7 @@ export async function _collectWorldState() {
   // 接管实例仅走 RCON 查询（无管道依赖），与常规实例同语义
   if ((!this.process && !this.adopted) || !this.isRunning) return;
 
+  const epoch = this._worldStateEpoch;
   let changed = false;
 
   // 1. 通过 RCON 查询世界时间 (0-24000) 与世界天数，兼容新旧 MC 版本。
@@ -341,6 +346,7 @@ export async function _collectWorldState() {
   if (this.isRconConnected) {
     try {
       const timeState = await this._queryWorldTime();
+      if (epoch !== this._worldStateEpoch) return;
       if (timeState) {
         if (timeState.time != null && timeState.time !== this._worldTime) {
           this._worldTime = timeState.time;
@@ -357,10 +363,16 @@ export async function _collectWorldState() {
   // 2. 从 level.dat 读取天气状态（不依赖 RCON）
   //    自然天气变化不会产生控制台日志，只能通过轮询 level.dat 同步。
   //    level.dat 在服务器存档时更新，默认存档间隔 5 分钟，可接受。
+  if (epoch !== this._worldStateEpoch) return;
   const newWeather = this._readWeatherFromLevelDat();
-  if (newWeather && newWeather !== this._weather) {
-    this._weather = newWeather;
-    this.emit('weatherUpdate', { weather: this._weather });
+  // 存档可能比命令回执晚数分钟；相同的旧快照不能覆盖已观察到的实时变化。
+  if (newWeather && newWeather !== this._savedWeather) {
+    const baseline = !this._savedWeather;
+    this._savedWeather = newWeather;
+    if (newWeather !== this._weather) {
+      this._weather = newWeather;
+      this.emit('weatherUpdate', { weather: this._weather, source: 'save', baseline });
+    }
   }
 
   // 4. 状态有变化时推送 performanceUpdate（含 worldTime/worldDay）
@@ -432,6 +444,7 @@ export async function _queryWorldDay() {
 /// 每 5 秒执行一次（_schedulePlayerStats 递归 setTimeout 串行化），通过 playerStatsUpdate 事件推送给前端
 /// 同时更新 _sleepingPlayers 计数，变化时推送 performanceUpdate
 export async function _collectPlayerStats() {
+  const epoch = this._playerStatsEpoch;
   // 无在线玩家时清零入睡计数
   if (this.players.size === 0) {
     if (this._sleepingPlayers !== 0) {
@@ -459,9 +472,11 @@ export async function _collectPlayerStats() {
     return;
   }
 
-  const stats = [];
-  let sleepingCount = 0;
-  for (const [name] of this.players) {
+  const stats = new WeakMap();
+  for (const [name, session] of [...this.players]) {
+    if (epoch !== this._playerStatsEpoch) return;
+    if (!isSafePlayerName(name) || this.players.get(name) !== session) continue;
+    const pending = pendingDeath(session);
     try {
       // 串行查询，避免 RCON 并发导致响应错乱
       const healthResult = await this._rconSend(`data get entity ${name} Health`).catch((e) => {
@@ -485,16 +500,13 @@ export async function _collectPlayerStats() {
         'minecraft:armor',
       );
 
-      let health = null;
+      if (epoch !== this._playerStatsEpoch || this.players.get(name) !== session) continue;
+      const dimension = await this._rconSend(`data get entity ${name} Dimension`).catch(() => null);
+      const health = readHealth(healthResult, name);
+      await observeHealth(this, session, epoch, pending, health);
+      if (epoch !== this._playerStatsEpoch || this.players.get(name) !== session) continue;
       let armor = null;
       let position = null;
-      let isSleeping = false;
-
-      if (healthResult) {
-        // 返回格式: "Steve has the following entity data: 20.0f"
-        const m = healthResult.match(/:\s*([\d.]+)/);
-        if (m) health = parseFloat(m[1]);
-      }
       if (armorVal != null) {
         armor = armorVal;
       }
@@ -503,54 +515,27 @@ export async function _collectPlayerStats() {
         const m = posResult.match(/\[(-?[\d.]+)[dD]?, (-?[\d.]+)[dD]?, (-?[\d.]+)[dD]?\]/);
         if (m) position = { x: parseFloat(m[1]), y: parseFloat(m[2]), z: parseFloat(m[3]) };
       }
-      if (sleepResult) {
-        // 返回格式: "Steve has the following entity data: 100"
-        // SleepTimer > 0 表示玩家正在床上（在床上时递增 0→100，离开床时归零）
-        const m = sleepResult.match(/:\s*(-?\d+)/);
-        if (m && parseInt(m[1], 10) > 0) {
-          isSleeping = true;
-          sleepingCount++;
-        }
-      }
-
-      // 更新内存中的玩家数据
-      const player = this.players.get(name);
-      if (player) {
-        if (!player._cachedDetails) player._cachedDetails = {};
-        if (health != null) player._cachedDetails.health = health;
-        if (armor != null) player._cachedDetails.armor = armor;
-        if (position != null) player._cachedDetails.position = position;
-        // 检测入睡/清醒状态变化，发射事件供通知面板显示
-        const wasSleeping = player._cachedDetails.isSleeping === true;
-        // SleepTimer 查询失败（RCON 超时/卡顿）≠ 起床：跳过状态更新，
-        // 沿用缓存状态，避免误发 playerSleep(false) + wake 事件并改写缓存
-        if (sleepResult != null) {
-          if (wasSleeping !== isSleeping) {
-            player._cachedDetails.isSleeping = isSleeping;
-            this.emit('playerSleep', { name, sleeping: isSleeping });
-            // 细分入睡（sleep）/ 起床（wake）事件，供日志树状时间线区分
-            this._addPlayerEvent(name, isSleeping ? 'sleep' : 'wake', isSleeping ? '入睡' : '起床');
-          } else {
-            player._cachedDetails.isSleeping = isSleeping;
-          }
-        } else if (wasSleeping) {
-          // 查询失败但缓存仍为入睡：沿用缓存计入入睡计数，避免计数瞬时清零抖动
-          sleepingCount++;
-        }
-      }
-
-      stats.push({ name, health, armor, position, isSleeping });
+      const sleep = sleepResult?.match(/^(\S+) has the following entity data:\s*(-?\d+)[sS]?\s*$/);
+      const isSleeping = sleep && sleep[1] === name ? Number(sleep[2]) > 0 : null;
+      const details = (session._cachedDetails ??= {});
+      if (health != null) details.health = health;
+      if (armor != null) details.armor = armor;
+      if (position != null) details.position = position;
+      if (isSleeping != null) details.isSleeping = isSleeping;
+      observePlayer(this, session, dimension, isSleeping);
+      stats.set(session, { name, health, armor, position, isSleeping });
     } catch (e) {
       // 单个玩家查询失败，跳过
       logger.warn(`[${this.id}] Player stats query failed for ${name}: ${e.message}`);
     }
   }
 
+  if (epoch !== this._playerStatsEpoch) return;
+  const sleepingCount = this._getSleepingPlayerNames().length;
   // 留一份最近读数供「订阅即补」用（stats-collector 之外没有别处持有它）
   this._lastPlayerStats = stats;
-  if (stats.length > 0) {
-    this.emit('playerStatsUpdate', { players: stats });
-  }
+  const snapshot = this._playerStatsSnapshot();
+  if (snapshot.players.length > 0) this.emit('playerStatsUpdate', snapshot);
 
   // 入睡计数变化时推送 performanceUpdate（前端 MC 时钟卡片依赖此字段）
   if (sleepingCount !== this._sleepingPlayers) {
@@ -567,6 +552,11 @@ export async function _collectPlayerStats() {
  */
 export function _playerStatsSnapshot() {
   if (!this._lastPlayerStats) return null;
-  const online = new Set(this.players.keys());
-  return { players: this._lastPlayerStats.filter((s) => online.has(s.name)) };
+  // 采集后续玩家期间，已采样的玩家也可能下线并以同名重连。
+  const players = [];
+  for (const session of this.players.values()) {
+    const reading = this._lastPlayerStats.get(session);
+    if (reading) players.push(reading);
+  }
+  return { players };
 }

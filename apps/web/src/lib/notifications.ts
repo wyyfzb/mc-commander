@@ -1,3 +1,5 @@
+import type { NotificationTypeId } from '@mc-commander/schemas'
+import { GAME_EVENTS } from '@mc-commander/schemas'
 import { TPS_WARNING_MIN } from './mc-tps'
 /**
  * 通知系统纯逻辑
@@ -13,46 +15,7 @@ export const AUTO_START_RESUMED_TEXT = '服务器已稳定运行。'
 
 export type NotificationCategory = 'game' | 'server' | 'management'
 
-export type NotificationType =
-  | 'join'
-  | 'leave'
-  | 'death'
-  | 'revive'
-  | 'achievement'
-  | 'chat'
-  | 'sleep'
-  | 'serverStart'
-  | 'serverStop'
-  | 'serverCrash'
-  | 'save'
-  | 'circuitBreaker'
-  | 'lowTps'
-  | 'highCpu'
-  | 'highMemory'
-  | 'highDisk'
-  | 'criticalDisk'
-  | 'weatherChange'
-  | 'backupStart'
-  | 'backupComplete'
-  | 'backupFailed'
-  | 'backupSkipped'
-  | 'backupCancelled'
-  | 'restoreStart'
-  | 'restoreComplete'
-  | 'restoreFailed'
-  | 'restoreCancelled'
-  | 'taskFailed'
-  | 'webhookFailed'
-  | 'deployComplete'
-  | 'deployFailed'
-  | 'deployCancelled'
-  | 'upgradeComplete'
-  | 'upgradeFailed'
-  | 'upgradeCancelled'
-  // MC **世界格式**升级（服务端推送，与面板自己的 jar 升级是两件事）
-  | 'worldUpgradeStart'
-  | 'worldUpgradeComplete'
-  | 'worldUpgradeFailed'
+export type NotificationType = NotificationTypeId
 
 export interface AppNotification {
   id: string
@@ -81,6 +44,9 @@ export const NOTIFICATION_TYPE_META: Record<
   NotificationType,
   { label: string; category: NotificationCategory; severity: NotificationSeverity }
 > = {
+  dimension: { label: GAME_EVENTS.dimension.label, category: 'game', severity: 'info' },
+  gamerule: { label: GAME_EVENTS.gamerule.label, category: 'game', severity: 'info' },
+  nameList: { label: GAME_EVENTS.nameList.label, category: 'game', severity: 'info' },
   join: { label: '进入', category: 'game', severity: 'info' },
   leave: { label: '离开', category: 'game', severity: 'info' },
   death: { label: '死亡', category: 'game', severity: 'info' },
@@ -135,9 +101,6 @@ export const NOTIFICATION_TYPE_ORDER: NotificationType[] = Object.keys(
 /** 告警类型集合（阈值跃迁语义，需 _activeAlerts 状态机） */
 export type AlertType = 'lowTps' | 'highCpu' | 'highMemory' | 'highDisk' | 'criticalDisk'
 
-/** 天气英文 → 中文 */
-const WEATHER_ZH: Record<string, string> = { clear: '晴天', rain: '雨天', thunder: '雷暴' }
-
 /** 备份/恢复类缺省文案（与服务端事件语义一致） */
 const BACKUP_CONTENT: Record<string, string> = {
   backupStart: '备份开始',
@@ -189,7 +152,7 @@ export const DEFAULT_ALERT_THRESHOLDS: AlertThresholds = {
 }
 
 /**
- * 事件 → 通知（可能返回多条：团灭聚合事件逐条生成）。
+ * 仅处理运维事件。游戏动态由服务端按来源归一化，原始 WS 帧不能再次生成提醒。
  * 返回空数组表示该事件不生成通知（告警阈值判断见 buildAlertNotifications）。
  */
 export function buildNotifications(
@@ -199,42 +162,6 @@ export function buildNotifications(
   const type = event.type
 
   switch (type) {
-    case 'playerJoin':
-      return [{ type: 'join', category: 'game', content: `${d.name} 加入了游戏` }]
-    case 'playerLeave':
-      return [{ type: 'leave', category: 'game', content: `${d.name} 离开了游戏` }]
-    case 'playerDeath': {
-      // 团灭聚合事件 {players:[{name,cause}], count:N} 逐条生成
-      const players = d.players as Array<{ name: string; cause?: string }> | undefined
-      if (Array.isArray(players)) {
-        return players.map((p) => ({
-          type: 'death',
-          category: 'game',
-          content: `${p.name} ${p.cause ?? ''}`.trim(),
-        }))
-      }
-      return [{ type: 'death', category: 'game', content: `${d.name} ${d.cause ?? ''}`.trim() }]
-    }
-    case 'playerRespawn':
-      return [{ type: 'revive', category: 'game', content: `${d.name} 已重生` }]
-    case 'achievement':
-      return [
-        {
-          type: 'achievement',
-          category: 'game',
-          content: `${d.name} ${d.isChallenge ? '完成了挑战' : '获得了成就'} [${d.advancement}]`,
-        },
-      ]
-    case 'playerChat':
-      return [{ type: 'chat', category: 'game', content: `${d.name}: ${d.message}` }]
-    case 'playerSleep':
-      return [
-        {
-          type: 'sleep',
-          category: 'game',
-          content: d.sleeping ? `${d.name} 入睡了` : `${d.name} 醒来了`,
-        },
-      ]
     case 'statusEvent': {
       const ev = d.event as string | undefined
       if (ev === 'started' && d.startupState !== 'unknown') {
@@ -265,10 +192,6 @@ export function buildNotifications(
         return [{ type: 'save', category: 'server', content: '世界已保存' }]
       }
       return []
-    }
-    case 'weatherUpdate': {
-      const zh = WEATHER_ZH[String(d.weather)] ?? String(d.weather)
-      return [{ type: 'weatherChange', category: 'server', content: `天气变为${zh}` }]
     }
     case 'worldUpgrade': {
       // progress 刻意不产生通知：服务端限流 1 条/秒，做成弹窗会刷屏。

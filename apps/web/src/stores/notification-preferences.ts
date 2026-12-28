@@ -4,15 +4,14 @@ import { notificationPreferencesSchema, type NotificationPreferences } from '@mc
 /**
  * 通知偏好的内存副本（真实来源是服务端偏好台账）。
  *
- * 按「后果」存三档 + 两个附加项，而不是 38 个逐类型开关：写入侧（服务端总线）
- * 用它决定事实的 remind，界面侧只渲染当前值。没有本地持久化，也没有默认值映射表。
+ * 服务端按范围、游戏订阅与后台提醒级别决定写入时的 remind，界面只渲染当前值。
  */
 export type NotificationLevel = NotificationPreferences['level']
 
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   level: 'faults-and-alerts',
   scope: null,
-  playerPresence: 'record',
+  gameEvents: [],
 }
 
 interface NotificationPreferenceState {

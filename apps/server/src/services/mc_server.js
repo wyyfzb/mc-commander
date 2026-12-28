@@ -341,6 +341,12 @@ export class MCServerManager extends EventEmitter {
     instance.on('nameListChanged', (data) =>
       this.emit('instance:nameListChanged', { instanceId: id, ...data }),
     );
+    instance.on('dimensionChange', (data) =>
+      this.emit('instance:dimensionChange', { instanceId: id, ...data }),
+    );
+    instance.on('gameruleChanged', (data) =>
+      this.emit('instance:gameruleChanged', { instanceId: id, ...data }),
+    );
     instance.on('playerDeath', (data) =>
       this.emit('instance:playerDeath', { instanceId: id, ...data }),
     );
@@ -500,9 +506,6 @@ export class MCServerInstance extends EventEmitter {
     this._msmpNotifEndpointWaitedMs = 0;
     // 结构化日志覆盖配置的绝对路径：启动前置阶段解析（版本不达门槛时为 null＝不启用）
     this._structuredLogConfigPath = null;
-    // 死亡事件聚合窗口：团灭等批量场景 5s 内合并为单条事件（防通知风暴）
-    this._deathAggBuffer = [];
-    this._deathAggTimer = null;
     this._restartTimer = null; // 崩溃自动重启定时器
     this._stopOperation = null;
     this._restartOperation = null;
@@ -1611,24 +1614,6 @@ export class MCServerInstance extends EventEmitter {
     });
   }
 
-  /// 死亡事件聚合发射：5s 窗口内单条保持原格式；多条（团灭等批量场景）
-  /// 合并为 { players: [...], count: N } 单条广播，防通知风暴刷屏。
-  /// 窗口内单条 → 前端按原格式解析；多条 → 前端按 players 数组逐条/合并展示。
-  _emitDeathAggregated(playerName, cause, killer) {
-    this._deathAggBuffer.push({ name: playerName, cause, killer });
-    if (this._deathAggTimer) return;
-    this._deathAggTimer = setTimeout(() => {
-      this._deathAggTimer = null;
-      const batch = this._deathAggBuffer;
-      this._deathAggBuffer = [];
-      if (batch.length === 1) {
-        this.emit('playerDeath', batch[0]);
-      } else {
-        this.emit('playerDeath', { players: batch, count: batch.length });
-      }
-    }, 5000);
-  }
-
   /** 性能读数的当前值。拼装与广播分开，是为了让「订阅即补一份」能复用同一份拼装 */
   _performancePayload() {
     // 基于内存中的玩家入睡状态聚合名称列表，供仪表盘卡片显示
@@ -2570,33 +2555,33 @@ export class MCServerInstance extends EventEmitter {
   }
 
   /// 从 MC 官方统计文件读取玩家真实统计（MC 26.1+ 位于 world/players/stats/<uuid>.json）。
-  /// 返回 { deaths, sleepInBed, playTime(tick), leaveGame }，文件缺失/解析失败时返回 null。
-  _loadPlayerRealStats(playerName) {
+  /// 会话计数区分新玩家尚无统计文件与读取失败；后者不能作为零基线。
+  _loadPlayerRealStats(playerName, sessionUuid) {
     try {
-      const uuid = this._getPlayerUuid(playerName);
-      // level-name 服务层兜底校验：非法/越界回退 'world'
+      const uuid = sessionUuid ?? this._getPlayerUuid(playerName);
       const levelName = this._getSafeLevelName();
-      // 两种 UUID（usercache 的 / 离线派生的）乘两条目录版式：
-      // 26.1+ 在 <level>/players/stats，1.20.5–1.21.10 在 <level>/stats。
-      // 此处曾把两条 UUID 分支各写一遍候选，而离线分支漏了 `stats/` 版式——
-      // 旧版本的离线玩家因此读不到统计。改成两层循环，版式只有一处定义。
-      const uuids = [uuid];
-      const offlineUuid = computeOfflineUuid(playerName);
-      // 无 usercache 记录（Carpet 假人 / usercache 被剪枝）时用离线派生 UUID 兜底
-      if (offlineUuid && offlineUuid !== uuid) uuids.push(offlineUuid);
+      // 详情允许搜索离线档案；计算增量时只能比较同一世界、同一身份的计数。
+      const uuids = sessionUuid ? [uuid] : new Set([uuid, computeOfflineUuid(playerName)]);
+      const worlds = sessionUuid ? [levelName] : new Set([levelName, 'world']);
       const candidates = [];
       for (const id of uuids) {
-        for (const dirName of [levelName, 'world']) {
+        if (!id) continue;
+        for (const dirName of worlds) {
           candidates.push(path.join(this.serverPath, dirName, 'players', 'stats', `${id}.json`));
           candidates.push(path.join(this.serverPath, dirName, 'stats', `${id}.json`));
         }
       }
       for (const statsPath of candidates) {
-        // 兜底防御：候选路径 resolve 后必须位于 serverPath 内，越界丢弃
         if (!isPathContained(this.serverPath, statsPath)) continue;
-        if (!fs.existsSync(statsPath)) continue;
-        const raw = JSON.parse(fs.readFileSync(statsPath, 'utf-8'));
-        const custom = raw?.stats?.['minecraft:custom'] || raw?.['minecraft:custom'] || {};
+        let raw;
+        try {
+          raw = JSON.parse(fs.readFileSync(statsPath, 'utf-8'));
+        } catch (error) {
+          if (error.code === 'ENOENT') continue;
+          return null;
+        }
+        const custom = raw?.stats?.['minecraft:custom'] ?? raw?.['minecraft:custom'];
+        if (!custom || typeof custom !== 'object') return null;
         return {
           deaths: custom['minecraft:deaths'] ?? null,
           sleepInBed: custom['minecraft:sleep_in_bed'] ?? null,
@@ -2604,6 +2589,7 @@ export class MCServerInstance extends EventEmitter {
           leaveGame: custom['minecraft:leave_game'] ?? null,
         };
       }
+      if (sessionUuid) return { deaths: 0 };
     } catch {}
     return null;
   }
