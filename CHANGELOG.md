@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/wyyfzb/mc-commander/compare/v0.19.1...v0.20.0) (2026-12-28)
+
+
+### Features
+
+* **notifications:** 采集 Minecraft 游戏事件，支持游戏动态与独立订阅 ([#766](https://github.com/wyyfzb/mc-commander/issues/766)) ([8f78169](https://github.com/wyyfzb/mc-commander/commit/8f7816985c239901d687d6003b5f54756c7b2223))
+
 ## [0.19.1](https://github.com/wyyfzb/mc-commander/compare/v0.19.0...v0.19.1) (2026-12-19)
 
 
