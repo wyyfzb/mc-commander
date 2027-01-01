@@ -807,6 +807,7 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
     it('写管道失败不能返回已投递，需要游戏回执时不能走管道', async () => {
       const instance = createRconInstance();
       instance.properties = {};
+      instance._weather = 'clear';
       const write = instance.process.stdin.write.mockImplementation((_, done) =>
         done(new Error('EPIPE')),
       );
@@ -816,6 +817,24 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
         code: 50302,
       });
       expect(write).toHaveBeenCalledTimes(1);
+    });
+
+    it('没有控制台回声时用游戏回执同步时钟和天气，重复日志不重复广播', async () => {
+      const instance = createRconInstance();
+      const weather = vi.fn();
+      const performance = vi.fn();
+      instance.on('weatherUpdate', weather);
+      instance.on('performanceUpdate', performance);
+      const thunder = 'Set the weather to rain and thunder';
+      const noon = 'Set minecraft:overworld to time marker minecraft:noon';
+      vi.spyOn(instance, '_rconSend').mockResolvedValueOnce(thunder).mockResolvedValueOnce(noon);
+      await instance.sendCommand('weather thunder', { requireResponse: true });
+      await instance.sendCommand('time set noon', { requireResponse: true });
+      expect(weather).toHaveBeenCalledWith({ weather: 'thunder' });
+      expect(performance).toHaveBeenCalledWith(expect.objectContaining({ worldTime: 6000 }));
+      instance._parseOutput(`[Rcon: ${thunder}]\n[Rcon: ${noon}]`);
+      expect(weather).toHaveBeenCalledTimes(1);
+      expect(performance).toHaveBeenCalledTimes(1);
     });
 
     it('RCON 已写入但没有收到回执时不改用 stdin 重发', async () => {

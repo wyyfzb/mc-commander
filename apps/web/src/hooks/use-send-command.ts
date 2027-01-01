@@ -26,7 +26,7 @@ export function useSendCommand() {
     }: {
       id: string
       command: string
-      onResponse?: () => void
+      onResponse?: () => void | Promise<void>
     }) =>
       onResponse
         ? apiSendCommand(config, id, command, undefined, { requireResponse: true })
@@ -37,19 +37,19 @@ export function useSendCommand() {
     onSuccess: (response, { id, onResponse }) => {
       const text = commandResponseText(response)
       pushEntry(id, text, 'stdout')
-      if (response !== null && useServerStore.getState().instanceId === id) onResponse?.()
+      if (response !== null && useServerStore.getState().instanceId === id) return onResponse?.()
     },
     onError: (err) => {
       toast.error(`命令发送失败：${getFriendlyErrorText(err)}`)
     },
   })
 
-  const send = (command: string, onResponse?: () => void) => {
+  const send = (command: string, onResponse?: () => void | Promise<void>) => {
     const trimmed = command.trim()
     if (!trimmed || !isRunning || !instanceId) return false
     mutation.mutate({ id: instanceId, command: trimmed, onResponse })
     return true
   }
 
-  return { send, isRunning, sending: mutation.isPending }
+  return { send, isRunning, sending: mutation.isPending, failed: mutation.isError }
 }

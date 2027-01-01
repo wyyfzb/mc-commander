@@ -33,7 +33,7 @@ export function _startStatsCollection() {
   this._schedulePlayerStats();
   // 定期采集世界状态（时间/天气），实现自然变化的实时同步（每 10 秒一次）。
   // 用递归 setTimeout 串行化：_collectWorldState 是 async 且内部串行 await
-  // 多条 RCON 查询（时间三级 fallback 链 + 天数查询，单轮最多 6 条），
+  // 多条 RCON 查询（昼夜时间、兼容查询与世界年龄），
   // setInterval 不等待回调结束，RCON 卡顿时会多轮采集重叠并发压向服务器。
   // 首轮立即执行（避免启动后 10 秒内无数据），完成后自续链。
   const worldStateEpoch = this._worldStateEpoch;
@@ -325,12 +325,7 @@ export async function _collectMspt() {
   this._emitPerformance();
 }
 
-/// 定期采集世界状态（时间、天气），实现自然变化的实时同步。
-/// 每 10 秒执行一次：
-///   - 通过 RCON 查询 time query daytime（兼容旧版和 MC 26.1+ 新格式）
-///   - 通过 RCON 查询 time query gametime 计算世界天数
-///   - 从 level.dat 读取天气状态（自然天气变化不会产生日志，必须轮询）
-/// 任何值变化时推送 performanceUpdate / weatherUpdate 事件给前端。
+// 昼夜时间和世界年龄来自独立的 RCON 查询；自然天气没有控制台日志，只能从存档获取。
 export async function _collectWorldState() {
   // 接管实例仅走 RCON 查询（无管道依赖），与常规实例同语义
   if ((!this.process && !this.adopted) || !this.isRunning) return;
@@ -338,32 +333,24 @@ export async function _collectWorldState() {
   const epoch = this._worldStateEpoch;
   let changed = false;
 
-  // 1. 通过 RCON 查询世界时间 (0-24000) 与世界天数，兼容新旧 MC 版本。
-  //    - MC 26.2+: time query minecraft:day 返回 timeline 当前循环内 tick，
-  //      time set 后能正确反映（gametime 是总 tick，不会随 time set 变化，
-  //      不能用于计算当前时间）
-  //    - 旧版: time query daytime 返回 0-24000
+  // 昼夜与天数分两条命令查询，后者等待期间可能有更新的调时回执。
   if (this.isRconConnected) {
-    try {
-      const timeState = await this._queryWorldTime();
-      if (epoch !== this._worldStateEpoch) return;
-      if (timeState) {
-        if (timeState.time != null && timeState.time !== this._worldTime) {
-          this._worldTime = timeState.time;
-          changed = true;
-        }
-        if (timeState.day != null && timeState.day !== this._worldDay) {
-          this._worldDay = timeState.day;
-          changed = true;
-        }
-      }
-    } catch {}
+    const before = this._worldTime;
+    const sample = await this._queryWorldTime().catch(() => null);
+    if (epoch !== this._worldStateEpoch) return;
+    const time = sample?.time ?? null;
+    const day = sample?.day ?? null;
+    if (this._worldTime === before && time !== before) {
+      this._worldTime = time;
+      changed = true;
+    }
+    if (day !== this._worldDay) {
+      this._worldDay = day;
+      changed = true;
+    }
   }
 
-  // 2. 从 level.dat 读取天气状态（不依赖 RCON）
-  //    自然天气变化不会产生控制台日志，只能通过轮询 level.dat 同步。
-  //    level.dat 在服务器存档时更新，默认存档间隔 5 分钟，可接受。
-  if (epoch !== this._worldStateEpoch) return;
+  // 26.x 读取 weather.dat，旧版读取 level.dat。
   const newWeather = this._readWeatherFromLevelDat();
   // 存档可能比命令回执晚数分钟；相同的旧快照不能覆盖已观察到的实时变化。
   if (newWeather && newWeather !== this._savedWeather) {
@@ -375,23 +362,10 @@ export async function _collectWorldState() {
     }
   }
 
-  // 4. 状态有变化时推送 performanceUpdate（含 worldTime/worldDay）
-  if (changed) {
-    this._emitPerformance();
-  }
+  if (changed) this._emitPerformance();
 }
 
-/// 查询世界时间（0-24000 tick）与世界天数，兼容新旧 MC 版本。
-///
-/// 时间来源（会随 time set 变化，是正确的时间来源）：
-/// 1. MC 26.2+：`time query minecraft:day`（返回 timeline 当前循环内 tick）
-/// 2. 旧版：`time query daytime`（返回 0-24000）
-/// 3. 兜底：`time query gametime` 总 tick % 24000（gametime 不随 time set 变化）
-///
-/// 天数统一用 `time query gametime` / 24000 计算（gametime 是总 tick，反映真实世界年龄；
-/// MC 26.2 的 `minecraft:day repetition` 不表示真实天数，不能采用）。
-///
-/// 返回 { time, day }，失败返回 null。
+// gametime 是世界年龄，不随 time set 变化，不能推断昼夜时刻。
 export async function _queryWorldTime() {
   // 1. MC 26.2+：timeline 查询
   //    输出: "Timeline minecraft:day is at 13000 tick(s)"
@@ -417,16 +391,8 @@ export async function _queryWorldTime() {
     }
   } catch {}
 
-  // 3. 兜底：time query gametime % 24000
-  try {
-    const gametimeResult = await this._rconSend('time query gametime');
-    const gameMatch = gametimeResult.match(/(\d+)/);
-    if (gameMatch) {
-      const totalTicks = parseInt(gameMatch[1], 10);
-      return { time: totalTicks % 24000, day: Math.floor(totalTicks / 24000) };
-    }
-  } catch {}
-  return null;
+  const day = await this._queryWorldDay();
+  return day == null ? null : { time: null, day };
 }
 
 /// 通过 gametime 计算世界天数（总 tick / 24000）。
@@ -434,7 +400,12 @@ export async function _queryWorldTime() {
 export async function _queryWorldDay() {
   try {
     const gametimeResult = await this._rconSend('time query gametime');
-    const gameMatch = gametimeResult.match(/(\d+)/);
+    // 命令错误也可能带位置数字，只接受原版时间回执。
+    const gameMatch = gametimeResult
+      .trim()
+      .match(
+        /^(?:The (?:game )?time is|(?:Timeline minecraft:gametime|Time query gametime) is at)\s+(\d+)(?:\s+tick\(s\))?$/i,
+      );
     if (gameMatch) return Math.floor(parseInt(gameMatch[1], 10) / 24000);
   } catch {}
   return null;

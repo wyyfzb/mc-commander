@@ -6,6 +6,7 @@ import type {
   SystemStats,
   WsPerformancePayload,
   WsStatusSnapshot,
+  WsWeatherPayload,
 } from '@/api/types'
 
 const STORAGE_KEY = 'mcs-server'
@@ -25,9 +26,30 @@ export interface StatusEvent {
 /** 启停中间态：mutation 发令时置入，WS started/stopped/crash 确认后清除 */
 export type InstancePhase = 'starting' | 'stopping'
 
+type StatusPatch = Partial<InstanceStatus> & { msmpPush?: boolean }
+
+function mergeStatus(status: InstanceStatus, { msmpPush, ...patch }: StatusPatch): InstanceStatus {
+  return {
+    ...status,
+    ...patch,
+    capabilities: msmpPush == null ? status.capabilities : { ...status.capabilities, msmpPush },
+  }
+}
+
+// 只保留本次详情请求发出后到达的字段；完整响应落地前不能凭推送拼造实例。
+function pushStatus(state: ServerState, patch: StatusPatch) {
+  if (!state.instanceId) return state
+  return {
+    status: state.status && mergeStatus(state.status, patch),
+    duringRead: state.duringRead && { ...state.duringRead, ...patch },
+  }
+}
+
 interface ServerState {
   /** 当前服务器全量状态（GET /instances/:id） */
   status: InstanceStatus | null
+  duringRead: StatusPatch | null
+  beginStatusRead: (id: string) => void
   /** 云服务器系统资源 */
   systemStats: SystemStats | null
   /** 当前订阅服务器 id */
@@ -54,6 +76,8 @@ interface ServerState {
   applyWsSnapshot: (instanceId: string, snapshot: WsStatusSnapshot) => void
   /** performanceUpdate：合并局部字段 + 记状态跃迁 */
   applyWsPerformance: (payload: WsPerformancePayload) => void
+  /** weatherUpdate：合并天气读数（命令日志、存档轮询与订阅快照都会推） */
+  applyWsWeather: (payload: WsWeatherPayload) => void
   /** status 事件（started/stopped/...）：记录跃迁供消费端触发全量刷新 */
   applyWsStatusEvent: (event: StatusEvent['event']) => void
 }
@@ -70,14 +94,28 @@ export const useServerStore = create<ServerState>()(
       lastStatusEvent: null,
       phase: {},
 
-      // 同一轮提交中，列表校正选择可能先于旧服务器的详情 effect。
-      setStatus: (status) => set((s) => (status && status.id !== s.instanceId ? s : { status })),
+      duringRead: null,
+      beginStatusRead: (id) => set((s) => (s.instanceId === id ? { duringRead: {} } : s)),
+      setStatus: (status) =>
+        set((s) => {
+          if (status && status.id !== s.instanceId) return s
+          return {
+            status: status && s.duringRead ? mergeStatus(status, s.duringRead) : status,
+            duringRead: null,
+          }
+        }),
       setSystemStats: (systemStats) => set({ systemStats }),
       setInstanceId: (instanceId) =>
         set((s) =>
           s.instanceId === instanceId && !s.pendingInstanceId
             ? s
-            : { instanceId, pendingInstanceId: null, status: null, lastStatusEvent: null },
+            : {
+                instanceId,
+                pendingInstanceId: null,
+                status: null,
+                duringRead: null,
+                lastStatusEvent: null,
+              },
         ),
       setSocketConnected: (socketConnected) => set({ socketConnected }),
       setHasConnectedOnce: (hasConnectedOnce) => set({ hasConnectedOnce }),
@@ -95,40 +133,22 @@ export const useServerStore = create<ServerState>()(
 
       applyWsSnapshot: (instanceId, snapshot) =>
         set((s) => {
-          if (s.instanceId !== instanceId) return {}
-          return {
-            status: s.status
-              ? {
-                  ...s.status,
-                  isRunning: snapshot.isRunning,
-                  startupState: snapshot.startupState,
-                  tps: snapshot.tps,
-                  mspt: snapshot.isRunning && snapshot.startupState === 'ready' ? s.status.mspt : 0,
-                  players: snapshot.players,
-                  playerCount: snapshot.players.length,
-                }
-              : null,
-          }
+          if (s.instanceId !== instanceId) return s
+          return pushStatus(s, {
+            isRunning: snapshot.isRunning,
+            startupState: snapshot.startupState,
+            tps: snapshot.tps,
+            ...(!snapshot.isRunning || snapshot.startupState !== 'ready' ? { mspt: 0 } : {}),
+            players: snapshot.players,
+            playerCount: snapshot.players.length,
+            ...(snapshot.msmpPush != null && { msmpPush: snapshot.msmpPush }),
+          })
         }),
 
-      applyWsPerformance: (payload) =>
-        set((s) => {
-          if (!s.status) return {}
-          return {
-            status: {
-              ...s.status,
-              cpuUsage: payload.cpu,
-              memoryUsage: payload.memory,
-              tps: payload.tps,
-              mspt: payload.mspt,
-              worldTime: payload.worldTime,
-              worldDay: payload.worldDay,
-              sleepingPlayers: payload.sleepingPlayers,
-              sleepingPlayerNames: payload.sleepingPlayerNames,
-              awakePlayerNames: payload.awakePlayerNames,
-            },
-          }
-        }),
+      applyWsPerformance: ({ cpu, memory, ...readings }) =>
+        set((s) => pushStatus(s, { ...readings, cpuUsage: cpu, memoryUsage: memory })),
+
+      applyWsWeather: ({ weather }) => set((s) => pushStatus(s, { weather })),
 
       applyWsStatusEvent: (event) => set({ lastStatusEvent: { event, timestamp: Date.now() } }),
     }),

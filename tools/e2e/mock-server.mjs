@@ -441,6 +441,10 @@ function instanceView(req) {
       sleepingPlayers: 0,
     }
   }
+  // 订阅快照和 HTTP 详情可以任意先到，两条通道必须使用同一组读数。
+  const performance = req?.headers?.['x-mock-instance-performance']
+  if (performance === 'lag') return { ...instance, reachability: 'blocked', tps: 12.7 }
+  if (performance === 'mspt-only') return { ...instance, mspt: 0.4, tps: null }
   return instance
 }
 

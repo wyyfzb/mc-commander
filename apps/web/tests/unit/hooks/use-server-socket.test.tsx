@@ -17,6 +17,7 @@ import { useWorldUpgradeProgressStore } from '@/stores/world-upgrade-progress'
 import { queryKeys } from '@/api/queries'
 import type { WebSocketLike, WebSocketCtor } from '@/api/ws'
 import type { NotificationItem } from '@mc-commander/schemas'
+import { mockInstanceStatus } from '@tests/support/handlers'
 
 const apiGetNotificationsMock = vi.hoisted(() => vi.fn())
 vi.mock('@/api/notifications', () => ({
@@ -1292,5 +1293,32 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     expect(wrapper.qc.getQueryState([...queryKeys.players('i-1'), 'bans'])?.isInvalidated).toBe(
       true,
     )
+  })
+
+  it('weatherUpdate：就地合并当前实例的天气读数', async () => {
+    useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
+    useAuthStore.setState({ session: makeSession('token-weather') })
+    useServerStore.setState({
+      instanceId: 'i-1',
+      status: { ...mockInstanceStatus, id: 'i-1', weather: 'clear' },
+    })
+
+    renderHook(() => useServerSocket('i-1'), { wrapper: createWrapper() })
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1))
+    const ws = FakeWebSocket.instances[0]!
+    act(() => {
+      openAndAuth(ws)
+    })
+    await flushMicrotasks()
+
+    act(() => {
+      ws.receive({
+        type: 'weatherUpdate',
+        instanceId: 'i-1',
+        data: { weather: 'rain' },
+      })
+    })
+    expect(useServerStore.getState().status?.weather).toBe('rain')
+    useServerStore.setState({ status: null, instanceId: null })
   })
 })

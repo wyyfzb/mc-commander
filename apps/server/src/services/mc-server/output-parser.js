@@ -95,6 +95,37 @@ export function normalizeLogText(text) {
     .join('\n');
 }
 
+const TIME_MARKERS = new Map([
+  ['day', 1000],
+  ['noon', 6000],
+  ['night', 13000],
+  ['midnight', 18000],
+]);
+
+// RCON 回执和控制台回声可能同时到达，也可能只收到其中一种。
+export function _applyWorldFeedback(feedback) {
+  const time =
+    feedback.match(/^Set the time to (\d+)$/i) ??
+    feedback.match(/^Set minecraft:overworld to (\d+) tick\(s\)$/i);
+  const marker = feedback.match(/^Set minecraft:overworld to time marker minecraft:(\w+)$/);
+  const tick = time ? Number(time[1]) % 24000 : TIME_MARKERS.get(marker?.[1]);
+  if (tick != null && tick !== this._worldTime) {
+    this._worldTime = tick;
+    this._emitPerformance();
+  }
+
+  const weather = feedback.match(
+    /^(?:Changing to (clear|rainy|thundering) weather|Set the weather to (clear|rain|(?:rain (?:&|and) )?thunder))$/i,
+  );
+  if (!weather) return;
+  const value = (weather[1] ?? weather[2]).toLowerCase();
+  const next = value.includes('thunder') ? 'thunder' : value.startsWith('rain') ? 'rain' : 'clear';
+  this._savedWeather ??= this._weather;
+  if (next === this._weather) return;
+  this._weather = next;
+  this.emit('weatherUpdate', { weather: next });
+}
+
 export function _parseOutput(text) {
   const lines = text.split('\n').filter((l) => l.trim());
 
@@ -231,48 +262,12 @@ export function _parseOutput(text) {
       }
     }
 
-    // ── 时间变化日志解析 ──
-    // 旧版 MC 日志格式: "Set the time to 1000" (玩家/控制台执行 /time set 时输出)
-    // MC 26.1+ 日志格式: "Set the time to 1000" 仍可能输出，但 Time Marker 设置可能无数字
-    // 兜底匹配：解析包含 "Set the time to <number>" 的日志行
-    const timeLogMatch = feedback.match(/^Set the time to (\d+)$/i);
-    if (timeLogMatch) {
-      this._worldTime = parseInt(timeLogMatch[1], 10) % 24000;
-      this._emitPerformance();
-    }
+    this._applyWorldFeedback(feedback);
 
     if (/^Done \(\d+(?:\.\d+)?s\)! For help, type "help"(?: or "\?")?$/.test(body.trim())) {
       // 接管续读可能从轮转文件头补读，不能用文件里的 Done 证明当前进程就绪。
       if (this.process && !this.adopted) this._markStartupReady();
     }
-
-    // ── 天气变化日志解析 ──
-    // MC 日志格式: "Changing to clear/rainy/thundering weather" 或 "Set the weather to clear/rain/thunder"
-    // 注意：仅命令触发的天气变化会输出日志；自然天气变化无日志，依赖 _collectWorldState 轮询 level.dat
-    const weather = feedback.match(
-      /^(?:Changing to (clear|rainy|thundering) weather|Set the weather to (clear|rain|thunder))$/i,
-    );
-    if (weather) {
-      const value = (weather[1] ?? weather[2]).toLowerCase();
-      const next = value.startsWith('thunder')
-        ? 'thunder'
-        : value.startsWith('rain')
-          ? 'rain'
-          : 'clear';
-      if (!this._savedWeather) this._savedWeather = this._weather;
-      if (next !== this._weather) {
-        this._weather = next;
-        this.emit('weatherUpdate', { weather: next });
-      }
-    }
-    // ── 玩家睡觉日志解析 ──
-    // 注意：Vanilla MC 不输出 "has gone to sleep" 日志，入睡计数依赖 RCON 轮询
-    // _collectPlayerStats 每 5 秒查询 SleepTimer 并更新 _sleepingPlayers，此处不再累加
-    // Paper 服务器: "Player has gone to sleep" / Vanilla: 无直接日志
-    // 睡觉跳过夜晚时天气会恢复晴天（已被上面的天气解析覆盖）
-
-    // ── 玩家离开时减少入睡计数 ──
-    // (在 leaveMatch 处理块中已处理)
   }
 }
 

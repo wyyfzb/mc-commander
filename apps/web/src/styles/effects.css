@@ -38,6 +38,14 @@
 
 .animate-mcs-fade-up { animation: mcs-fade-up var(--mcs-motion-slow) var(--mcs-ease-out) both; }
 
+/* 图标切换的一次性反馈（天气/时段变化时重新挂载） */
+@keyframes mcs-icon-swap {
+  from { opacity: 0; transform: scale(0.75); }
+  to { opacity: 1; transform: none; }
+}
+
+.animate-mcs-icon-swap { animation: mcs-icon-swap var(--mcs-motion-base) var(--mcs-ease-snappy) both; }
+
 /* 网格 stagger：40ms 步进，≤6 档（配 animate-mcs-fade-up 使用）；
    末档总时长 240+450=690ms，压住「入场编排 ≤700ms」的体感上限 */
 .mcs-delay-1 { animation-delay: 40ms; }
@@ -77,6 +85,38 @@
 .light .mcs-grain::after { opacity: 0.035; }
 
 /* ── 卡片层手法 ── */
+
+/* 场景底部收边：把插画底边融进卡片承托面，避免场景与控制区硬切 */
+.mcs-scene-fade {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 0.75rem;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--mcs-bg-muted));
+}
+
+/* 时段滑块底部的流逝进度：轨道常驻，填充随 --seg-progress 推进 */
+.mcs-segmented-thumb-progress { overflow: hidden; }
+.mcs-segmented-thumb-progress::before,
+.mcs-segmented-thumb-progress::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  height: 2px;
+}
+.mcs-segmented-thumb-progress::before {
+  right: 0;
+  left: 0;
+  background: color-mix(in oklch, var(--mcs-accent-fg) 26%, transparent);
+}
+.mcs-segmented-thumb-progress::after {
+  left: 0;
+  width: var(--seg-progress, 0%);
+  background: var(--mcs-accent-fg);
+  transition: width var(--mcs-motion-fast) linear;
+}
 
 /* 顶部受光线：1px 渐变高光自左右边缘向中央增强（hero 卡强调用，避开圆角区） */
 .mcs-edge-top::before {

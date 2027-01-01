@@ -3,7 +3,7 @@
  * - 调度链：串行化递归 setTimeout + 代际 epoch 防双链（fake timers 推钟）
  * - 系统采集：/proc fixture 驱动差分 CPU 计算 + win32 PowerShell 分支 + ps 兜底
  * - MSPT：tick query 主路径 + TPS 回退（真实 isRconConnected getter 链路）
- * - 世界状态：三级时间 fallback 链 + weather.dat 真实 NBT fixture
+ * - 世界状态：昼夜查询、独立天数查询与 weather.dat 真实 NBT 夹具
  * - 玩家采集：RCON 响应解析 / 入睡事件 / 计数聚合 / 错误隔离
  * RCON 为外部 IO 边界（单测无法直连真实服务器），按既有范式在实例边界 stub，
  * 解析/聚合/事件广播全为真实行为断言；数据全部为虚构占位（Steve/Alex/1.2.3.4）。
@@ -752,7 +752,7 @@ describe('_collectMspt：tick query 主路径与 TPS 回退（真实 isRconConne
   });
 });
 
-describe('_queryWorldTime / _queryWorldDay：三级时间来源 fallback 链', () => {
+describe('_queryWorldTime / _queryWorldDay：昼夜时刻与世界年龄分别取数', () => {
   it('MC 26.2+ timeline 命中：minecraft:day 提供时间 + gametime 推算天数', async () => {
     const inst = makeBareInstance();
     stubRconSend(inst, (cmd) => {
@@ -775,16 +775,22 @@ describe('_queryWorldTime / _queryWorldDay：三级时间来源 fallback 链', (
     await expect(inst._queryWorldTime()).resolves.toEqual({ time: 6500, day: null });
   });
 
-  it('前两级均无匹配回退 gametime：% 24000 取当日时间、/ 24000 取天数', async () => {
+  it('命令错误中的位置数字不是世界天数', async () => {
+    const inst = makeBareInstance();
+    stubRconSend(inst, () => 'Unknown or incomplete command, see below for error at position 5');
+    await expect(inst._queryWorldDay()).resolves.toBeNull();
+  });
+
+  it('昼夜时间未知时，gametime 只能提供世界天数', async () => {
     const inst = makeBareInstance();
     stubRconSend(inst, (cmd) => {
       if (cmd === 'time query gametime') return 'Time query gametime is at 55000 tick(s)';
       return 'no match';
     });
-    await expect(inst._queryWorldTime()).resolves.toEqual({ time: 7000, day: 2 });
+    await expect(inst._queryWorldTime()).resolves.toEqual({ time: null, day: 2 });
   });
 
-  it('三级全部失败返回 null；_queryWorldDay 独立调用解析 gametime 天数', async () => {
+  it('两个读数均缺失时返回 null；_queryWorldDay 独立调用解析 gametime 天数', async () => {
     const inst = makeBareInstance();
     stubRconSend(inst, () => 'nothing matches');
     await expect(inst._queryWorldTime()).resolves.toBeNull();
@@ -846,6 +852,24 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
       { weather: 'thunder', source: 'save', baseline: false },
     ]);
     expect(perf).toHaveLength(1);
+  });
+
+  it('只有世界年龄时清除失效的昼夜读数，查询期间的调时回执优先于过期采样', async () => {
+    const inst = makeBareInstance();
+    vi.spyOn(inst, 'isRconConnected', 'get').mockReturnValue(true);
+    inst._worldTime = 5900;
+    inst._worldDay = 2;
+    const perf = collectPerf(inst);
+    vi.spyOn(inst, '_queryWorldTime')
+      .mockResolvedValueOnce({ time: null, day: 2 })
+      .mockImplementationOnce(async () => {
+        inst._parseOutput('Set the time to 12000');
+        return { time: 5999, day: 2 };
+      });
+    await inst._collectWorldState();
+    expect(perf.at(-1)?.worldTime).toBeNull();
+    await inst._collectWorldState();
+    expect(inst._worldTime).toBe(12000);
   });
 
   it('仅天数变化也触发广播；时间查询异常被吞不影响天气读取', async () => {

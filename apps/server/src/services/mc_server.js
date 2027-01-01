@@ -520,7 +520,7 @@ export class MCServerInstance extends EventEmitter {
     this.autoStart = autoStart === true; // 面板重启后自动恢复（DB 持久化，默认关）
     this._lastSaveTime = null; // 真实存档时刻（来自 "Saved the game" 日志）
     // 仪表盘扩展状态
-    this._weather = 'clear'; // clear / rain / thunder
+    this._weather = null;
     this._worldTime = null; // 0-24000 ticks
     this._worldDay = null; // MC 世界天数
     this._sleepingPlayers = 0; // 入睡玩家数
@@ -1531,6 +1531,9 @@ export class MCServerInstance extends EventEmitter {
             const err = new AppError(ErrorCodes.COMMAND_REJECTED, `命令执行失败: ${failure}`);
             err.isCommandExecutionError = true;
             throw err;
+          }
+          if (sameRun() && /^(?:minecraft:)?(?:weather|time set)\s/i.test(command)) {
+            this._applyWorldFeedback(response.trim());
           }
           success = true;
           return response;

@@ -212,6 +212,25 @@ describe('applyWsPerformance（性能字段合并）', () => {
   })
 })
 
+describe('applyWsWeather（天气读数合并）', () => {
+  it('status 为 null：早退不产生状态', () => {
+    useServerStore.getState().applyWsWeather({ weather: 'rain' })
+    expect(useServerStore.getState().status).toBeNull()
+  })
+
+  it('只更新天气，其余状态字段保留', () => {
+    const { setInstanceId, setStatus, applyWsWeather } = useServerStore.getState()
+    setInstanceId('demo')
+    setStatus(makeStatus({ weather: 'clear' }))
+    applyWsWeather({ weather: 'thunder' })
+
+    const s = useServerStore.getState().status
+    expect(s?.weather).toBe('thunder')
+    expect(s?.worldTime).toBe(mockInstanceStatus.worldTime)
+    expect(s?.name).toBe(mockInstanceStatus.name)
+  })
+})
+
 describe('applyWsStatusEvent（状态跃迁记录）', () => {
   it('记录事件类型与时间戳', () => {
     const before = Date.now()

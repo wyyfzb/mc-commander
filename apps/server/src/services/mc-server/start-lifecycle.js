@@ -266,9 +266,8 @@ export function _initializeRuntimeState() {
   this._stdoutRemainder = '';
   this._stderrRemainder = '';
   // 服务器启动时从 level.dat 读取初始天气状态和世界出生点
-  const initialWeather = this._readWeatherFromLevelDat();
-  if (initialWeather) {
-    this._weather = initialWeather;
+  this._weather = this._readWeatherFromLevelDat();
+  if (this._weather) {
     logger.info(`[${this.id}] Weather initialized from level.dat: ${this._weather}`);
   }
   this._readWorldSpawnFromLevelDat();

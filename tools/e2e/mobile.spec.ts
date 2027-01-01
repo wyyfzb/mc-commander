@@ -229,6 +229,48 @@ test.describe('桌面端回归（B1 响应式不改桌面）', () => {
 test.describe('仪表盘右栏面板窄屏可达', () => {
   test.use({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' })
 
+  test('MC 时钟：内容宽 319/320px 切档时四个时段不挤压，宽景也保留天体轮廓', async ({ page }) => {
+    await setupConnection(page)
+    await page.goto('/dashboard')
+    const card = page.getByRole('region', { name: 'MC 时钟' })
+    const time = card.getByRole('radiogroup', { name: '时间' })
+    await expect(time.getByRole('radio', { name: '正午' })).toBeChecked()
+    await page.evaluate(() => document.fonts.ready)
+    for (const width of [320, 353, 354, 1100, 1240]) {
+      await page.setViewportSize({ width, height: 1080 })
+      // 侧栏切换和容器重排分帧完成，按同一帧的卡片与轨道实宽判定。
+      await expect
+        .poll(
+          () =>
+            card.evaluate((el) => {
+              const track = el.querySelector('[role="radiogroup"]')!
+              return [el.clientWidth, el.clientWidth - track.getBoundingClientRect().width]
+            }),
+          { message: `视口 ${width}px 的时钟内距` },
+        )
+        .toEqual([width < 768 ? width - 34 : expect.any(Number), width < 354 ? 24 : 32])
+      const sizes = await time.getByRole('radio').evaluateAll((items) =>
+        items.map((item) => ({
+          width: item.clientWidth,
+          height: item.clientHeight,
+          fits: item.scrollWidth <= item.clientWidth,
+        })),
+      )
+      expect(sizes).toHaveLength(4)
+      for (const size of sizes) {
+        expect(size.fits).toBe(true)
+        expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(24)
+      }
+      const inset = await card
+        .locator('.mcs-landscape-sun')
+        .evaluate(
+          (sun) =>
+            sun.getBoundingClientRect().top - sun.closest('svg')!.getBoundingClientRect().top,
+        )
+      expect(inset).toBeGreaterThanOrEqual(0)
+    }
+  })
+
   test('375px：右栏面板三个分区可达且公告区可交互', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/dashboard')
@@ -250,30 +292,41 @@ test.describe('仪表盘右栏面板窄屏可达', () => {
     expect(asideBox!.height).toBeGreaterThan(100)
 
     // 三个分区在 375 下各自成块
-    const titles = ['MC 时钟 · 世界控制', '最近备份', '公告发送']
+    const cards = [
+      { label: 'MC 时钟', locator: page.getByRole('region', { name: 'MC 时钟' }) },
+      {
+        label: '最近备份',
+        locator: page
+          .getByRole('heading', { name: '最近备份' })
+          .locator('xpath=ancestor::section[1]'),
+      },
+      {
+        label: '公告发送',
+        locator: page
+          .getByRole('heading', { name: '公告发送' })
+          .locator('xpath=ancestor::section[1]'),
+      },
+    ]
     const heights: number[] = []
-    for (const title of titles) {
-      const heading = page.getByRole('heading', { name: title })
-      await expect(heading).toBeVisible()
-      const card = heading.locator('xpath=ancestor::section[1]')
+    for (const { label, locator: card } of cards) {
+      await expect(card).toBeVisible()
       const box = await card.boundingBox()
-      expect(box, `${title} 分区无 box`).not.toBeNull()
-      expect(box!.height, `${title} 分区高度`).toBeGreaterThan(0)
+      expect(box, `${label} 分区无 box`).not.toBeNull()
+      expect(box!.height, `${label} 分区高度`).toBeGreaterThan(0)
       heights.push(box!.height)
     }
     // 三个分区都成块（不只是最后一个把行撑开）
     for (const h of heights) expect(h).toBeGreaterThan(100)
 
     // 真正可达：逐区滚到视野内并断言与视口有实际相交面积（裁剪掉时相交≈0）
-    for (const title of titles) {
-      const card = page.getByRole('heading', { name: title }).locator('xpath=ancestor::section[1]')
+    for (const { label, locator: card } of cards) {
       await card.scrollIntoViewIfNeeded()
-      await expect(card, `${title} 分区未进入视口`).toBeInViewport({ ratio: 0.5 })
+      await expect(card, `${label} 分区未进入视口`).toBeInViewport({ ratio: 0.5 })
       const visible = await card.evaluate((el) => {
         const r = el.getBoundingClientRect()
         return Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0)
       })
-      expect(visible, `${title} 视口内可见高度`).toBeGreaterThan(0)
+      expect(visible, `${label} 视口内可见高度`).toBeGreaterThan(0)
     }
 
     // 滚动到公告区：真正够得到并可用（塌陷时 #announcement-input 滚不出来）
@@ -305,7 +358,7 @@ test('1440×600：滚轮能在仪表盘右栏滚到公告输入', async ({ page 
   await setupConnection(page)
   await page.goto('/dashboard')
   const aside = page.getByTestId('dashboard-aside')
-  const clock = aside.getByRole('heading', { name: 'MC 时钟 · 世界控制' })
+  const clock = aside.getByRole('region', { name: 'MC 时钟' })
   const input = aside.getByLabel('公告内容')
   await expect(clock).toBeInViewport()
   await expect(aside.getByRole('heading', { name: '最近备份' })).toBeVisible()

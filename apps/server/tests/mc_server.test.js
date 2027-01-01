@@ -1119,6 +1119,27 @@ describe('MCServerManager', () => {
   });
 
   describe('MCServerInstance - 天气状态读取', () => {
+    it('缺少天气字段不能认定为晴天', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-weather-'));
+      const instance = manager.createInstance({
+        id: 'weather-missing',
+        name: 'Weather',
+        jarFile: 'server.jar',
+        serverPath: tmpDir,
+      });
+      try {
+        expect(instance.toStatus().weather).toBeNull();
+        writeNbtFile(path.join(tmpDir, 'world', 'level.dat'), {
+          type: 'compound',
+          name: '',
+          value: { Data: { type: 'compound', value: {} } },
+        });
+        expect(instance._readWeatherFromLevelDat()).toBeNull();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
     it('从真实字段 raining/thundering 读取下雨状态', () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-weather-'));
       writeNbtFile(path.join(tmpDir, 'world', 'level.dat'), {
@@ -1214,7 +1235,7 @@ describe('MCServerManager', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    it('无天气字段时返回 clear', () => {
+    it('降雨与雷暴标志都关闭时返回 clear', () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-weather-'));
       writeNbtFile(path.join(tmpDir, 'world', 'level.dat'), {
         type: 'compound',
@@ -1223,7 +1244,8 @@ describe('MCServerManager', () => {
           Data: {
             type: 'compound',
             value: {
-              Time: { type: 'long', value: 6000n },
+              raining: { type: 'byte', value: 0 },
+              thundering: { type: 'byte', value: 0 },
             },
           },
         },
@@ -1283,7 +1305,7 @@ describe('MCServerManager', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    it('兜底：minecraft:day 与 daytime 均不可用时用 gametime % 24000', async () => {
+    it('minecraft:day 与 daytime 均不可用时，世界年龄不能代替昼夜时间', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-time-'));
       const instance = manager.createInstance({
         id: 'time-fallback',
@@ -1299,8 +1321,7 @@ describe('MCServerManager', () => {
         .mockResolvedValueOnce('The game time is 50000 tick(s)');
 
       const result = await instance._queryWorldTime();
-      // 50000 % 24000 = 2000，50000 / 24000 = 2
-      expect(result).toEqual({ time: 2000, day: 2 });
+      expect(result).toEqual({ time: null, day: 2 });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 

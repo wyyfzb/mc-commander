@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   instanceStartupStateSchema,
+  wsWeatherPayloadSchema,
   type NotificationItem,
   type WsStatusEventName,
 } from '@mc-commander/schemas'
@@ -57,6 +58,7 @@ export function useServerSocket(instanceId: string | null) {
   const sessionToken = sessionAppliesToPanel(session, baseUrl) ? (session?.token ?? null) : null
   const applyWsSnapshot = useServerStore((s) => s.applyWsSnapshot)
   const applyWsPerformance = useServerStore((s) => s.applyWsPerformance)
+  const applyWsWeather = useServerStore((s) => s.applyWsWeather)
   const applyWsStatusEvent = useServerStore((s) => s.applyWsStatusEvent)
   const setSocketConnected = useServerStore((s) => s.setSocketConnected)
   const setHasConnectedOnce = useServerStore((s) => s.setHasConnectedOnce)
@@ -366,6 +368,7 @@ export function useServerSocket(instanceId: string | null) {
             startupState: currentStartupState,
             players,
             tps,
+            msmpPush: typeof data.msmpPush === 'boolean' ? data.msmpPush : undefined,
           })
           // 推送面连通状态（`capabilities.msmpPush`）也随快照回来：REST 详情是轮询取的，
           // 断连不会让它失效，界面会滞后一个轮询周期才把「实时」翻成「轮询」——期间它在说一件
@@ -548,11 +551,13 @@ export function useServerSocket(instanceId: string | null) {
           clearWorldUpgradeProgress(msg.instanceId)
           break
         }
-        case 'weatherUpdate':
+        case 'weatherUpdate': {
+          const weather = wsWeatherPayloadSchema.safeParse(data)
+          if (weather.success) applyWsWeather(weather.data)
+          break
+        }
         case 'backupSkipped':
-          if (msg.type === 'backupSkipped') {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.backups(msg.instanceId) })
-          }
+          void queryClient.invalidateQueries({ queryKey: queryKeys.backups(msg.instanceId) })
           break
         default:
           break
@@ -593,6 +598,7 @@ export function useServerSocket(instanceId: string | null) {
     baseUrl,
     applyWsSnapshot,
     applyWsPerformance,
+    applyWsWeather,
     applyWsStatusEvent,
     setSocketConnected,
     setHasConnectedOnce,

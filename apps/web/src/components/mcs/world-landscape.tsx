@@ -1,13 +1,30 @@
 import { memo, useId } from 'react'
+import type { WeatherType } from '@/api/types'
 import '@/styles/world-landscape.css'
 
-type World = 'overworld' | 'night' | 'nether' | 'end'
+type World = 'overworld' | 'nether' | 'end'
+export type WorldSky = 'day' | 'noon' | 'evening' | 'midnight'
 
-/** 只作维度和昼夜的线索，实际时间、天气与坐标由宿主以文字表达。 */
-export const WorldLandscape = memo(function WorldLandscape({ world }: { world: World }) {
+/** 维度决定地貌；时段与天气是场景的视觉线索，权威读数仍由宿主文字表达。 */
+export const WorldLandscape = memo(function WorldLandscape({
+  world,
+  sky = 'day',
+  weather,
+}: {
+  world: World
+  sky?: WorldSky
+  weather?: WeatherType | null
+}) {
   const id = useId()
+  const night = sky === 'midnight'
   return (
-    <div aria-hidden className="mcs-landscape" data-world={world}>
+    <div
+      aria-hidden
+      className="mcs-landscape"
+      data-world={world}
+      data-sky={sky}
+      data-weather={weather}
+    >
       <svg
         viewBox="0 0 440 150"
         preserveAspectRatio="xMaxYMid slice"
@@ -27,12 +44,49 @@ export const WorldLandscape = memo(function WorldLandscape({ world }: { world: W
         ) : world === 'end' ? (
           <Islands />
         ) : (
-          <PineLake id={id} night={world === 'night'} />
+          <PineLake id={id} night={night} />
         )}
+        {world === 'overworld' && weather != null && <WeatherLayer />}
       </svg>
     </div>
   )
 })
+
+const RAIN_DROPS = Array.from({ length: 30 }, (_, i) => ({
+  x: (i * 67 + 13) % 440,
+  y: (i * 43 + 7) % 150,
+  length: 4 + (i % 3) * 2,
+}))
+
+function RainPattern() {
+  return (
+    <g stroke="var(--light)" strokeWidth="1" opacity=".55">
+      {RAIN_DROPS.map(({ x, y, length }, i) => (
+        <path key={i} d={`M${x} ${y}l-2 ${length}`} />
+      ))}
+    </g>
+  )
+}
+
+function WeatherLayer() {
+  return (
+    <g>
+      <rect className="mcs-weather-shade" width="440" height="150" fill="var(--weather-shade)" />
+      <g className="mcs-weather-rain">
+        <g className="mcs-weather-rain-fall">
+          <RainPattern />
+          <g transform="translate(0 -150)">
+            <RainPattern />
+          </g>
+        </g>
+      </g>
+      <g className="mcs-weather-lightning">
+        <path fill="var(--light)" d="M352 24h8l-4 14h7l-14 25 4-17h-7z" />
+      </g>
+      <rect className="mcs-weather-flash" width="440" height="150" fill="var(--light)" />
+    </g>
+  )
+}
 
 function PineLake({ id, night }: { id: string; night: boolean }) {
   return (
@@ -51,15 +105,17 @@ function PineLake({ id, night }: { id: string; night: boolean }) {
         </g>
       </defs>
       <g fill="var(--light)">
-        <path opacity=".12" d="M320 34H356V70H320Z" />
-        <path opacity=".28" d="M324 38H352V66H324Z" />
-        <path d="M328 42H348V62H328Z" />
+        <g className="mcs-landscape-sun">
+          <path opacity=".12" d="M320 34H356V70H320Z" />
+          <path opacity=".28" d="M324 38H352V66H324Z" />
+          <path d="M328 42H348V62H328Z" />
+        </g>
         {night ? (
           <path d="M144 22h2v2h-2zM281 12h2v2h-2zM239 34h3v3h-3zM379 19h2v2h-2zM311 28h2v2h-2zM406 41h3v3h-3zM191 40h2v2h-2zM298 56h2v2h-2z" />
         ) : (
           <path
             opacity=".45"
-            d="M105 28h34v-4h19v4h14v3h-67zM229 41h22v-4h19v4h12v3h-53zM340 31h37v3h-37zM183 52h19v3h-19z"
+            d="M105 28h34v-4h19v4h14v3h-67zM229 41h22v-4h19v4h12v3h-53zM366 27h37v3h-37zM183 52h19v3h-19z"
           />
         )}
       </g>

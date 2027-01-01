@@ -12,7 +12,11 @@ const OPTIONS = ['day', 'week', 'month'] as const
 const LABELS: Record<string, string> = { day: '今天', week: '本周', month: '本月' }
 
 /** 受控宿主：模拟真实调用方（外部 state + onChange） */
-function Host({ initial = null as (typeof OPTIONS)[number] | null, onChange = vi.fn() }) {
+function Host({
+  initial = null as (typeof OPTIONS)[number] | null,
+  onChange = vi.fn(),
+  selectOnFocus = true,
+}) {
   const [value, setValue] = useState<(typeof OPTIONS)[number] | null>(initial)
   const { groupProps, itemProps } = useRadioGroup({
     label: '时间范围',
@@ -22,6 +26,7 @@ function Host({ initial = null as (typeof OPTIONS)[number] | null, onChange = vi
       setValue(v)
       onChange(v)
     },
+    selectOnFocus,
   })
   return (
     <div {...groupProps}>
@@ -71,6 +76,43 @@ describe('useRadioGroup', () => {
     expect(week).toHaveAttribute('aria-checked', 'true')
     expect(week).toHaveAttribute('tabindex', '0')
     expect(document.activeElement).toBe(week)
+  })
+
+  it('selectOnFocus=false：方向键只移动焦点，不选中', () => {
+    const onChange = vi.fn()
+    render(<Host initial="day" onChange={onChange} selectOnFocus={false} />)
+    const group = screen.getByRole('radiogroup', { name: '时间范围' })
+    const today = screen.getByRole('radio', { name: '今天' })
+    const week = screen.getByRole('radio', { name: '本周' })
+    today.focus()
+
+    fireEvent.keyDown(group, { key: 'ArrowRight' })
+
+    expect(document.activeElement).toBe(week)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(today).toHaveAttribute('aria-checked', 'true')
+    expect(week).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it.each(['day', null] as const)('手动激活模式从实际焦点连续导航，初值 %s', (initial) => {
+    const onChange = vi.fn()
+    render(<Host initial={initial} onChange={onChange} selectOnFocus={false} />)
+    const today = screen.getByRole('radio', { name: '今天' })
+    const week = screen.getByRole('radio', { name: '本周' })
+    const month = screen.getByRole('radio', { name: '本月' })
+    today.focus()
+    fireEvent.keyDown(today, { key: 'ArrowRight' })
+    expect(week).toHaveFocus()
+    fireEvent.keyDown(week, { key: 'ArrowRight' })
+    expect(month).toHaveFocus()
+    expect(month.tabIndex).toBe(0)
+    expect(today.tabIndex).toBe(-1)
+    fireEvent.keyDown(month, { key: 'ArrowRight' })
+    expect(today).toHaveFocus()
+    fireEvent.keyDown(today, { key: 'End' })
+    fireEvent.keyDown(month, { key: 'ArrowLeft' })
+    expect(week).toHaveFocus()
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it('方向键回绕：末项继续前进回到首项', () => {

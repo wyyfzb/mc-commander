@@ -326,6 +326,15 @@ export function _getLastSaveTime() {
   }
 }
 
+function readWeatherFlags(data) {
+  const rain = data.raining?.value;
+  const thunder = data.thundering?.value;
+  if (thunder === 1 || thunder === true) return 'thunder';
+  if (rain === 1 || rain === true) return 'rain';
+  // 26.x 的 level.dat 不包含天气字段，缺测不能当作两个标志都已关闭。
+  return (rain === 0 || rain === false) && (thunder === 0 || thunder === false) ? 'clear' : null;
+}
+
 /// 从存档文件读取天气状态（NBT 格式），兼容新旧 MC 版本。
 /// MC 26.x   : 天气已从 level.dat 移出，存于 <world>/data/minecraft/weather.dat 的 data 子节点
 /// 旧版      : level.dat 的 Data.raining / Data.thundering
@@ -340,12 +349,7 @@ export function _readWeatherFromLevelDat() {
       const parsed = parseNbtSync(zlib.gunzipSync(fs.readFileSync(weatherPath)));
       const root = parsed?.value || {};
       const data = root.data?.value || root;
-      const isRaining = data.raining?.value === 1 || data.raining?.value === true;
-      const isThundering = data.thundering?.value === 1 || data.thundering?.value === true;
-
-      if (isThundering) return 'thunder';
-      if (isRaining) return 'rain';
-      return 'clear';
+      return readWeatherFlags(data);
     } catch {
       // weather.dat 读取失败，回退旧版 level.dat
     }
@@ -363,12 +367,7 @@ export function _readWeatherFromLevelDat() {
 
     // NBT 结构: { Data: { raining, thundering, clearWeatherTime, rainTime, thunderTime, ... } }
     const data = parsed?.value?.Data?.value || parsed?.value || {};
-    const isRaining = data.raining?.value === 1 || data.raining?.value === true;
-    const isThundering = data.thundering?.value === 1 || data.thundering?.value === true;
-
-    if (isThundering) return 'thunder';
-    if (isRaining) return 'rain';
-    return 'clear';
+    return readWeatherFlags(data);
   } catch {
     // level.dat 读取失败
     return null;

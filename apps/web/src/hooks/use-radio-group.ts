@@ -1,13 +1,21 @@
-import { useCallback, useRef, type KeyboardEvent, type RefCallback } from 'react'
+import {
+  useCallback,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type RefCallback,
+} from 'react'
 import { nextRadioIndex } from '@/lib/radio-group'
 
 /**
  * 自定义单选组（`role="radiogroup"` + `role="radio"`）的接线层。
  * 键盘模型本体在 lib/radio-group.ts（纯函数、可单测），这里只负责接到 DOM：
- * - roving tabindex：组内只有选中项可 Tab 进入；无选中（或值不在清单内）时落首项——
- *   停靠点不能没有，但也不谎报选中
- * - 方向键/Home/End：移动即选中、焦点跟随（ARIA APG radio group 语义）；
- *   无选中时首次方向键落在首项本身（APG「未选中则焦点落在第一个」）
+ * - roving tabindex：Tab 进入时落在选中项，无选中时落首项；组内仅当前停靠点可 Tab 到达。
+ * - 方向键/Home/End：默认移动即选中、焦点跟随（ARIA APG radio group 语义）；
+ *   无选中时首次方向键落在首项本身（APG「未选中则焦点落在第一个」）。
+ *   `selectOnFocus: false` 时只移动焦点、不触发 onChange，选择交给按钮原生激活
+ *   （点击/Enter/Space）——选项本身会发送命令时，方向键不能顺带执行
  * - 与单选组无关的键一律放行（Tab 不能被吞，否则键盘用户被困在组里）
  *
  * 用法：`<div {...groupProps}>` 内每个可选项 `<button {...itemProps(i)} />`；
@@ -30,34 +38,55 @@ interface UseRadioGroupOptions<T> {
   value: T | null
   values: readonly T[]
   onChange: (value: T) => void
+  /** 方向键是否顺带选中；false 时只移动焦点（Enter/Space 或点击才触发选择） */
+  selectOnFocus?: boolean
 }
 
-export function useRadioGroup<T>({ label, value, values, onChange }: UseRadioGroupOptions<T>) {
+export function useRadioGroup<T>({
+  label,
+  value,
+  values,
+  onChange,
+  selectOnFocus = true,
+}: UseRadioGroupOptions<T>) {
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const selectedIndex = values.findIndex((v) => v === value)
-  // 停靠点不能没有：无选中时落首项（不谎报选中）
-  const activeIndex = selectedIndex >= 0 ? selectedIndex : 0
+  const [focused, setFocused] = useState(-1)
+  // 手动激活时焦点和选中值相互独立。离组后 Tab 再次进入才回到选中项。
+  const activeIndex =
+    !selectOnFocus && focused >= 0 && focused < values.length ? focused : Math.max(0, selectedIndex)
+  const onFocus = (event: FocusEvent<HTMLElement>) => {
+    setFocused(itemRefs.current.findIndex((item) => item === event.target))
+  }
+  const onBlur = (event: FocusEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setFocused(-1)
+  }
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLElement>) => {
-      // 无选中：首次方向键的落点是首项本身，不能拿停靠点 0 当起点——
-      // 那样会落到第 2 项，首项只能靠 Home 或反向回绕才够得到（APG：未选中则落在第一个）
       const next =
-        selectedIndex < 0 && values.length > 0 && ARROW_KEYS.has(e.key)
+        selectOnFocus && selectedIndex < 0 && values.length > 0 && ARROW_KEYS.has(e.key)
           ? 0
           : nextRadioIndex(e.key, activeIndex, values.length)
       if (next === null) return
       e.preventDefault()
-      // nextRadioIndex 已保证落点在 [0, values.length)（空组返回 null，上面已拦）
-      onChange(values[next] as T)
+      if (selectOnFocus) {
+        // nextRadioIndex 已保证落点在 [0, values.length)（空组返回 null，上面已拦）
+        onChange(values[next] as T)
+      }
       itemRefs.current[next]?.focus()
     },
-    [selectedIndex, activeIndex, values, onChange],
+    [selectedIndex, activeIndex, values, onChange, selectOnFocus],
   )
 
   return {
-    groupProps: { role: 'radiogroup' as const, 'aria-label': label, onKeyDown },
+    groupProps: {
+      role: 'radiogroup' as const,
+      'aria-label': label,
+      onKeyDown,
+      ...(!selectOnFocus && { onFocus, onBlur }),
+    },
     itemProps: (index: number): RadioGroupItemProps => ({
       role: 'radio',
       'aria-checked': values[index] === value,
