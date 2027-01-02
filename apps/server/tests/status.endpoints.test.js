@@ -701,14 +701,14 @@ describe('Status Routes · 端点缺口收口', () => {
 
       expect(res.status).toBe(200);
       // 内存运行实例字段同步（下次 start() 生效）
-      expect(instance.javaPath).toBeNull();
+      expect(instance.javaPath).toBe('java');
       expect(instance.maxMemory).toBe('8G');
       expect(instance.minMemory).toBe('1G');
       expect(instance.jvmArgs).toEqual(['-Xmx8G']);
       expect(instance.autoRestart).toBe(true);
       expect(InstanceModel.update).toHaveBeenCalledWith(
         's1',
-        expect.objectContaining({ javaPath: null, maxMemory: '8G', minMemory: '1G' }),
+        expect.objectContaining({ javaPath: 'java', maxMemory: '8G', minMemory: '1G' }),
       );
     });
 

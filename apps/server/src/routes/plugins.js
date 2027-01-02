@@ -36,7 +36,6 @@ import {
   installPluginFromMarket,
   checkPluginUpdates,
 } from '../services/market.service.js';
-import config from '../config.js';
 
 /**
  * 插件与模组管理路由（最小闭环 + 上传延伸 + Modrinth 市场延伸）
@@ -131,11 +130,10 @@ function cleanupTmp(file) {
 export function createPluginRoutes(serverManager) {
   const router = Router();
 
-  /// 解析实例并返回其 serverPath（与 upgrade/files 路由同构）
+  // 实例目录由管理器登记，不用请求中的标识推测磁盘位置。
   function requireInstance(id) {
-    const instance = serverManager.getInstance(id);
-    if (!instance) return null;
-    return instance.serverPath || path.join(config.serversDir, id);
+    const serverPath = serverManager.getInstance(id)?.serverPath;
+    return typeof serverPath === 'string' && serverPath.trim() ? serverPath : null;
   }
 
   /**

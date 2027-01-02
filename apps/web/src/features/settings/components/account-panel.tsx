@@ -226,8 +226,8 @@ export function AccountPanel() {
         </div>
         {!sessionApplies && (
           <NoticeBanner variant="warning" icon={TriangleAlert} className="mt-3">
-            当前使用明文 API Key
-            直连。建议退出后使用管理员密码登录（令牌仅存服务端摘要，传输/存储更安全）。
+            当前使用 API Key
+            直连。刷新或关闭页面后需重新输入。若要保持登录，请退出后改用管理员密码登录。
           </NoticeBanner>
         )}
       </SectionCard>
@@ -432,7 +432,7 @@ export function AccountPanel() {
       <SectionCard
         icon={LogOut}
         title="退出登录"
-        description="清除本浏览器保存的全部凭据（登录会话与 API Key），下次访问需重新登录或重新配置连接"
+        description="清除本浏览器的登录会话和当前页面的 API Key，下次访问需重新登录或直连"
       >
         <DangerButton
           type="button"
@@ -471,7 +471,7 @@ export function AccountPanel() {
         open={logoutOpen}
         onOpenChange={setLogoutOpen}
         title="退出登录？"
-        description="将清除本浏览器保存的全部凭据（登录会话与 API Key），下次访问需重新登录或重新配置连接。"
+        description="将清除本浏览器的登录会话和当前页面的 API Key，下次访问需重新登录或直连。"
         confirmText="退出登录"
         danger
         loading={loggingOut}

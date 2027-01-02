@@ -293,11 +293,13 @@ export function InstanceSettingsDialog({
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
 
   /** 启动配置四条是否偏离初始值（不含自动重启——它立即生效，见 savedToastText） */
+  const javaPathTrimmed = javaPath.trim()
+  const javaChanged = (javaPathTrimmed || 'java') !== (initial.javaPath.trim() || 'java')
   const configDirty =
     allocatedMemory !== initial.memory ||
     useAikarFlags !== initial.useAikar ||
     jvmArgsText !== initial.jvmArgsText ||
-    javaPath !== initial.javaPath
+    javaChanged
 
   // 脏状态：弹窗里**任何**一项偏离服务端现值（启动配置 + 自动重启）。
   // 任何一项若不算进来，「拨了开关直接关闭」既不提示、也没人提醒它还没落库
@@ -346,9 +348,8 @@ export function InstanceSettingsDialog({
     if (detail?.startCommand != null && detail.startCommand.trim() !== '') {
       payload.startCommand = null
     }
-    // javaPath 留空或填 java → 不携带（服务端沿用默认）
-    const javaPathTrimmed = javaPath.trim()
-    if (javaPathTrimmed !== '' && javaPathTrimmed !== 'java') {
+    // 不改路径时不重新探测 Java；清空自定义路径需要显式通知服务端恢复默认。
+    if (javaChanged) {
       payload.javaPath = javaPathTrimmed
     }
     /* 自动重启随整包提交：服务端 PUT 立即改内存态，不像内存/JVM 那样要重启才生效。
@@ -523,7 +524,6 @@ export function InstanceSettingsDialog({
                 </p>
               </div>
 
-              {/* Java 路径（可选）：默认 java；服务端 PUT 校验必须为已存在 java 可执行文件 */}
               <div className="flex flex-col gap-1.5">
                 <span className="text-mcs-xs font-medium text-mcs-text-muted">
                   Java 路径（可选）
@@ -536,7 +536,8 @@ export function InstanceSettingsDialog({
                   className={accentFocus}
                 />
                 <p className="text-mcs-xs text-mcs-text-muted">
-                  留空或填 java 使用系统默认；填路径时需为已存在的 java 可执行文件
+                  留空或填 java 使用系统默认；指定路径时，请使用面板可识别的 Java 安装（如 JAVA_HOME
+                  下的启动器）。
                 </p>
               </div>
 

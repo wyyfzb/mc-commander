@@ -479,7 +479,11 @@ function UpdateCheck({ address }: { address: string }) {
                   </Button>
                 }
                 title={`更新面板到 ${confirmTag ?? availableTag}？`}
-                description="更新会重启面板，管理连接会短暂中断。不会主动停止 Minecraft 实例。"
+                description={
+                  config.apiKey
+                    ? '更新会重启面板，管理连接会短暂中断。不会主动停止 Minecraft 实例。请先备份 API Key，重新加载后直连需重填。'
+                    : '更新会重启面板，管理连接会短暂中断。不会主动停止 Minecraft 实例。'
+                }
                 confirmText="更新并重启面板"
                 confirmDisabled={checkingUpdate || confirmTag !== availableTag}
                 warning={

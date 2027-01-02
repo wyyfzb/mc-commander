@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection } from './connection'
 
 /**
  * 设置页 E2E（数据源：同目录 mock-server.mjs，服务器数据为结构占位虚构内容）
@@ -21,16 +22,6 @@ function maybeShot(page: Page, name: string) {
 const APP_VERSION = JSON.parse(
   fs.readFileSync(path.join(E2E_DIR, '..', '..', 'apps', 'web', 'package.json'), 'utf-8'),
 ).version
-
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
-async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-  })
-}
 
 /**
  * 把能力探测切到「API Key 通道关闭」态。
@@ -108,7 +99,7 @@ test.describe('设置页', () => {
     await expect(page.getByText('连接成功')).toBeVisible()
     // 保存
     await page.getByRole('button', { name: '保存连接' }).click()
-    await expect(page.getByText('连接配置已保存')).toBeVisible()
+    await expect(page.getByText('面板地址已保存')).toBeVisible()
     await maybeShot(page, 'settings-connection-dark.png')
   })
 
@@ -123,10 +114,6 @@ test.describe('设置页', () => {
 
   test('连接与外观：登录会话属于别的面板 → 提示改用 API Key，且不把人踢下线', async ({ page }) => {
     await page.addInitScript(() => {
-      localStorage.setItem(
-        'mcs-connection',
-        JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-      )
       // 会话绑定到另一个面板（虚构地址）：本面板用不上它
       localStorage.setItem(
         'mcs-session',
@@ -138,28 +125,31 @@ test.describe('设置页', () => {
         }),
       )
     })
-    await page.goto('/settings/device')
+    await page.goto('/onboarding')
+    const originalSession = await page.evaluate(() => localStorage.getItem('mcs-session'))
+    expect(originalSession).not.toBeNull()
+    await page.getByRole('textbox', { name: 'API Key' }).fill('demo')
+    await page.getByRole('button', { name: '连接并进入面板' }).click()
+    await expect(page).toHaveURL(/\/dashboard/)
+    await page.getByRole('link', { name: '设置', exact: true }).first().click()
     await expect(page.getByText(/当前登录会话属于/)).toBeVisible()
 
-    // 换成本面板地址 + 本面板 Key → 走 API Key 通道测试成功。
-    // 承重：mock 按未知 Bearer 回 40103（见 mock-server.mjs 请求入口），
-    // 故这里必须发面板自己的令牌才能拿到「连接成功」。
-    // 地址同样取当前页 origin（端口随泳道变化，硬编码端口在非默认泳道下假红）
+    // 同一面板的显式地址与留空同源等价；mock 会拒绝其他面板签发的会话。
     await page.getByRole('textbox', { name: '面板地址' }).fill(new URL(page.url()).origin)
-    await page.getByRole('textbox', { name: 'API Key' }).fill('e2e-mock-key-0000000000')
+    await expect(page.getByRole('textbox', { name: 'API Key' })).toHaveValue('demo')
     await page.getByRole('button', { name: '测试连接' }).click()
     await expect(page.getByText('连接成功')).toBeVisible()
     await maybeShot(page, 'settings-connection-foreign-session-dark.png')
 
-    // 应用内常规请求这一路（不经过探测的「不因会话过期跳登录」豁免）也不能被踢：
-    // 整页重载触发应用启动路径的请求（连接表单此时是脏的，in-app 导航会被未保存守卫拦下），
-    // 若把 A 的令牌发出去即被 40103 清会话 + 跳登录页
-    await page.goto('/dashboard')
+    // 通过站内导航触发普通请求，整页重载会丢失只在当前页面生效的直连 Key。
+    await page.getByRole('button', { name: '保存连接' }).click()
+    await expect
+      .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('mcs-connection')!)))
+      .toEqual({ baseUrl: new URL(page.url()).origin })
+    await page.getByRole('link', { name: '仪表盘', exact: true }).first().click()
     await expect(page).toHaveURL(/\/dashboard/)
     await expect(page.getByText('在线玩家').first()).toBeVisible()
-    expect(await page.evaluate(() => localStorage.getItem('mcs-session'))).toContain(
-      'e2e-foreign-session-token',
-    )
+    expect(await page.evaluate(() => localStorage.getItem('mcs-session'))).toBe(originalSession)
   })
 
   test('连接与外观：API Key 通道开启 → 轮换入口可见可点', async ({ page }) => {

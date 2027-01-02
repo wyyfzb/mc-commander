@@ -372,6 +372,33 @@ describe('InstanceSettingsDialog', () => {
     await waitForDetailRefetch()
   })
 
+  it('清空已指定的 Java 路径时显式恢复系统默认，未改动时不重复提交', async () => {
+    renderDialog(detailWith({ javaPath: '/opt/jdk/bin/java' }))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /高级参数/ }))
+    await user.clear(screen.getByLabelText('Java 路径（可选）'))
+    await user.click(screen.getByRole('button', { name: '保存配置' }))
+    await screen.findByText('启动配置已保存，重启服务器后生效')
+    expect(putBodies[0]?.javaPath).toBe('')
+  })
+
+  it.each([
+    ['java', ''],
+    ['/opt/jdk/bin/java', '/opt/jdk/bin/java  '],
+  ])('等效 Java 设置不上传也不提示重启：%s', async (before, after) => {
+    renderDialog(detailWith({ javaPath: before }))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /高级参数/ }))
+    const path = screen.getByLabelText('Java 路径（可选）')
+    await user.clear(path)
+    if (after) await user.type(path, after)
+    await user.click(screen.getByRole('button', { name: '保存配置' }))
+    await waitFor(() => expect(putBodies).toHaveLength(1))
+    expect.soft(putBodies[0]).not.toHaveProperty('javaPath')
+    expect.soft(useRestartPendingStore.getState().pending.alpha).toBeUndefined()
+    expect(await screen.findByText('设置已保存（与之前一致，无需重启）')).toBeInTheDocument()
+  })
+
   it('自定义 javaPath 保存时随载荷提交', async () => {
     renderDialog()
     const user = userEvent.setup()

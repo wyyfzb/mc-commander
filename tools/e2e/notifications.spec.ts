@@ -1,18 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection as setupSession } from './connection'
 
 /**
  * 通知收件箱 E2E（数据源：同目录 mock-server.mjs 的虚构事实）
  * 验收：徽标只计未读提醒 / 默认异常视图 / 全部记录含普通事件 / 水位标读不删记录 / 跨浏览器收敛
  */
 
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
 async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-  })
+  await setupSession(page)
   // mock 按分组隔离构造端点写入的事实：本 spec 只应看到自己的基线数据
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': 'notifications' })
 }

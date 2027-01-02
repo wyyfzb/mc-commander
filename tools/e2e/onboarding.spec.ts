@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection } from './connection'
 
 /**
  * 连接引导 E2E
@@ -17,16 +18,6 @@ function maybeShot(page: Page, name: string) {
 async function clearConnection(page: Page) {
   await page.addInitScript(() => {
     localStorage.removeItem('mcs-connection')
-  })
-}
-
-/** 注入连接配置（mock 假 key） */
-async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
   })
 }
 
@@ -216,22 +207,24 @@ test.describe('onboarding', () => {
       }
     })
     await enter.click()
-    await expect(page.getByRole('alert')).toContainText(/未能保存到此浏览器.*连接并进入面板/)
+    await expect(page.getByRole('alert')).toContainText(
+      /面板地址未能保存到此浏览器.*连接并进入面板/,
+    )
     await expect(page).toHaveURL(/\/onboarding/)
-    await expect(page.getByText('连接配置已保存')).toHaveCount(0)
+    await expect(page.getByText('面板地址已保存')).toHaveCount(0)
     await expect(address).toHaveValue(origin)
     await expect(key).toHaveValue('e2e-mock-key-0000000000')
     await enter.click()
-    await expect(page.getByText('连接配置已保存')).toHaveCount(1)
+    await expect(page.getByText('面板地址已保存')).toHaveCount(1)
     await expect(page).toHaveURL(/\/dashboard/)
-    expect(
-      await page.evaluate(() => JSON.parse(localStorage.getItem('mcs-connection')!).baseUrl),
-    ).toBe(origin)
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mcs-connection')!))).toEqual({
+      baseUrl: origin,
+    })
   })
 
-  test('保存连接：onboarding 表单 → 进入面板', async ({ page }) => {
-    await clearConnection(page)
+  test('直连进入面板，刷新仅保留面板地址，重新直连需重填 Key', async ({ page }) => {
     await page.goto('/onboarding')
+    await expect(page.getByText(/只保存面板地址.*刷新.*重填 API Key/)).toBeVisible()
     // 已有服务端（默认选中）→ 填表单
     // 地址取当前页 origin（= dev server，端口随 MOCK_PORT/DEV_PORT 泳道变化），经其 proxy
     // 转发到 mock：保存前强制测试连接会带 X-API-Key 头直连目标，直连 mock 端口会因
@@ -241,9 +234,15 @@ test.describe('onboarding', () => {
     await page.getByRole('textbox', { name: '面板地址' }).fill(devOrigin)
     await page.getByRole('textbox', { name: 'API Key' }).fill('e2e-mock-key-0000000000')
     await page.getByRole('button', { name: '连接并进入面板' }).click()
-    await expect(page.getByText('连接配置已保存')).toBeVisible()
+    await expect(page.getByText('面板地址已保存')).toBeVisible()
     // 跳转面板（桌面侧栏 + 移动抽屉双渲染，取任一）
     await expect(page).toHaveURL(/\/dashboard/)
     await expect(page.getByRole('link', { name: '仪表盘' }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'API Key 直连状态' })).toBeVisible()
+    await page.reload()
+    await expect(page).toHaveURL(/\/login/)
+    await page.getByRole('link', { name: '使用 API Key 直连' }).click()
+    await expect(page.getByRole('textbox', { name: '面板地址' })).toHaveValue(devOrigin)
+    await expect(page.getByRole('textbox', { name: 'API Key' })).toHaveValue('')
   })
 })

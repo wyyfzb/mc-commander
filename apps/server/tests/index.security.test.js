@@ -227,6 +227,25 @@ describe('限流中间件挂载顺序', () => {
   });
 });
 
+describe('同源部署的预检响应', () => {
+  it('外部来源不获跨域授权，普通请求继续进入后续中间件', async () => {
+    const { cors } = await vi.importActual('../src/middleware/cors.js');
+    const middleware = cors({ origin: () => true, credentials: true });
+    const res = { setHeader: vi.fn(), status: vi.fn().mockReturnThis(), end: vi.fn() };
+    const next = vi.fn();
+    for (const method of ['OPTIONS', 'GET'])
+      middleware({ method, headers: { origin: 'https://example.org' } }, res, next);
+    expect(
+      res.setHeader.mock.calls.filter(([name]) =>
+        ['Access-Control-Allow-Origin', 'Access-Control-Allow-Credentials'].includes(name),
+      ),
+    ).toEqual([]);
+    expect(res.status).toHaveBeenCalledWith(204);
+    expect(res.end).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('安全响应头中间件（helmet）', () => {
   beforeEach(() => {
     vi.unstubAllEnvs();

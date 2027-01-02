@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection } from './connection'
 import { ROW_HEIGHT } from '../../apps/web/src/features/players/components/player-table-config'
 
 /**
@@ -87,16 +88,6 @@ async function injectLongList(page: Page) {
       return base
     })
     return route.fulfill({ response, json: body })
-  })
-}
-
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
-async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
   })
 }
 

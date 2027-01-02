@@ -1,37 +1,42 @@
 import { create } from 'zustand'
 import type { ConnectionConfig } from '@/api/client'
-import { sessionAppliesToPanel } from '@/lib/mc-connection'
+import { panelAddress, sessionAppliesToPanel } from '@/lib/mc-connection'
 import { getStoredSession } from '@/stores/auth'
 
-/**
- * 连接配置（onboarding 简化页的数据源）
- * 默认同源（dev 走 Vite proxy /api；生产由 Express 同源托管）
- * 持久化 localStorage；严禁在源码中写真实服务器信息
- *
- * 安全主线：status 推导升级为双凭据——
- * - API Key（自动化通道，localStorage mcs-connection）
- * - 管理员会话令牌（浏览器登录通道，localStorage mcs-session，auth store）
- * 任一存在即 ready；密码登录用户（无 API Key）与 API Key 直连用户行为一致
- */
-
+// 连接配置只持久化面板地址；直连 API Key 限当前页面，管理员会话由 auth store 管理。
 const CONFIG_STORAGE_KEY = 'mcs-connection'
 
 export type ConnectionStatus = 'unconfigured' | 'configuring' | 'ready'
 
-function readInitialConfig(): ConnectionConfig {
+function saveBaseUrl(baseUrl: string): boolean {
+  try {
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify({ baseUrl }))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readInitialBaseUrl(): string {
+  let baseUrl = ''
   try {
     const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ConnectionConfig>
-      return {
-        baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
-        apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
-      }
+    if (raw === null) return ''
+    const stored = JSON.parse(raw) as { baseUrl?: unknown } | null
+    if (typeof stored?.baseUrl === 'string') {
+      baseUrl = stored.baseUrl
+      // 不恢复额外字段；含明文的记录必须覆盖，覆盖失败则尽力删除。
+      if (Object.keys(stored).length === 1 || saveBaseUrl(baseUrl)) return baseUrl
     }
   } catch {
-    // 解析失败回退默认
+    // 无法解析的记录也应清除。
   }
-  return { baseUrl: '', apiKey: '' }
+  try {
+    localStorage.removeItem(CONFIG_STORAGE_KEY)
+  } catch {
+    // 浏览器禁用存储时仍允许使用内存中的地址。
+  }
+  return baseUrl
 }
 
 /**
@@ -45,7 +50,7 @@ function hasCredentials(config: ConnectionConfig): boolean {
 
 interface ConnectionState extends ConnectionConfig {
   status: ConnectionStatus
-  /** 返回是否已持久化。表单保存要求写入成功；登录、退出和服务端轮换必须即时更新内存。 */
+  /** 返回地址是否持久化。表单保存要求写入成功；登录、退出和服务端轮换必须即时更新内存。 */
   setConfig: (
     config: Partial<ConnectionConfig>,
     persistence?: 'required' | 'best-effort',
@@ -56,23 +61,21 @@ interface ConnectionState extends ConnectionConfig {
 }
 
 export const useConnectionStore = create<ConnectionState>()((set, get) => {
-  const initial = readInitialConfig()
+  const initial = { baseUrl: readInitialBaseUrl(), apiKey: '' }
   return {
     ...initial,
     status: hasCredentials(initial) ? 'ready' : 'unconfigured',
     setConfig: (config, persistence = 'best-effort') => {
       const current = get()
+      const baseUrl = config.baseUrl ?? current.baseUrl
       const next = {
-        baseUrl: config.baseUrl ?? current.baseUrl,
-        apiKey: config.apiKey ?? current.apiKey,
+        baseUrl,
+        apiKey:
+          config.apiKey ??
+          (panelAddress(baseUrl) === panelAddress(current.baseUrl) ? current.apiKey : ''),
       }
-      let persisted = true
-      try {
-        localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(next))
-      } catch {
-        if (persistence === 'required') return false
-        persisted = false
-      }
+      const persisted = saveBaseUrl(baseUrl)
+      if (!persisted && persistence === 'required') return false
       set({ ...next, status: hasCredentials(next) ? 'ready' : 'unconfigured' })
       return persisted
     },

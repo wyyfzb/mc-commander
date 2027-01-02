@@ -5,6 +5,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+const javaInventory = vi.hoisted(() => vi.fn(() => []));
+vi.mock('../src/utils/java-detector.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getAllJavaVersions: javaInventory,
+}));
+
 // ── Mock 隔离：SQLite 实例模型，避免路由副作用触及真实数据库 ──
 vi.mock('../src/db/index.js', () => ({
   InstanceModel: {
@@ -274,20 +280,30 @@ describe('PUT /api/instances/:id 与 POST /start 封堵 startCommand 注入面',
     }
   });
 
-  it('PUT javaPath 为已存在的 java 可执行文件通过并入库', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-sec-'));
+  it('PUT javaPath 只接受主机已识别的安装，清空时恢复系统默认', async () => {
+    const instance = makeMockInstance();
+    mockManager.getInstance.mockReturnValue(asInstance(instance));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcs-java-'));
+    const launcher = path.join(tmpDir, 'java');
     try {
-      const instance = makeMockInstance();
-      mockManager.getInstance.mockReturnValue(asInstance(instance));
-      const fakeJava = path.join(tmpDir, 'java');
-      fs.writeFileSync(fakeJava, 'fake java binary');
-      InstanceModel.update.mockReturnValue({ changes: 1 });
-
-      const res = await request(app).put('/api/instances/s1').send({ javaPath: fakeJava });
-
-      expect(res.status).toBe(200);
-      expect(InstanceModel.update).toHaveBeenCalledWith('s1', { javaPath: fakeJava });
+      fs.writeFileSync(launcher, 'test');
+      const save = (javaPath) => request(app).put('/api/instances/s1').send({ javaPath });
+      javaInventory.mockReturnValue([]);
+      const unregistered = await save(launcher);
+      expect.soft(unregistered.status).toBe(400);
+      expect(unregistered.body.details).toEqual([
+        { path: 'javaPath', message: expect.stringContaining('留空') },
+      ]);
+      expect.soft(InstanceModel.update).not.toHaveBeenCalled();
+      javaInventory.mockReturnValue([{ path: launcher, version: '21' }]);
+      const known = await save(launcher);
+      expect(known.status).toBe(200);
+      expect(InstanceModel.update).toHaveBeenLastCalledWith('s1', { javaPath: launcher });
+      const cleared = await save('');
+      expect(cleared.status).toBe(200);
+      expect(InstanceModel.update).toHaveBeenLastCalledWith('s1', { javaPath: 'java' });
     } finally {
+      javaInventory.mockReturnValue([]);
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

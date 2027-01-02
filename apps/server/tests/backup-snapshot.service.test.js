@@ -19,6 +19,8 @@ import {
   listInstanceSnapshotDirs,
   pruneOrphanBackupDirs,
 } from '../src/services/backup-snapshot.service.js';
+import { BackupService } from '../src/services/backup.service.js';
+import { ErrorCodes } from '../src/utils/response.js';
 import { InstanceModel, BackupModel } from '../src/db/index.js';
 import config from '../src/config.js';
 
@@ -54,6 +56,24 @@ describe('listInstanceSnapshotDirs · 备份清单清点', () => {
     fs.writeFileSync(path.join(BACKUPS_DIR, 'paper-deadbeef'), 'not-a-dir');
     expect(listInstanceSnapshotDirs('paper-deadbeef')).toEqual([]);
   });
+
+  it.each(['panel', 'group/instance', 'paper-1a2b3c4d'])(
+    '面板目录、多段标识及实例目录链接不属于该实例的备份空间（%s）',
+    (id) => {
+      const dir = path.join(BACKUPS_DIR, id);
+      if (id === 'paper-1a2b3c4d') {
+        const other = path.join(BACKUPS_DIR, 'paper-12345678');
+        mk(path.join(other, '快照'));
+        fs.symlinkSync(other, dir, process.platform === 'win32' ? 'junction' : 'dir');
+      } else {
+        mk(path.join(dir, '快照'));
+      }
+      expect.soft(listInstanceSnapshotDirs(id)).toEqual([]);
+      expect(() => new BackupService().getInstanceBackupDir(id)).toThrowError(
+        expect.objectContaining({ code: ErrorCodes.PATH_TRAVERSAL_DETECTED.code }),
+      );
+    },
+  );
 
   it('只计快照目录（散落文件不算），按修改时间倒序（最近在前）', () => {
     const dir = path.join(BACKUPS_DIR, 'paper-1a2b3c4d');

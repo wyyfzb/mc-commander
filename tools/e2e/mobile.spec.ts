@@ -1,19 +1,10 @@
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection } from './connection'
 
 /**
  * 移动端 E2E（viewport 375×812）
  * 验收：侧栏抽屉（汉堡开关/导航关闭）/ 顶栏搜索按钮窄屏可访问名 / 玩家表卡片态 / 桌面端响应式回归
  */
-
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
-async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-  })
-}
 
 test.describe('移动端侧栏抽屉', () => {
   test.use({ viewport: { width: 375, height: 812 } })

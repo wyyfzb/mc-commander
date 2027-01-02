@@ -6,7 +6,9 @@ import os from 'os';
 import path from 'path';
 
 import iconv from 'iconv-lite';
+import { fileUploadQuerySchema } from '@mc-commander/schemas';
 
+import config from '../src/config.js';
 import { createFileRoutes } from '../src/routes/files.js';
 import { errorHandler } from '../src/middleware/error_handler.js';
 import { ErrorCodes } from '../src/utils/response.js';
@@ -57,6 +59,65 @@ describe('File Routes - Path Traversal Protection', () => {
     fs.rmSync(secretFile, { force: true });
   });
 
+  describe('实例未登记文件根目录', () => {
+    const url = '/api/instances/s1/files';
+    const file = { path: '/notes.txt' };
+    const serversDir = config.serversDir;
+
+    beforeEach(() => {
+      // 同名目录真实存在，不能靠文件系统的 ENOENT 碰巧返回 404。
+      config.serversDir = tmpDir;
+      fs.mkdirSync(path.join(tmpDir, 's1'));
+      fs.writeFileSync(path.join(tmpDir, 's1', 'notes.txt'), 'notes');
+      mockManager.getInstance.mockReturnValue({ id: 's1' });
+    });
+
+    afterEach(() => {
+      config.serversDir = serversDir;
+    });
+
+    it.each([
+      ['列表', (client) => client.get(url)],
+      ['下载', (client) => client.get(`${url}/download`).query(file)],
+      ['读取', (client) => client.get(`${url}/content`).query(file)],
+      ['保存', (client) => client.put(`${url}/content`).send({ ...file, content: 'updated' })],
+      ['删除', (client) => client.delete(url).query(file)],
+      ['建目录', (client) => client.post(`${url}/mkdir`).send({ path: '/logs' })],
+      ['重命名', (client) => client.post(`${url}/rename`).send({ ...file, newPath: '/copy.txt' })],
+    ])('%s：不从请求 ID 推导目录', async (_, send) => {
+      const res = await send(request(app));
+
+      expect(res).toMatchObject({
+        status: 404,
+        body: { code: ErrorCodes.INSTANCE_NOT_FOUND.code },
+      });
+    });
+
+    it('上传：登记目录为空时清理缓冲，不写入同名目录', async () => {
+      mockManager.getInstance.mockReturnValue({ id: 's1', serverPath: '' });
+      const tmp = vi.spyOn(os, 'tmpdir').mockReturnValue(tmpDir);
+      try {
+        const res = await request(app)
+          .post(`${url}/upload`)
+          .attach('file', Buffer.from('readme'), 'readme.txt');
+
+        expect({
+          status: res.status,
+          code: res.body.code,
+          uploaded: fs.readdirSync(path.join(tmpDir, 's1')),
+          buffered: fs.readdirSync(path.join(tmpDir, 'mc-commander-uploads')),
+        }).toEqual({
+          status: 404,
+          code: ErrorCodes.INSTANCE_NOT_FOUND.code,
+          uploaded: ['notes.txt'],
+          buffered: [],
+        });
+      } finally {
+        tmp.mockRestore();
+      }
+    });
+  });
+
   describe('GET /api/instances/:id/files', () => {
     it('should list files for a legal path', async () => {
       const res = await request(app).get('/api/instances/s1/files').query({ path: '/' });
@@ -76,6 +137,18 @@ describe('File Routes - Path Traversal Protection', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data.files.map((f) => f.name)).toContain('plugin.yml');
+    });
+
+    it('列表保留普通条目，跳过无法作为操作目标的目录链接', async () => {
+      fs.symlinkSync(path.join(tmpDir, 'plugins'), path.join(tmpDir, 'plugins-link'), 'junction');
+
+      const res = await request(app).get('/api/instances/s1/files');
+
+      expect(res.body.data.files.map((f) => f.name)).toEqual([
+        'plugins',
+        'binary.dat',
+        'server.properties',
+      ]);
     });
 
     /**
@@ -110,13 +183,13 @@ describe('File Routes - Path Traversal Protection', () => {
 
     it('条目数超上限 → 截断并回报 truncated=true（少列了不能读成没有了）', async () => {
       /* 用 spy 造 2001 个条目而不是真写 2001 个文件：本项验证的是
-         「排序 → 截断 → 只对留下的条目 stat」这段逻辑，它只吃 dirent 列表，
+         「排序 → 截断 → 只对留下的条目 lstat」这段逻辑，它只吃 dirent 列表，
          与文件是否真实无关。真写盘实测约 5.5s（2001 次 writeFileSync + 2000 次
          statSync + 递归清理），全量并行跑时曾撞上 15s 用例超时。
          与下方 ENOENT 用例同一手法（都 spy readdirSync）。 */
       const MANY = 2001;
       const realReaddir = fs.readdirSync;
-      const realStat = fs.statSync;
+      const realLstat = fs.lstatSync;
       const FAKE_NAME = /^f\d{5}\.txt$/;
       const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation((p, opts) => {
         const out = realReaddir(p, opts);
@@ -127,18 +200,23 @@ describe('File Routes - Path Traversal Protection', () => {
         });
         return opts?.withFileTypes ? entries : entries.map((e) => e.name);
       });
-      // 合成条目在磁盘上不存在：stat 由 spy 补齐（否则逐项 ENOENT 全被跳过）
-      const statSpy = vi.spyOn(fs, 'statSync').mockImplementation((p, opts) => {
+      // 合成条目在磁盘上不存在：lstat 由 spy 补齐（否则逐项 ENOENT 全被跳过）
+      const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation((p, opts) => {
         if (typeof p === 'string' && FAKE_NAME.test(path.basename(p))) {
-          return { size: 1, mtime: new Date('2026-01-01T00:00:00.000Z'), isDirectory: () => false };
+          return {
+            size: 1,
+            mtime: new Date('2026-01-01T00:00:00.000Z'),
+            isDirectory: () => false,
+            isSymbolicLink: () => false,
+          };
         }
-        return realStat(p, opts);
+        return realLstat(p, opts);
       });
 
       const res = await request(app).get('/api/instances/s1/files').query({ path: '/' });
 
       readdirSpy.mockRestore();
-      statSpy.mockRestore();
+      lstatSpy.mockRestore();
       expect(res.status).toBe(200);
       expect(res.body.data.files).toHaveLength(2000);
       expect(res.body.data.truncated).toBe(true);
@@ -149,7 +227,7 @@ describe('File Routes - Path Traversal Protection', () => {
     });
 
     it('并发删除的单条 ENOENT 跳过该项，不让整表 404', async () => {
-      // 模拟「readdir 之后、stat 之前被删掉」：声明存在但磁盘上没有（statSync 抛 ENOENT）
+      // 模拟 readdir 之后、lstat 之前被删掉的条目。
       const realReaddir = fs.readdirSync;
       const spy = vi.spyOn(fs, 'readdirSync').mockImplementation((p, opts) => {
         const out = realReaddir(p, opts);
@@ -193,6 +271,37 @@ describe('File Routes - Path Traversal Protection', () => {
 
       expect(res.status).toBe(403);
       expect(res.body.code).toBe(ErrorCodes.PATH_TRAVERSAL_DETECTED.code);
+    });
+  });
+
+  describe('POST /api/instances/:id/files/upload', () => {
+    it('写入边界拒绝非字符串目标目录，返回参数错误', async () => {
+      // 模拟中间件交付异常类型，单独验证落盘前的类型约束。
+      const parse = vi.spyOn(fileUploadQuerySchema, 'safeParse').mockReturnValueOnce({
+        success: true,
+        data: { targetDir: ['/plugins'] },
+      });
+      try {
+        const res = await request(app)
+          .post('/api/instances/s1/files/upload')
+          .attach('file', Buffer.from('notes'), 'notes.txt');
+
+        expect(res).toMatchObject({
+          status: 400,
+          body: { code: ErrorCodes.VALIDATION_ERROR.code },
+        });
+      } finally {
+        parse.mockRestore();
+      }
+    });
+
+    it('目标目录带末尾斜杠时，回执给出归一化的文件路径', async () => {
+      const res = await request(app)
+        .post('/api/instances/s1/files/upload')
+        .query({ targetDir: 'plugins/' })
+        .attach('file', Buffer.from('notes'), 'notes.txt');
+
+      expect(res.body.data.path).toBe('/plugins/notes.txt');
     });
   });
 

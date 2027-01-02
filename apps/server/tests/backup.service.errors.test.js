@@ -835,6 +835,20 @@ describe('createBackup / restoreBackup / deleteBackup 入口校验缺口收口',
     expect(rsyncCall[1].at(-2)).toBe(`${externalDir}/`);
   });
 
+  it('实例未设置 serverPath 时，预估空间只接受实例根下的真实目录', async () => {
+    const actual = createTestInstance(serversDir, 'other');
+    fs.symlinkSync(
+      actual,
+      path.join(serversDir, 's1'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    manager.getInstance.mockReturnValue({ id: 's1' });
+    vi.spyOn(service, 'executeBackup').mockResolvedValue();
+    await expect(service.createBackup('s1')).rejects.toMatchObject({
+      code: ErrorCodes.PATH_TRAVERSAL_DETECTED.code,
+    });
+  });
+
   it('statfs 不可用（罕见平台）：跳过磁盘预检不阻断备份（非 AppError 被吞）', async () => {
     createTestInstance(serversDir);
     manager.getInstance = vi.fn().mockReturnValue(

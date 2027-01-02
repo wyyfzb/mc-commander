@@ -9,6 +9,7 @@ import config from '../config.js';
 import { atomicWriteFile, isEulaAccepted, syncInstanceJson } from '../services/mc_server.js';
 import { recordAudit, AuditActions } from '../utils/audit.js';
 import { parseMemoryMb } from '../utils/memory.js';
+import { getAllJavaVersions } from '../utils/java-detector.js';
 import {
   commandResponseSchema,
   instanceStatusListSchema,
@@ -180,26 +181,14 @@ function getSystemCpuUsage() {
 export function createStatusRoutes(serverManager) {
   const router = express.Router();
 
-  // 校验 javaPath 是否为已存在的 java/javaw 可执行文件。
-  // 启动器路径会被 start() spawn 执行，若允许指向 bash/python/sh 等任意
-  // 可执行文件即远程代码执行入口。null/'' 视为清除配置（回退服务端默认 java）。
-  function isValidJavaExecutable(javaPath) {
-    if (javaPath === null || javaPath === '') return true;
-    if (typeof javaPath !== 'string') return false;
-    const resolved = path.resolve(javaPath);
-    let stat;
-    try {
-      stat = fs.statSync(resolved);
-    } catch {
-      return false; // 路径不存在
-    }
-    if (!stat.isFile()) return false;
-    // 文件名特征：java/javaw（含 Windows .exe 后缀），其余一律拒绝
-    const base = path
-      .basename(resolved)
-      .toLowerCase()
-      .replace(/\.exe$/, '');
-    return base === 'java' || base === 'javaw';
+  // 只从主机识别的 Java 安装中选择。请求值用于匹配，不拼成待访问或执行的文件名。
+  function resolveLauncher(value) {
+    if (value == null || value === '' || value === 'java') return 'java';
+    if (!path.isAbsolute(value)) return null;
+    const match = getAllJavaVersions().find(
+      (candidate) => path.relative(candidate.path, value) === '',
+    );
+    return match?.path ?? null;
   }
 
   // GET /api/overview - 面板概览（含云服务器系统级 CPU/内存，无需 MC 实例运行）
@@ -389,14 +378,19 @@ export function createStatusRoutes(serverManager) {
             );
         }
       }
-      // javaPath 必须是已存在的 java/javaw 可执行文件路径，
-      // 拒绝 bash/python/sh 等任意可执行文件（RCE 入口）
-      if (body.javaPath !== undefined && !isValidJavaExecutable(body.javaPath)) {
-        return res
-          .status(400)
-          .json(
-            error(ErrorCodes.VALIDATION_ERROR, 'javaPath 必须是已存在的 java/javaw 可执行文件路径'),
-          );
+      if (body.javaPath !== undefined) {
+        const launcher = resolveLauncher(body.javaPath);
+        if (!launcher) {
+          const message = '请使用面板识别的 Java 路径，或留空使用系统默认值';
+          return res
+            .status(400)
+            .json(
+              error(ErrorCodes.VALIDATION_ERROR, `javaPath ${message}`, [
+                { path: 'javaPath', message },
+              ]),
+            );
+        }
+        updates.javaPath = launcher;
       }
       // jvmArgs 结构化启动参数——仅允许字符串数组，每项为
       // -X/-D 前缀参数、-jar 或 nogui；-jar 后路径必须位于实例目录内。
@@ -467,7 +461,6 @@ export function createStatusRoutes(serverManager) {
       }
       // 允许更新的字段（驼峰命名，与 InstanceModel.FIELD_TO_COLUMN 对应）
       const allowedFields = [
-        'javaPath',
         'maxMemory',
         'minMemory',
         'name',

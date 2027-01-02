@@ -296,6 +296,15 @@ describe('verifyHardlinkDedup 硬链接去重探测', () => {
     expect(verifyHardlinkDedup(base, snap)).toBe(false);
   });
 
+  it('基线目录是链接时不能把同一目录误判为硬链接去重', () => {
+    const base = path.join(root, 'base');
+    const snap = path.join(root, 'snap');
+    fs.mkdirSync(snap);
+    fs.writeFileSync(path.join(snap, 'level.dat'), 'worlddata');
+    fs.symlinkSync(snap, base, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(verifyHardlinkDedup(base, snap)).toBeNull();
+  });
+
   it('两侧无同相对路径文件 → null（无法判定，不误报）', () => {
     const base = path.join(root, 'base');
     const snap = path.join(root, 'snap');

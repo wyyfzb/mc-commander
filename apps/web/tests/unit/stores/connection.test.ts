@@ -18,6 +18,7 @@ const bindSession = (issuedFor?: string) =>
 describe('连接就绪判定（凭据 × 面板）', () => {
   beforeEach(() => {
     localStorage.clear()
+    sessionStorage.clear()
     useAuthStore.getState().clearSession()
     useConnectionStore.setState({ baseUrl: '', apiKey: '', status: 'unconfigured' })
   })
@@ -26,6 +27,70 @@ describe('连接就绪判定（凭据 × 面板）', () => {
     useConnectionStore.setState({ apiKey: 'key-1' })
     useConnectionStore.getState().refreshStatus()
     expect(useConnectionStore.getState().status).toBe('ready')
+  })
+
+  it('直连只写面板地址，刷新不再具备直连凭据', async () => {
+    const writes = vi.spyOn(Storage.prototype, 'setItem')
+    try {
+      useConnectionStore.getState().setConfig({ baseUrl: PANEL_A, apiKey: 'demo' }, 'required')
+      expect(useConnectionStore.getState()).toMatchObject({ apiKey: 'demo', status: 'ready' })
+      expect(writes.mock.calls).toEqual([['mcs-connection', JSON.stringify({ baseUrl: PANEL_A })]])
+      expect(sessionStorage.length).toBe(0)
+    } finally {
+      writes.mockRestore()
+    }
+    vi.resetModules()
+    const refreshed = await import('@/stores/connection')
+    expect(refreshed.useConnectionStore.getState()).toMatchObject({
+      baseUrl: PANEL_A,
+      apiKey: '',
+      status: 'unconfigured',
+    })
+    expect(refreshed.hasUsableCredentials()).toBe(false)
+  })
+
+  it('启动清除连接记录中的多余字段，不恢复直连 Key，不影响同面板管理员登录', async () => {
+    bindSession(PANEL_A)
+    localStorage.setItem('mcs-connection', JSON.stringify({ baseUrl: PANEL_A, apiKey: 'demo' }))
+    vi.resetModules()
+    const refreshed = await import('@/stores/connection')
+    expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({ baseUrl: PANEL_A })
+    expect(refreshed.useConnectionStore.getState()).toMatchObject({
+      baseUrl: PANEL_A,
+      apiKey: '',
+      status: 'ready',
+    })
+    expect(refreshed.hasUsableCredentials()).toBe(true)
+  })
+
+  it('启动清理时无法改写就移除记录，内存保留地址但不能直连', async () => {
+    localStorage.setItem('mcs-connection', JSON.stringify({ baseUrl: PANEL_A, apiKey: 'demo' }))
+    const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('浏览器存储不可写')
+    })
+    try {
+      vi.resetModules()
+      const refreshed = await import('@/stores/connection')
+      expect(refreshed.useConnectionStore.getState()).toMatchObject({
+        baseUrl: PANEL_A,
+        apiKey: '',
+        status: 'unconfigured',
+      })
+      expect(localStorage.getItem('mcs-connection')).toBeNull()
+    } finally {
+      writes.mockRestore()
+    }
+  })
+
+  it('只改地址时等价地址保留 Key，切换面板不沿用，切回也不恢复', () => {
+    const { setConfig } = useConnectionStore.getState()
+    setConfig({ baseUrl: PANEL_A, apiKey: 'demo' })
+    setConfig({ baseUrl: PANEL_A + '/' })
+    expect(useConnectionStore.getState().apiKey).toBe('demo')
+    setConfig({ baseUrl: PANEL_A + '/other' })
+    expect(useConnectionStore.getState()).toMatchObject({ apiKey: '', status: 'unconfigured' })
+    setConfig({ baseUrl: PANEL_A })
+    expect(hasUsableCredentials()).toBe(false)
   })
 
   it('只有属于本面板的会话 → 就绪', () => {
@@ -67,9 +132,11 @@ describe('连接就绪判定（凭据 × 面板）', () => {
       expect(setConfig({ baseUrl: PANEL_B })).toBe(false)
       expect(useConnectionStore.getState()).toMatchObject({
         baseUrl: PANEL_B,
-        apiKey: 'demo',
-        status: 'ready',
+        apiKey: '',
+        status: 'unconfigured',
       })
+      expect(setConfig({ apiKey: 'demo' })).toBe(false)
+      expect(useConnectionStore.getState().status).toBe('ready')
       expect(setConfig({ apiKey: '' })).toBe(false)
       expect(useConnectionStore.getState()).toMatchObject({
         baseUrl: PANEL_B,

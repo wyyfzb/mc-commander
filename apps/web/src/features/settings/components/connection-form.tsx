@@ -112,7 +112,7 @@ export function ConnectionForm({
 
   /** 未保存修改（与 store 对比） */
   const dirty = url !== storedBaseUrl || apiKey !== storedApiKey
-  // 轮换已生效时内存与表单一致，但刷新仍可能丢掉新 Key。
+  // 服务端轮换已生效时，表单与内存一致，但地址仍可能没有保存。
   const guard = useUnsavedGuard(dirty || rotationUnsaved)
 
   // 确认离开到路由卸载之间仍可能收到回执；只作废普通保存，服务端轮换必须兑现。
@@ -164,7 +164,8 @@ export function ConnectionForm({
    * 以为没有该能力且无从恢复；误显示的最坏结果只是点到一次 fail-closed 的 403（已有通道关闭文案）。
    * 通道关闭时凭据本身仍可能有效（Key 照常可粘贴，只是无 API Key 鉴权通道），故输入框不隐藏。
    */
-  const capabilities = useApiKeyCapabilities(settledUrl, apiKey)
+  // 地址防抖期间不探测：新草稿的 Key 不能与上一个面板的地址配对。
+  const capabilities = useApiKeyCapabilities(settledUrl === url ? url : '', apiKey)
   const apiKeyChannelDisabled = capabilities.data?.apiKeyEnabled === false
 
   /** 实时通道在线状态——与顶栏状态点同源（见 layouts/app-topbar.tsx 的 indicator） */
@@ -258,7 +259,7 @@ export function ConnectionForm({
       setRotationUnsaved(false)
       setFeedback({ kind: 'connected', latencyMs })
     })
-    toast.success('连接配置已保存')
+    toast.success('面板地址已保存')
     onSaved?.()
   }
 
@@ -284,7 +285,9 @@ export function ConnectionForm({
     const ok = await copyText(serializeConnectionConfig({ baseUrl: target, apiKey }))
     if (ok) {
       toast.success('连接配置已复制', {
-        description: '粘贴到另一台设备的「粘贴导入」即可，注意它含 API Key 明文',
+        description: apiKey
+          ? '粘贴到另一台设备的「粘贴导入」即可，注意它含 API Key 明文'
+          : '仅复制了面板地址，不含登录凭据。',
         duration: 4000,
       })
     } else {
@@ -351,7 +354,10 @@ export function ConnectionForm({
 
     toast.success(
       parsed.apiKey === '' ? '已填入面板地址（未含 API Key）' : '已填入面板地址与 API Key',
-      { description: `尚未保存。点击「${saveLabels.idle}」会自动测试连接并保存。`, duration: 4000 },
+      {
+        description: `尚未保存。点击「${saveLabels.idle}」会自动测试连接并保存地址。`,
+        duration: 4000,
+      },
     )
   }
 
@@ -371,7 +377,8 @@ export function ConnectionForm({
       setDraft(next)
       setFeedback({ kind: 'connected' })
       setRotationUnsaved(!persisted)
-      if (persisted) toast.success('新 API Key 已生成并启用，旧 Key 已失效')
+      if (persisted)
+        toast.success('新 API Key 已生成并启用，旧 Key 已失效。请在刷新或关闭页面前备份新 Key')
     } catch (e) {
       if (e instanceof ApiError) toast.error(`生成失败：${getFriendlyErrorText(e)}`)
       else toast.error('重新生成失败，请检查连接配置')
@@ -393,14 +400,20 @@ export function ConnectionForm({
           id="connection-url"
           value={url}
           disabled={busy}
-          onChange={(e) => editDraft({ baseUrl: e.target.value, apiKey })}
+          onChange={(e) => {
+            const baseUrl = e.target.value
+            editDraft({
+              baseUrl,
+              apiKey: panelAddress(baseUrl) === panelAddress(url) ? apiKey : '',
+            })
+          }}
           aria-describedby="connection-url-hint"
           placeholder="https://192.168.1.100:25566"
           autoComplete="off"
           spellCheck={false}
         />
         <p id="connection-url-hint" className="text-mcs-xs text-mcs-text-muted">
-          留空即用当前地址。连接其他面板时，填写完整的 HTTP 或 HTTPS 地址。
+          留空即用当前地址。连接其他面板时，填写完整的 HTTP 或 HTTPS 地址，并重新输入对应的 Key。
         </p>
         {foreignSession && (
           <NoticeBanner variant="info" icon={Info}>
@@ -485,7 +498,7 @@ export function ConnectionForm({
 
       {rotationUnsaved && (
         <NoticeBanner variant="warning" role="alert">
-          新 API Key 已生效，旧 Key 已失效，但新 Key 未能保存到此浏览器。
+          新 API Key 已生效，旧 Key 已失效，但面板地址未能保存到此浏览器。
           {unsaved && !dirty && '重试保存仍未成功。'}
           {dirty ? (
             <Button
@@ -498,13 +511,13 @@ export function ConnectionForm({
               恢复新 Key 和地址
             </Button>
           ) : (
-            '请在刷新前备份新 Key，检查网站存储权限和剩余空间后点击「保存连接」，无需重新生成。'
+            '请在刷新或关闭页面前备份新 Key，检查网站存储权限和剩余空间后点击「保存连接」重试保存地址，无需重新生成。'
           )}
         </NoticeBanner>
       )}
       {unsaved && (!rotationUnsaved || dirty) && (
         <NoticeBanner variant="error" role="alert">
-          连接测试通过，但配置未能保存到此浏览器。请检查网站存储权限和剩余空间，再点「
+          连接测试通过，但面板地址未能保存到此浏览器。请检查网站存储权限和剩余空间，再点「
           {saveLabels.idle}」。
         </NoticeBanner>
       )}
@@ -581,7 +594,9 @@ export function ConnectionForm({
           粘贴导入
         </Button>
         <InfoHint label="复制配置说明">
-          复制出的文本含 API Key 明文，只应粘贴到你信任的设备；它相当于该面板的管理员凭据。
+          {apiKey
+            ? '复制出的文本含 API Key 明文，只应粘贴到你信任的设备；它相当于该面板的管理员凭据。'
+            : '只复制面板地址，不含登录凭据。'}
         </InfoHint>
       </div>
 

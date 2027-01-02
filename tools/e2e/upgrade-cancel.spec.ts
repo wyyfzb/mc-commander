@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection as setupSession } from './connection'
 
 /**
  * 升级取消 E2E（数据源：同目录 mock-server.mjs 结构占位虚构数据）
@@ -7,7 +8,6 @@ import { test, expect, type Page } from '@playwright/test'
  *      → 服务端补发 cancelled 终态 → 展示取消块（不是失败块）
  * mock 状态是进程级共享的：运行态由控制端点翻转，用例结束必须复位
  */
-const CONNECTION_STORAGE = 'mcs-connection'
 
 /** WS 连接分组：本 spec 会触发 mock 的 upgrade 广播，而 mock 的广播按分组投递——
  *  不声明分组就收不到自己触发的事件；声明后也不会打进并行 spec（dashboard 的
@@ -15,14 +15,7 @@ const CONNECTION_STORAGE = 'mcs-connection'
 const WS_GROUP = 'upgrade-cancel'
 
 async function setupConnection(page: Page) {
-  // 假 Key 运行时拼接（仓库纪律：mock 凭据不写可用字面量）；mock 不校验 X-API-Key，取值任意
-  const fakeKey = ['e2e', 'mock', 'key', '0000000000'].join('-')
-  await page.addInitScript(
-    ([key, apiKey]) => {
-      localStorage.setItem(key as string, JSON.stringify({ baseUrl: '', apiKey }))
-    },
-    [CONNECTION_STORAGE, fakeKey] as const,
-  )
+  await setupSession(page)
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': WS_GROUP })
 }
 
@@ -73,18 +66,19 @@ test.describe('升级取消', () => {
       await page.getByRole('button', { name: '开始升级' }).click()
 
       // 受理后 WS 补发进度 → 升级中视图 + 取消入口（关闭按钮此时不可用）
-      const dialog = page.getByRole('dialog')
+      const dialog = page.getByRole('dialog', { name: '升级 E2E 演示服务器' })
       await expect(dialog.getByText('下载中')).toBeVisible()
       await expect(page.getByRole('button', { name: '取消', exact: true })).toBeDisabled()
 
       await page.getByRole('button', { name: '取消升级' }).click()
       await expect(page.getByText('取消升级？')).toBeVisible()
       await page.getByRole('button', { name: '中断升级' }).click()
+      await expect(page.getByRole('dialog', { name: '取消升级？' })).toHaveCount(0)
 
       // 服务端补发 cancelled 终态 → 取消块展示服务端 detail（含是否已回滚）
       await expect(dialog.getByText('已取消，服务器保持 1.21.4')).toBeVisible()
       // 取消不是故障：不得出现失败块的错误色，也不再有进度条
-      expect(await dialog.locator('.text-mcs-error-fg').count()).toBe(0)
+      await expect(dialog.locator('.text-mcs-error-fg')).toHaveCount(0)
       await expect(dialog.getByRole('progressbar')).toHaveCount(0)
       await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeEnabled()
     } finally {

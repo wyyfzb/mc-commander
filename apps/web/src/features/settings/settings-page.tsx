@@ -100,7 +100,7 @@ export function SettingsPage() {
 
 // ── 子页薄封装（子路由组件） ──
 
-/** 连接与外观子页（面板连接 + 界面偏好，两项都只落浏览器 localStorage） */
+/** 连接与外观子页（面板地址与界面偏好保存在本浏览器，直连 Key 仅限当前页面） */
 export function DeviceSettingsPage() {
   return (
     <Suspense fallback={<PanelFallback />}>

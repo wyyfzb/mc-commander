@@ -13,7 +13,6 @@ import {
   resolveSafePath,
   PathTraversalError,
 } from '../utils/fs-utils.js';
-import config from '../config.js';
 import { BanModel } from '../db/index.js';
 import { recordAudit, AuditActions } from '../utils/audit.js';
 import {
@@ -257,6 +256,16 @@ function resolveInstancePath(basePath, userPath, options) {
 export function createFileRoutes(serverManager) {
   const router = Router({ mergeParams: true });
 
+  // 实例 ID 只用于查表；文件权限范围由实例登记的目录决定。
+  function requireFileInstance(instanceId) {
+    const instance = serverManager.getInstance(instanceId);
+    const basePath = instance?.serverPath;
+    if (typeof basePath !== 'string' || !basePath.trim()) {
+      throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
+    }
+    return { instance, basePath };
+  }
+
   // 列出文件/目录（查询契约：path 缺省归一 '/'，未知字段剥离）
   router.get(
     '/instances/:instanceId/files',
@@ -266,13 +275,7 @@ export function createFileRoutes(serverManager) {
         const { instanceId } = req.params;
         const dirPath = req.query.path;
 
-        // 检查实例是否存在
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
-
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
+        const { basePath } = requireFileInstance(instanceId);
         // 统一路径校验：resolveSafePath 四步防线——path.resolve 归一化、
         // 相等排除 + sep 边界、已存在组件逐段 realpath、最终目标 symlink 拒绝。
         // 列表根目录 '/' 是唯一合法的"归一化后等于实例根"场景，故传 allowRoot。
@@ -281,9 +284,7 @@ export function createFileRoutes(serverManager) {
         const stats = fs.statSync(fullPath);
 
         if (stats.isDirectory()) {
-          /* 用 withFileTypes 拿类型（dirname 已在 dirent 里，免一次 stat），
-             排序后再截断，**只对留下的条目** stat 取 size/mtime。
-             原实现是「先全量 stat 再排序」——目录很大时整个请求卡在 N 次同步 IO 上。 */
+          // 先用目录项类型排序再截断，限制逐项 lstat 的同步 IO 量。
           const dirents = fs.readdirSync(fullPath, { withFileTypes: true });
           dirents.sort((a, b) => {
             if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
@@ -294,10 +295,11 @@ export function createFileRoutes(serverManager) {
 
           const files = [];
           for (const dirent of kept) {
-            const isDirectory = dirent.isDirectory();
             let fileStats;
             try {
-              fileStats = fs.statSync(path.join(fullPath, dirent.name));
+              // 列表子项与直接访问遵循同一约束：不跟随末端链接读取元数据。
+              fileStats = fs.lstatSync(path.join(fullPath, dirent.name));
+              if (fileStats.isSymbolicLink()) continue;
             } catch (err) {
               /* 逐项 ENOENT：并发删除（另一管理请求 / MC 重启清理 / 备份删除）会命中这里。
                  整表 404 只让用户知道「出错了」却不知是哪一个没了；跳过该项——
@@ -311,6 +313,7 @@ export function createFileRoutes(serverManager) {
               }
               continue;
             }
+            const isDirectory = fileStats.isDirectory();
             files.push({
               name: dirent.name,
               path: toVirtualPath(dirPath, dirent.name),
@@ -343,9 +346,7 @@ export function createFileRoutes(serverManager) {
           );
         }
       } catch (err) {
-        // 目标在 statSync/readdirSync/子项 statSync 执行期间被并发删除（另一管理
-        // 请求、MC 重启清理、备份删除等）时抛裸 ENOENT：映射为 404 FILE_NOT_FOUND，
-        // 否则 errorHandler 兜底返回 500。
+        // 列表目标本身消失返回 404；子项消失只跳过该条。
         if (err.code === 'ENOENT') {
           next(new AppError(ErrorCodes.FILE_NOT_FOUND));
           return;
@@ -367,12 +368,7 @@ export function createFileRoutes(serverManager) {
         const { instanceId } = req.params;
         const filePath = req.query.path;
 
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
-
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
+        const { basePath } = requireFileInstance(instanceId);
         // 统一路径校验：实例内符号链接可越界读任意文件，
         // 与 GET /content 同级别的 realpath + symlink 拒绝防线
         const fullPath = resolveInstancePath(basePath, filePath);
@@ -426,12 +422,7 @@ export function createFileRoutes(serverManager) {
         const { instanceId } = req.params;
         const filePath = req.query.path;
 
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
-
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
+        const { basePath } = requireFileInstance(instanceId);
         // 统一路径校验：实例目录内符号链接可越界读文件（root 运行时
         // 可读 /etc/shadow 等敏感文件），resolveSafePath 逐段 realpath + 最终目标
         // symlink 拒绝
@@ -492,12 +483,7 @@ export function createFileRoutes(serverManager) {
         const { instanceId } = req.params;
         const { path: filePath, content } = req.body;
 
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
-
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
+        const { instance, basePath } = requireFileInstance(instanceId);
         // 统一路径校验：符号链接越界写可覆盖实例外任意文件
         const fullPath = resolveInstancePath(basePath, filePath);
 
@@ -611,12 +597,7 @@ export function createFileRoutes(serverManager) {
         const { instanceId } = req.params;
         const filePath = req.query.path;
 
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
-
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
+        const { instance, basePath } = requireFileInstance(instanceId);
         // 统一路径校验：resolveSafePath 相等性排除兜住根目录删除，
         // sep 边界杜绝父子实例越界，删除前 lstat 确认目标非符号链接。
         const fullPath = resolveInstancePath(basePath, filePath);
@@ -681,12 +662,7 @@ export function createFileRoutes(serverManager) {
         const { instanceId } = req.params;
         const { path: dirPath } = req.body;
 
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
-
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
+        const { basePath } = requireFileInstance(instanceId);
         const fullPath = resolveInstancePath(basePath, dirPath);
 
         // 非递归 mkdir 独占创建：EEXIST 即「已存在」的原子判定（recursive 会把已存在
@@ -743,12 +719,7 @@ export function createFileRoutes(serverManager) {
         const { instanceId } = req.params;
         const { path: oldPath, newPath } = req.body;
 
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
-
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
+        const { basePath } = requireFileInstance(instanceId);
         const fullOldPath = resolveInstancePath(basePath, oldPath);
         const fullNewPath = resolveInstancePath(basePath, newPath);
 
@@ -939,22 +910,12 @@ export function createFileRoutes(serverManager) {
           throw new AppError(ErrorCodes.VALIDATION_ERROR, 'Invalid file name');
         }
 
-        const instance = serverManager.getInstance(instanceId);
-        if (!instance) {
-          try {
-            fs.unlinkSync(uploadedFile.path);
-          } catch {}
-          throw new AppError(ErrorCodes.INSTANCE_NOT_FOUND);
-        }
+        const { basePath } = requireFileInstance(instanceId);
 
-        const basePath = instance.serverPath || path.join(config.serversDir, instanceId);
-
-        // 目标目录：可选 targetDir 查询参数（schema 已缺省归一 '/'、补全前导 /
-        // 并拒绝控制字符）
         const normalizedDir = req.query.targetDir;
-        // 去掉前导 / 以便拼接（normalizedDir 为 '/' 时 relativeDir 为空）
-        const relativeDir = normalizedDir === '/' ? '' : normalizedDir.slice(1);
-        const relativePath = relativeDir ? `${relativeDir}/${safeName}` : safeName;
+        if (typeof normalizedDir !== 'string' || !normalizedDir.startsWith('/')) {
+          throw new AppError(ErrorCodes.VALIDATION_ERROR, 'Invalid targetDir');
+        }
 
         // 路径校验（resolveInstancePath 兜住目录穿越）
         const targetDirFullPath = resolveInstancePath(basePath, normalizedDir, { allowRoot: true });
@@ -975,10 +936,9 @@ export function createFileRoutes(serverManager) {
           throw new AppError(ErrorCodes.VALIDATION_ERROR, 'Target path is not a directory');
         }
 
-        // 目标路径：文件名取自清洗后的原始名
-        const targetPath = path.join(targetDirFullPath, safeName);
-        // 二次路径校验（用完整路径兜住边缘情况）
-        resolveInstancePath(basePath, `/${relativePath}`);
+        // 目标目录允许为根，完整文件路径必须独立通过校验。
+        const targetPath = resolveInstancePath(basePath, `${normalizedDir}/${safeName}`);
+        const resultPath = toVirtualPath(path.relative(basePath, targetPath));
 
         // 同名覆盖（MC 用户常上传覆盖配置）；跨设备安全用 copyFileSync + unlink
         fs.copyFileSync(uploadedFile.path, targetPath);
@@ -987,7 +947,6 @@ export function createFileRoutes(serverManager) {
         } catch {}
 
         const stats = fs.statSync(targetPath);
-        const resultPath = `/${relativePath}`;
 
         recordAudit({
           instanceId,

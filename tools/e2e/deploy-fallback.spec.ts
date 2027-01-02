@@ -7,18 +7,14 @@
  * - 旁观服务器页：实时进度禁用部署入口，complete 到达即解除门控
  */
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test'
+import { setupConnection } from './connection'
 
 const RECOVERY_WS_GROUP = 'deploy-fallback'
 
-/** 注入虚构连接配置，按需启用服务端在途快照。 */
+/** 按需启用服务端在途快照。 */
 async function setupDeployPage(page: Page, wsGroup: string, inFlight = false) {
-  await page.addInitScript((recoverInFlight) => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-    if (recoverInFlight) localStorage.setItem('mcs-deploy-mock', 'in-flight')
-  }, inFlight)
+  await setupConnection(page)
+  if (inFlight) await page.addInitScript(() => localStorage.setItem('mcs-deploy-mock', 'in-flight'))
   // WS 握手按组隔离，共享 mock 的断线和广播不会波及其他 spec。
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': wsGroup })
 }

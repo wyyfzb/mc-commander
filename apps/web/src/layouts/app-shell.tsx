@@ -1,21 +1,81 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { matchQuery, useQueryClient } from '@tanstack/react-query'
 import type { InstanceStatus } from '@/api/types'
 import { Outlet } from 'react-router'
+import { toast } from 'sonner'
 import { AppTopBar } from './app-topbar'
 import { AppSidebar } from './app-sidebar'
-import { CommandPalette } from './command-palette'
-import { CommandBridge } from './command-bridge'
+import { CommandBridge, usePaletteShortcut } from './command-bridge'
 import { DegradationBanners } from './degradation-banners'
 import { ErrorBoundary } from '@/components/mcs/error-boundary'
 import { LastOutputDialog } from '@/components/mcs/last-output-dialog'
-import { PerfSheet } from '@/features/diagnostics/perf-sheet'
 import { useUiStore } from '@/stores/ui'
 import { useServerStore } from '@/stores/server'
 import { queryKeys, useInstances, useInstanceStatus } from '@/api/queries'
 import { useNotificationToasts } from '@/hooks/use-notification-toasts'
 import { useServerSocket } from '@/hooks/use-server-socket'
 import { usePanelPreferencesHydrate } from '@/hooks/use-panel-preferences-hydrate'
+
+const CommandPalette = lazy(() =>
+  import('./command-palette').then(({ CommandPalette }) => ({ default: CommandPalette })),
+)
+
+const PerfSheet = lazy(() =>
+  import('@/features/diagnostics/perf-sheet').then(({ PerfSheet }) => ({ default: PerfSheet })),
+)
+
+function LoadingPanel({ kind }: { kind: 'commands' | 'diagnostics' }) {
+  const commands = kind === 'commands'
+  const active = useUiStore((s) =>
+    commands ? s.commandPaletteOpen : s.perfSheetInstanceId !== null,
+  )
+  useEffect(() => {
+    if (!active) return
+    const cancel = () => {
+      const ui = useUiStore.getState()
+      if (commands) ui.setCommandPaletteOpen(false)
+      else ui.setPerfSheetInstanceId(null)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cancel()
+    }
+    window.addEventListener('keydown', onKey)
+    const id = toast.loading(commands ? '正在加载命令面板…' : '正在加载性能诊断…', {
+      cancel: { label: '取消', onClick: cancel },
+    })
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      toast.dismiss(id)
+    }
+  }, [commands, active])
+  return null
+}
+
+/** 面板代码还未加载时，快捷键也必须可用。 */
+function PaletteShortcut() {
+  usePaletteShortcut(false)
+  return <LoadingPanel kind="commands" />
+}
+
+// 首次打开才加载，关闭后保留命令确认和诊断快照。
+function GlobalPanels() {
+  const commandsOpen = useUiStore((s) => s.commandPaletteOpen)
+  const perfOpen = useUiStore((s) => s.perfSheetInstanceId !== null)
+  const [commandsMounted, mountCommands] = useState(commandsOpen)
+  const [perfMounted, mountPerf] = useState(perfOpen)
+  if (commandsOpen && !commandsMounted) mountCommands(true)
+  if (perfOpen && !perfMounted) mountPerf(true)
+
+  const shortcut = <PaletteShortcut />
+  return (
+    <>
+      <Suspense fallback={shortcut}>{commandsMounted ? <CommandPalette /> : shortcut}</Suspense>
+      <Suspense fallback={<LoadingPanel kind="diagnostics" />}>
+        {perfMounted && <PerfSheet />}
+      </Suspense>
+    </>
+  )
+}
 
 /** 全站共享详情基线；切页和 WS 局部更新不应触发缓存回写。 */
 export function InstanceStatusSync() {
@@ -98,13 +158,11 @@ export function AppShell() {
           </ErrorBoundary>
         </main>
       </div>
-      <CommandPalette />
+      <GlobalPanels />
       {/* 全局命令执行器（命令面板全站可用） */}
       <CommandBridge />
       {/* 末尾日志弹窗（崩溃/熔断 toast 深入链接入口） */}
       <LastOutputDialog />
-      {/* 性能诊断 Sheet（告警条 / 崩溃卡 / 服务器卡三处入口共用同一服务器） */}
-      <PerfSheet />
     </div>
   )
 }

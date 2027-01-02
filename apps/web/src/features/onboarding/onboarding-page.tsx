@@ -137,7 +137,7 @@ export function OnboardingPage() {
   return (
     <AccessShell
       title="使用 API Key 直连"
-      description="进入面板前会自动测试连接并保存配置。"
+      description="进入面板前会自动测试连接。浏览器只保存面板地址，刷新或关闭页面后需重填 API Key。"
       headline="连接你的世界。"
       footer={
         <>

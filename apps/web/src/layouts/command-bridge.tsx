@@ -45,6 +45,20 @@ async function sendCommand(config: ConnectionConfig, instanceId: string, command
   }
 }
 
+export function usePaletteShortcut(confirming: boolean) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
+      event.preventDefault()
+      const ui = useUiStore.getState()
+      if (ui.mobileNavOpen) ui.setMobileNavOpen(false)
+      if (!confirming) ui.setCommandPaletteOpen(!ui.commandPaletteOpen)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [confirming])
+}
+
 export function CommandBridge() {
   const config = useConnectionStore()
   const instanceId = useServerStore((s) => s.instanceId)

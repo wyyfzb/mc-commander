@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection as setupSession } from './connection'
 
 /**
  * 帮助中心 E2E（数据源：仓库根 docs/user-guide.md 构建期 `?raw` 内联 + 同目录 mock-server.mjs）
@@ -18,14 +19,8 @@ function maybeShot(page: Page, name: string) {
   return process.env.E2E_SHOT ? page.screenshot({ path: path.join(SHOT_DIR, name) }) : undefined
 }
 
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
 async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-  })
+  await setupSession(page)
   // 声明自己的 WS 分组：并行 spec 触发的广播/通知不打进来（本 spec 断言不依赖通知态）
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': 'help' })
 }

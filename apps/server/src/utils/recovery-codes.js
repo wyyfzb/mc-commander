@@ -8,8 +8,7 @@ import crypto from 'crypto';
  * （可读性），存储与比对前
  * 一律先归一化（去分隔符 + 大写），因此用户带不带连字符都能通过。
  *
- * 熵：字母表 32 字符 ^ 10 = 2^50（≥ 50 bit），由 CSPRNG 直接取字节映射——
- * 32 整除 256，`byte % 32` 无取模偏置，无需拒绝采样。
+ * 熵：从 32 个字符中独立均匀抽取 10 次，共 50 bit。
  *
  * 哈希算法取舍（为什么 SHA-256 而不是 scrypt）：scrypt 的慢哈希是为了抵抗
  * 「低熵人类口令」的离线爆破，而恢复码是 50 bit 随机串——没有字典可猜，慢
@@ -66,9 +65,8 @@ export function hashRecoveryCode(input) {
 export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT) {
   const codes = new Set();
   while (codes.size < count) {
-    const bytes = crypto.randomBytes(CODE_LENGTH);
     let raw = '';
-    for (const byte of bytes) raw += ALPHABET[byte % ALPHABET.length];
+    for (let i = 0; i < CODE_LENGTH; i++) raw += ALPHABET[crypto.randomInt(ALPHABET.length)];
     codes.add(formatRecoveryCode(raw));
   }
   return [...codes];

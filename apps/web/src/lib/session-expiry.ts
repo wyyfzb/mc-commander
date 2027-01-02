@@ -40,7 +40,7 @@ export function installSessionExpiryHandler(router: SessionExpiryRouter): () => 
     if (!shouldRedirectToLoginAfterSessionExpiry(status, current)) {
       // id 去重：一次过期会有多个并发请求各自派发事件，提示只应出现一条
       if (status === 'ready') {
-        toast.info('登录会话已过期，已转为使用本机保存的 API Key', {
+        toast.info('登录会话已过期，已改用当前页面的 API Key，刷新后需重新登录或直连', {
           id: 'session-expired-key-fallback',
         })
       }

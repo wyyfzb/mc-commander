@@ -81,6 +81,7 @@ describe('OnboardingPage · 默认态（跳过部署指南）', () => {
     // 收起时面板整体不渲染（内容不删只收）
     expect(screen.queryByRole('radiogroup', { name: '部署方式' })).not.toBeInTheDocument()
     expect(screen.queryByText(/Docker 不在支持范围内/)).not.toBeInTheDocument()
+    expect(screen.getByText(/自动测试.*只保存面板地址.*刷新.*重填 API Key/)).toBeVisible()
     // 首屏主内容仍是连接表单
     expect(screen.getByTestId('connection-form')).toBeInTheDocument()
   })

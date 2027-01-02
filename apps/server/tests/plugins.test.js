@@ -61,6 +61,21 @@ describe('plugin.service - listPlugins', () => {
     expect(listPlugins(serverPath)).toEqual({ plugins: [] });
   });
 
+  it.each([
+    ['列出', () => listPlugins(serverPath)],
+    ['删除', () => deletePlugin(serverPath, 'Sample.jar')],
+    ['上传', (tmp) => uploadPlugin(serverPath, tmp, 'New.jar')],
+    ['覆盖', (tmp) => uploadPlugin(serverPath, tmp, 'Sample.jar', { overwrite: true })],
+  ])('%s：不把同一实例内其他目录的链接当作插件目录', (_action, run) => {
+    const other = path.join(serverPath, 'mods');
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(other, 'Sample.jar'), 'sample');
+    fs.symlinkSync(other, pluginsDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const tmp = path.join(tmpRoot, 'upload.tmp');
+    fs.writeFileSync(tmp, Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    expect(() => run(tmp)).toThrowError(/Invalid plugin path/);
+  });
+
   it('列出启用/禁用插件，启用优先排序，读取 jar 内 plugin.yml 元数据', () => {
     ensurePluginsDir();
     writePluginJar('EssentialsX-2.20.1.jar');
@@ -233,6 +248,15 @@ describe('Plugin Routes', () => {
     expect(res.status).toBe(404);
     expect(res.body.code).toBe(40401);
   });
+
+  it.each([undefined, '  ', 42])(
+    '实例未登记有效目录（%j）时不能按请求标识猜测插件目录',
+    async (value) => {
+      mockManager.getInstance.mockReturnValue({ serverPath: value });
+      const res = await request(app).get('/api/v1/instances/inst1/plugins');
+      expect([res.status, res.body.code]).toEqual([404, 40401]);
+    },
+  );
 
   it('PUT 启停：200 + 审计记录 PLUGIN_DISABLE', async () => {
     mockManager.getInstance.mockReturnValue({ serverPath });
