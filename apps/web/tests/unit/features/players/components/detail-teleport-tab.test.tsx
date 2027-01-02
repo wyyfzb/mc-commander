@@ -3,12 +3,13 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { setupServer } from 'msw/node'
 import { http, HttpResponse } from 'msw'
-import { Toaster } from 'sonner'
+import { Toaster, toast } from 'sonner'
 import {
   TeleportTab,
   type TeleportTabProps,
 } from '@/features/players/components/detail-teleport-tab'
 import { useConnectionStore } from '@/stores/connection'
+import { useServerStore } from '@/stores/server'
 import { usePanelPreferencesStore } from '@/stores/panel-preferences'
 import type { Player } from '@/api/types'
 
@@ -62,6 +63,9 @@ function makePlayer(overrides: Partial<Player>): Player {
     xpLevel: 12,
     spawnPoint: { x: 0, y: 64, z: 0 },
     respawnPoint: null,
+    respawnKnown: true,
+    sessionId: overrides.isOnline === false ? null : `session-${overrides.name ?? 'Steve'}`,
+    statsVersion: 0,
     position: { x: 123.5, y: 64, z: -456.2 },
     gameMode: 'survival',
     dimension: 'overworld',
@@ -127,10 +131,25 @@ const server = setupServer(
   ),
 )
 
+const bed = { x: 13, y: 94, z: -17, dimension: 'minecraft:the_nether' }
+
+function replyRespawn(data: Player) {
+  const reads: string[] = []
+  server.use(
+    http.get('*/api/v1/instances/:id/players/:name/details', ({ params, request }) => {
+      reads.push(String(params.name) + new URL(request.url).search)
+      return HttpResponse.json({ status: 'ok', code: 0, message: 'Success', timestamp: '', data })
+    }),
+  )
+  return reads
+}
+
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterAll(() => server.close())
 
 beforeEach(() => {
+  server.resetHandlers()
+  useServerStore.setState({ instanceId: 'demo' })
   serverPlayers = [steve, alex, bob]
   localStorage.clear()
   // 偏好快照按「已拉回且为空」起测：未拉回时写入会被 store 拒绝，属单独用例
@@ -257,10 +276,146 @@ describe('TeleportTab', () => {
     )
   })
 
-  it('个人复活点：优先 respawnPoint', async () => {
+  it('批量个人复活点只在激活后逐个核验在线目标，换会话不传送，未设置才用世界点', async () => {
+    const first = { ...steve, sessionId: 'a' }
+    const second = { ...alex, sessionId: 'b' }
+    const third = { ...alex, name: 'Moss', uuid: '', sessionId: 'c' }
+    const requests: string[] = []
+    server.use(
+      http.get('*/api/v1/instances/:id/players/:name/details', ({ params, request }) => {
+        const name = String(params.name)
+        requests.push(name + new URL(request.url).search)
+        return HttpResponse.json({
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          timestamp: '',
+          data: {
+            name,
+            isOnline: true,
+            sessionId: name === 'Steve' ? 'a' : name === 'Alex' ? 'changed' : 'c',
+            statsVersion: 1,
+            respawnKnown: true,
+            respawnPoint:
+              name === 'Moss' ? null : { x: 101, y: 72, z: -24, dimension: 'example:forest' },
+            spawnPoint: { x: 18, y: 70, z: 2 },
+          },
+        })
+      }),
+    )
     const { onAction } = renderTab({
-      player: { ...steve, respawnPoint: { x: 100, y: 65, z: -200 } },
+      player: null,
+      batchTargets: [first, bob, second, third],
+      isBatchMode: true,
     })
+    await screen.findByText('暂无其他在线玩家')
+    expect(requests).toEqual([])
+    fireEvent.click(screen.getByText('个人复活点'))
+    expect(
+      await screen.findByText(/批量传送到个人复活点：成功 2，失败 1，跳过离线 1/),
+    ).toBeVisible()
+    expect(requests).toEqual(['Steve?fields=respawn', 'Alex?fields=respawn', 'Moss?fields=respawn'])
+    expect(onAction.mock.calls.map(([r]) => r.command)).toEqual([
+      'execute in example:forest run tp Steve 101 72 -24',
+      'tp Moss 18 70 2',
+    ])
+  })
+
+  it('个人复活点未知不显示世界点；自定义维度保留资源名', () => {
+    const player = { ...steve, dimension: 'example:moon', respawnKnown: false }
+    const { onAction } = renderTab({ player })
+    expect(screen.getByRole('button', { name: /个人复活点/ })).toBeDisabled()
+    expect(screen.getByText('example:moon')).toBeVisible()
+    fireEvent.click(screen.getByText('个人复活点'))
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('批量复活点预读期间切服不再下发命令或继续查询', async () => {
+    const requests: string[] = []
+    server.use(
+      http.get('*/api/v1/instances/:id/players/:name/details', ({ params }) => {
+        requests.push(String(params.name))
+        useServerStore.getState().setInstanceId('other')
+        return HttpResponse.json({
+          status: 'ok',
+          code: 0,
+          message: 'Success',
+          timestamp: '',
+          data: steve,
+        })
+      }),
+    )
+    const { onAction } = renderTab({ player: null, batchTargets: [steve, alex], isBatchMode: true })
+    fireEvent.click(screen.getByText('个人复活点'))
+    await screen.findByText(/批量传送到个人复活点：失败 2/)
+    expect(onAction).not.toHaveBeenCalled()
+    expect(requests).toEqual(['Steve'])
+  })
+
+  it('跨维度缺坐标时不沿用上个世界的位置或猜原点，世界出生点缺失也不传送', async () => {
+    const player = { ...steve, dimension: 'nether', position: null, spawnPoint: null }
+    const { onAction } = renderTab({ player })
+    expect(screen.getByRole('button', { name: /世界出生点/ })).toBeDisabled()
+    expect(screen.getByLabelText('X')).toHaveValue(null)
+    fireEvent.click(screen.getByRole('button', { name: '传送' }))
+    expect(await screen.findByText('请输入有效的坐标数值')).toBeInTheDocument()
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['坐标变化', { respawnPoint: { ...bed, x: 14 } }],
+    ['维度变化', { respawnPoint: { ...bed, dimension: 'minecraft:the_end' } }],
+    ['维度未知', { respawnPoint: { x: 13, y: 94, z: -17 } }],
+    ['换会话', { sessionId: 'session-next' }],
+    ['无确定读数', { respawnKnown: false, respawnPoint: null, spawnPoint: bed }],
+  ] as const)('单人激活核验：%s 时取消传送并要求重新核对', async (_label, change) => {
+    const player = { ...steve, respawnPoint: bed }
+    const retry = vi.fn()
+    const reads = replyRespawn({ ...player, ...change })
+    const feedback = vi.spyOn(toast, 'error')
+    const { onAction } = renderTab({ player, onRetryDetails: retry })
+    fireEvent.click(screen.getByText('个人复活点'))
+    try {
+      await waitFor(() => expect(retry).toHaveBeenCalledOnce())
+      expect(reads).toEqual(['Steve?fields=respawn'])
+      expect(feedback).toHaveBeenCalledWith(expect.stringMatching(/未传送.*重新核对/))
+      expect(onAction).not.toHaveBeenCalled()
+    } finally {
+      feedback.mockRestore()
+    }
+  })
+
+  it('单人激活核验：同目标仅发送一次，按钮明确目的维度', async () => {
+    const player = { ...steve, respawnPoint: bed }
+    const reads = replyRespawn(player)
+    const { onAction } = renderTab({ player })
+    const trigger = screen.getByRole('button', { name: /个人复活点.*下界/ })
+    fireEvent.click(trigger)
+    fireEvent.click(trigger)
+    await waitFor(() =>
+      expect(onAction.mock.calls).toEqual([
+        [{ kind: 'command', command: 'execute in minecraft:the_nether run tp Steve 13 94 -17' }],
+      ]),
+    )
+    expect(reads).toEqual(['Steve?fields=respawn'])
+  })
+
+  it('单人激活核验：未设置个人点但世界点变更也不能按旧值传送', async () => {
+    const retry = vi.fn()
+    replyRespawn({ ...steve, spawnPoint: { x: 1, y: 64, z: 2 } })
+    const { onAction } = renderTab({ onRetryDetails: retry })
+    fireEvent.click(screen.getByText('个人复活点'))
+    await waitFor(() => expect(retry).toHaveBeenCalledOnce())
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('个人复活点：优先 respawnPoint', async () => {
+    const player = {
+      ...steve,
+      respawnPoint: { x: 100, y: 65, z: -200, dimension: 'minecraft:overworld' },
+    }
+    replyRespawn(player)
+    const { onAction } = renderTab({ player })
     fireEvent.click(screen.getByText('个人复活点'))
     await vi.waitFor(() =>
       expect(onAction).toHaveBeenCalledWith({ kind: 'command', command: 'tp Steve 100 65 -200' }),
@@ -268,6 +423,7 @@ describe('TeleportTab', () => {
   })
 
   it('个人复活点：未设置时回退世界出生点（spawnPoint）', async () => {
+    replyRespawn(steve)
     const { onAction } = renderTab()
     fireEvent.click(screen.getByText('个人复活点'))
     await vi.waitFor(() =>

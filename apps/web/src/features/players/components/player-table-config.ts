@@ -41,3 +41,9 @@ export const DIMENSION_META = {
   nether: { label: '下界', token: '--mcs-dimension-nether' },
   end: { label: '末地', token: '--mcs-dimension-end' },
 } as const
+
+export function isVanillaDimension(
+  value: string | null | undefined,
+): value is keyof typeof DIMENSION_META {
+  return !!value && Object.hasOwn(DIMENSION_META, value)
+}

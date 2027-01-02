@@ -6,21 +6,19 @@ import { Bed, CircleDot, Globe, Plus, Star } from 'lucide-react'
 import {
   buildTeleportToCoordsCommand,
   DEFAULT_WORLD_SPAWN,
-  resolveRespawnTarget,
   type QuickTeleportSchema,
   type TeleportPoint,
 } from '@/lib/mc-teleport'
-import type { Player } from '@/api/types'
 import { cn } from '@/lib/utils'
 import { TONE_SELECTED_CLASSES } from '@/components/mcs/tone'
 import { QuickChip } from './quick-chip'
 import { Section } from './section'
-import { formatCoords } from './teleport-utils'
+import { formatCoords, formatDestination } from './teleport-utils'
 import type { WorldSpawnDraft } from './world-spawn-dialogs'
 
 export interface QuickTeleportsSectionProps {
-  worldSpawn: TeleportPoint
-  player: Player | null
+  worldSpawn: TeleportPoint | null
+  respawn: TeleportPoint | null
   isBatchMode: boolean
   quickSchema: QuickTeleportSchema
   running: boolean
@@ -38,7 +36,7 @@ export interface QuickTeleportsSectionProps {
 
 export function QuickTeleportsSection({
   worldSpawn,
-  player,
+  respawn,
   isBatchMode,
   quickSchema,
   running,
@@ -54,35 +52,34 @@ export function QuickTeleportsSection({
       <div className="flex flex-wrap gap-2">
         <QuickChip
           name="世界出生点"
-          coords={formatCoords(worldSpawn)}
+          coords={formatDestination(worldSpawn)}
           icon={<Globe aria-hidden />}
-          onClick={() =>
-            void onTeleport(
-              '传送到世界出生点',
-              (name) => buildTeleportToCoordsCommand(name, worldSpawn),
-              '已传送到世界出生点',
-            )
-          }
-          disabled={running}
-          onEdit={() =>
-            onEditWorldSpawn({
-              x: String(Math.round(worldSpawn.x)),
-              y: String(Math.round(worldSpawn.y)),
-              z: String(Math.round(worldSpawn.z)),
-            })
+          onClick={() => {
+            if (worldSpawn)
+              void onTeleport(
+                '传送到世界出生点',
+                (name) => buildTeleportToCoordsCommand(name, worldSpawn),
+                '已传送到世界出生点',
+              )
+          }}
+          disabled={running || !worldSpawn}
+          onEdit={
+            worldSpawn && !running
+              ? () =>
+                  onEditWorldSpawn({
+                    x: String(Math.round(worldSpawn.x)),
+                    y: String(Math.round(worldSpawn.y)),
+                    z: String(Math.round(worldSpawn.z)),
+                  })
+              : undefined
           }
         />
         <QuickChip
           name="个人复活点"
-          // 批量时每个玩家分别传送到各自复活点，坐标以 x, y, z 占位避免误导
-          coords={
-            isBatchMode
-              ? 'x, y, z'
-              : formatCoords(resolveRespawnTarget(player?.respawnPoint, player?.spawnPoint))
-          }
+          coords={isBatchMode ? 'x, y, z' : formatDestination(respawn)}
           icon={<Bed aria-hidden />}
           onClick={onRespawn}
-          disabled={running}
+          disabled={running || (!isBatchMode && !respawn)}
         />
         {!quickSchema.hideOrigin && (
           <QuickChip

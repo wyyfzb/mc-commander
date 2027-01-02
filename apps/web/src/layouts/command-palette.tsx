@@ -336,7 +336,7 @@ export function CommandPalette() {
   )
 
   // 玩家域：搜索玩家（远程数据），点选打开玩家页详情；cmdk 按 value 过滤
-  const playersQuery = usePlayers(instanceId)
+  const playersQuery = usePlayers(open ? instanceId : null)
   /* 取不到玩家列表与「确实没有玩家」在 UI 上都是空列表，必须分开呈现：
      失败时给一条说明项，否则用户搜不到会以为是自己记错了名字 */
   const playersFailed = queryFailed(playersQuery) && playersQuery.data === undefined

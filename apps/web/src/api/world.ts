@@ -78,7 +78,7 @@ export function apiSetGamerule(
 
 /**
  * server.properties（GET /instances/:id/properties）
- * 敏感键以 "********" 占位符返回；difficulty/gamemode 为运行中真实值覆盖。
+ * 敏感键以 "********" 占位；难度优先运行时，默认模式优先最近存档。
  */
 export function apiGetProperties(config: ConnectionConfig, instanceId: string) {
   return apiGet<ServerProperties>(`${base(instanceId)}/properties`, config)

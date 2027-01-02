@@ -14,6 +14,7 @@ import type { PlayerActionRequest } from '../mutations'
 import { ActionForms } from './action-forms'
 import { formatEffectDuration, formatPlayTime, toRomanLabel } from './detail-overview-format'
 import { InfoCell, PlayerSituation, Section, StatCell } from './overview-cells'
+import { formatDestination, knownRespawnTarget } from './teleport/teleport-utils'
 import { OverviewActions, useSinglePlayerActions, type PlayerWriteGate } from './overview-actions'
 
 export interface OverviewTabProps {
@@ -192,6 +193,7 @@ export function OverviewTab({
   mode = 'overview',
   staleReason,
 }: OverviewTabProps) {
+  const respawn = knownRespawnTarget(player)
   const gate = {
     listWriteDisabledReason: mergeReason(listWriteDisabledReason, staleReason),
     commandWriteDisabledReason: mergeReason(commandWriteDisabledReason, staleReason),
@@ -309,17 +311,7 @@ export function OverviewTab({
             label="本次在线"
             value={player.isOnline ? formatPlayTime(player.onlineTime) : '—'}
           />
-          <InfoCell
-            label="复活点"
-            value={
-              player.respawnPoint
-                ? `${Math.round(player.respawnPoint.x)}, ${Math.round(player.respawnPoint.y)}, ${Math.round(player.respawnPoint.z)}`
-                : player.spawnPoint
-                  ? `${Math.round(player.spawnPoint.x)}, ${Math.round(player.spawnPoint.y)}, ${Math.round(player.spawnPoint.z)}`
-                  : '未设置'
-            }
-            mono
-          />
+          <InfoCell label="复活点" value={respawn ? formatDestination(respawn) : '未知'} mono />
         </Card>
       </Section>
       {player.isOnline && (player.potionEffects?.length ?? 0) > 0 && (

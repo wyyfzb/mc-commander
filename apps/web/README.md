@@ -1,11 +1,13 @@
 # MC Commander Web 端（apps/web）
 
-MC_Commander 的 Web 管理面板。
+MC Commander 的 Web 前端。在浏览器里了解游戏动态，管理玩家和世界，维护 Minecraft Java 版服务器。
+
+「设置 → 关于」显示本包 [package.json](package.json) 中的版本号。「帮助 → 使用向导」在构建时直接读取[用户指南](../../docs/user-guide.md)。
 
 ## 技术栈
 
-React 19 + TypeScript（strict）+ Vite 8 + Tailwind CSS v4 + shadcn/ui（radix-nova）
-+ react-router v8（data mode）+ TanStack Query v5 + zustand v5
+React + TypeScript（strict）+ Vite + Tailwind CSS + shadcn/ui（radix-nova）
++ react-router（data mode）+ TanStack Query + zustand
 + Vitest/RTL/MSW + Playwright（系统 Chrome）
 
 ## 常用命令
@@ -39,7 +41,7 @@ src/                  # 纯源码：不含测试与测试基建
 ├── layouts/        # AppShell（顶栏/侧栏/Ctrl/⌘+K 命令面板）
 ├── stores/         # zustand：auth / connection / ui + server / deploy / notifications / terminal / upgrade / command-bus
 ├── styles/         # token 三层：tokens/reference.css → semantic.css（--mcs-*）→ theme.css，另有 fonts/effects
-├── routes.tsx      # react-router v8 data mode 路由表
+├── routes.tsx      # react-router data mode 路由表
 └── main.tsx        # 入口（QueryClient + Tooltip + Router + Toaster）
 tests/                # 镜像 src/ 的单元与组件测试（vitest）
 ├── unit/           # 用例（路径与 src/ 一一对应）
@@ -70,8 +72,3 @@ E2E 与门禁不在本包内：住仓库 `tools/e2e/`（Playwright 配置 + spec
 - 默认同源：dev 经 Vite proxy 转发 `/api`、`/ws`（目标 `VITE_PROXY_TARGET`，默认 `http://localhost:25566`）；生产由 Express 同源托管（`PUBLIC_DIR`）
 - 凭据双通道（**管理员会话为面板主线**）：登录后的会话令牌存 localStorage（`useAuthStore`，键 `mcs-session`，刷新/新标签页保持登录），面板地址与 API Key 存 `useConnectionStore`（键 `mcs-connection`，脚本/集成通道）
 - WS 鉴权：subprotocol `mc-commander-session.<token>`（面板主线）或 `mc-commander-apikey.<key>`
-
-## 里程碑状态
-
-M1-M7 已全部完成，当前版本 **v0.2.1**（AGPL-3.0）。里程碑与架构决策的过程记录维护在
-Basic Memory 图谱（personal 项目 `mc-commander/`），仓库内只保留使用与架构文档。

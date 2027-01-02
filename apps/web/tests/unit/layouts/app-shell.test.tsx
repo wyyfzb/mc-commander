@@ -200,10 +200,49 @@ describe('AppShell', () => {
       expect(await screen.findByText('RCON 未连接')).toBeInTheDocument()
       fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
       expect(await screen.findByRole('option', { name: /重启服务器 · 演示服务器/ })).toBeVisible()
-      act(() => {
-        qc.setQueryData(queryKeys.instance('demo'), mockInstanceStatus)
-      })
+      server.use(http.get('*/api/v1/instances/demo', () => instancesOk(mockInstanceStatus)))
+      await act(() => qc.refetchQueries({ queryKey: queryKeys.instance('demo') }))
       await waitFor(() => expect(screen.queryByText('RCON 未连接')).not.toBeInTheDocument())
+    })
+
+    it('首份详情在途时保留已到的天气和性能，后续完整读取可以纠正同值缓存', async () => {
+      readyWith([mockInstanceStatus])
+      let resolve!: (response: Response) => void
+      const promise = new Promise<Response>((done) => {
+        resolve = done
+      })
+      server.use(http.get('*/api/v1/instances/demo', () => promise))
+      const qc = renderShell()
+      const queryKey = queryKeys.instance('demo')
+      await waitFor(() => expect(qc.isFetching({ queryKey })).toBe(1))
+      const state = useServerStore.getState()
+      act(() => {
+        state.applyWsWeather({ weather: 'thunder' })
+        state.applyWsPerformance({
+          cpu: 17,
+          memory: 2,
+          tps: 18,
+          mspt: 10,
+          worldTime: 12000,
+          worldDay: 43,
+          sleepingPlayers: 0,
+          sleepingPlayerNames: [],
+          awakePlayerNames: ['Steve'],
+        })
+        resolve(instancesOk(mockInstanceStatus))
+      })
+      await waitFor(() =>
+        expect(useServerStore.getState().status).toMatchObject({
+          weather: 'thunder',
+          worldTime: 12000,
+          worldDay: 43,
+          cpuUsage: 17,
+          awakePlayerNames: ['Steve'],
+        }),
+      )
+      server.use(http.get('*/api/v1/instances/demo', () => instancesOk(mockInstanceStatus)))
+      await act(() => qc.refetchQueries({ queryKey }))
+      expect(useServerStore.getState().status).toMatchObject({ weather: 'clear', worldTime: 6000 })
     })
 
     it('已选服务器仍在列表里：保留该选择，不跳回第一个', async () => {

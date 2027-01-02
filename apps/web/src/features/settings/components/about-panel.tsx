@@ -66,7 +66,9 @@ export function AboutPanel({ versionStatus }: { versionStatus?: ReactNode }) {
             v{__APP_VERSION__}
           </span>
         </CardHeader>
-        <p className="text-mcs-sm text-mcs-text-muted">自托管 Minecraft 服务器管理客户端</p>
+        <p className="text-mcs-sm text-mcs-text-muted">
+          在浏览器里了解游戏动态，管理玩家和世界，维护 Minecraft Java 版服务器。
+        </p>
       </Card>
 
       {versionStatus}

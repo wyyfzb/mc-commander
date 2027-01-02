@@ -1,6 +1,10 @@
 import { z } from 'zod'
 
-export const playerDimensionSchema = z.enum(['overworld', 'nether', 'end'])
+// 原版三界使用短名；其他维度保留完整资源标识。
+export const playerDimensionSchema = z.union([
+  z.enum(['overworld', 'nether', 'end']),
+  z.string().regex(/^[a-z0-9_.-]+:[a-z0-9_./-]+$/),
+])
 export const playerGameModeSchema = z.enum(['survival', 'creative', 'adventure', 'spectator'])
 export const weatherTypeSchema = z.enum(['clear', 'rain', 'thunder'])
 
@@ -20,6 +24,7 @@ export const playerPositionSchema = z.object({
 export const playerEventSchema = z.object({
   type: z.string(),
   message: z.string(),
+  count: z.number().int().positive().optional(),
   // epoch 毫秒（output-parser 的产出与 playerdata 持久化形态；消费端 new Date(n) 归一）
   timestamp: z.number(),
 })
@@ -88,6 +93,9 @@ export const playerSchema = z.object({
   name: z.string(),
   uuid: z.string(),
   isOnline: z.boolean(),
+  // 只在同一会话内比较采样序号；离线为 null、0。
+  sessionId: z.string().min(1).nullable(),
+  statsVersion: z.number().int().nonnegative(),
   ip: z.string(),
   joinTime: z.number().nullable(),
   // 离线玩家无进行中会话 → null（服务端两分支装配均产出该字段）
@@ -113,6 +121,8 @@ export const playerSchema = z.object({
   xpLevel: z.number().nullable(),
   spawnPoint: spawnPointSchema.nullable(),
   respawnPoint: spawnPointSchema.nullable(),
+  // 只有本次查证未设置个人复活点，才能按世界出生点传送。
+  respawnKnown: z.boolean(),
   position: playerPositionSchema.nullable(),
   gameMode: playerGameModeSchema.nullable(),
   dimension: playerDimensionSchema.nullable(),
@@ -138,17 +148,8 @@ export const playerSchema = z.object({
 /** 玩家列表（在线 + 离线混合，非分页信封） */
 export const playerListSchema = z.array(playerSchema)
 
-/** 详情只保证身份与时长；动态字段在可用时沿用名单的同一契约。 */
-export const playerDetailsResponseSchema = playerSchema.partial().required({
-  name: true,
-  uuid: true,
-  isOnline: true,
-  isOp: true,
-  isWhitelisted: true,
-  isBanned: true,
-  totalPlayTime: true,
-  lastSeen: true,
-})
+/** 单人详情沿用名单结构，额外填充物品栏和复活点读数。 */
+export const playerDetailsResponseSchema = playerSchema
 
 /** 封禁操作响应（临时封禁返回到期时间，永久/未传时长为 null） */
 export const banResponseBodySchema = z.object({

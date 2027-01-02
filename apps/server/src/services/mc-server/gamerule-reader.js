@@ -31,8 +31,7 @@
  * - 26.3      `Game rule random_tick_speed is currently set to 3`
  * - 1.21.11   `Gamerule random_tick_speed is currently set to: 3`
  * - 1.21.9/10 `Gamerule randomTickSpeed is currently set to: 2147483647`
- * 即「Game rule / Gamerule」与「带冒号 / 不带冒号」两个维度各自都要放宽。回包里的名字不参与
- * 判定：`minecraft:` 前缀会被服务端剥掉，条目名一律取**命令实参名**。
+ * 两种文案与有无冒号均可读取；回包规则名只允许与命令实参相差 `minecraft:` 前缀。
  *
  * 「本版本没有这条规则」有独立回包（`Incorrect argument for commandgamerule <name><--[HERE]`），
  * 与「读失败」必须分成两态：前者是事实，后者是没读到。两者都不许在界面上显示成默认值——
@@ -115,20 +114,20 @@ export function parseGameruleRoster(text) {
  * 值只认布尔与整数两种字面量：两档之外的文本不猜，按 unreadable 返回。类型由值形状判定
  * （`true/false` 为 boolean，其余为 integer），因为命令通道本身不报类型。
  */
-export function parseGameruleReply(reply) {
-  const text = String(reply ?? '');
-  const match = /(?:Game rule|Gamerule)\s+\S+\s+is currently set to:?\s*(true|false|-?\d+)\b/i.exec(
+export function parseGameruleReply(reply, expectedName) {
+  const text = String(reply ?? '').trim();
+  const match = /^(?:Game rule|Gamerule) (\S+) is currently set to:? (true|false|-?\d+)$/.exec(
     text,
   );
-  if (match) {
-    const raw = match[1];
+  if (match && (!expectedName || stripNamespace(match[1]) === stripNamespace(expectedName))) {
+    const raw = match[2];
     return {
       status: 'current',
       type: raw === 'true' || raw === 'false' ? 'boolean' : 'integer',
       value: raw,
     };
   }
-  if (/incorrect argument/i.test(text)) {
+  if (/^incorrect argument/i.test(text)) {
     return { status: 'missing', type: null, value: null };
   }
   return { status: 'unreadable', type: null, value: null };
@@ -298,6 +297,14 @@ function sendAndCollect(socket, command, timeoutMs) {
   });
 }
 
+/** 快照和推送均为 TypedGameRule；类型和值矛盾时不能让控件把异常值显示成关或零。 */
+export function isTypedGamerule(rule) {
+  return (
+    (rule?.type === 'boolean' && typeof rule.value === 'boolean') ||
+    (rule?.type === 'integer' && Number.isSafeInteger(rule.value))
+  );
+}
+
 /**
  * 取一份 MSMP 结构化快照。
  *
@@ -322,7 +329,7 @@ export async function _readGamerulesViaMsmp() {
     if (!entry || typeof entry.key !== 'string') continue;
     const name = stripNamespace(entry.key);
     if (!name) continue;
-    const type = entry.type === 'boolean' || entry.type === 'integer' ? entry.type : null;
+    const type = isTypedGamerule(entry) ? entry.type : null;
     // 同一规则可能同时以裸名与命名空间名出现；命名空间形态是 2.0.0 的写法，优先保留
     if (seen.has(name)) {
       if (entry.key.startsWith('minecraft:')) rawKeys.set(name, entry.key);
@@ -331,9 +338,8 @@ export async function _readGamerulesViaMsmp() {
     seen.set(name, true);
     rawKeys.set(name, entry.key);
     if (type) types.set(name, type);
-    const hasValue = typeof entry.value === 'boolean' || typeof entry.value === 'number';
     rules.push(
-      type && hasValue
+      type
         ? { name, status: 'current', type, value: String(entry.value) }
         : { name, status: 'unreadable', type: null, value: null },
     );
@@ -373,7 +379,7 @@ export async function _readGameruleEntry(name) {
     const reply = await this.sendCommandWithResponse(`gamerule ${name}`, {
       timeout: GAMERULE_READ_TIMEOUT_MS,
     });
-    return { name, ...parseGameruleReply(reply) };
+    return { name, ...parseGameruleReply(reply, name) };
   } catch {
     return { name, status: 'unreadable', type: null, value: null };
   }

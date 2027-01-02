@@ -346,6 +346,64 @@ describe('instance-properties.service · 写盘与重启联动编排 applyProper
     expect(instance.sendCommand).toHaveBeenCalledWith('difficulty hard', { requireResponse: true });
   });
 
+  it('运行值与文件不同，按展示值改回文件值也要应用到游戏，失败列出待重启项', async () => {
+    const instance = makeInstance({
+      isRunning: true,
+      properties: { difficulty: 'peaceful', gamemode: 'survival', motd: 'same' },
+      readDifficulty: vi.fn(async () => 'hard'),
+      _readGameTypeFromLevelDat: vi.fn(() => 'creative'),
+      sendCommand: vi
+        .fn()
+        .mockResolvedValueOnce('The difficulty has been set to Peaceful')
+        .mockRejectedValue(new Error('rcon down')),
+    });
+    expect(await getPropertiesView(instance)).toMatchObject({
+      difficulty: 'hard',
+      gamemode: 'creative',
+    });
+    const { restartRequired } = await applyPropertyUpdates(instance, instance.properties);
+    expect(instance.sendCommand.mock.calls.map(([cmd]) => cmd)).toEqual([
+      'difficulty peaceful',
+      'defaultgamemode survival',
+    ]);
+    expect(restartRequired).toEqual(['gamemode']);
+  });
+
+  it('游戏模式按存档展示，显式改回配置值时用 MSMP setter，不查询配置 getter', async () => {
+    const instance = makeInstance({
+      isRunning: true,
+      properties: { gamemode: 'survival' },
+      _readGameTypeFromLevelDat: () => 'creative',
+      _msmpRequest: vi.fn(async () => 'survival'),
+    });
+    expect((await getPropertiesView(instance)).gamemode).toBe('creative');
+    await applyPropertyUpdates(instance, { gamemode: 'survival' });
+    expect(instance._msmpRequest.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ['minecraft:serversettings/game_mode/set', ['survival']],
+    ]);
+  });
+
+  it('属性应用跨越进程更替，不把新进程当作用户提交的目标', async () => {
+    let current = true;
+    const instance = makeInstance({
+      isRunning: true,
+      _currentRunGuard: () => {
+        const run = current;
+        return () => current === run;
+      },
+      _msmpRequest: vi.fn(async () => {
+        current = false;
+        return 'hard';
+      }),
+    });
+    const { restartRequired } = await applyPropertyUpdates(instance, {
+      difficulty: 'hard',
+      gamemode: 'creative',
+    });
+    expect(instance._msmpRequest).toHaveBeenCalledTimes(1);
+    expect(restartRequired).toEqual(['difficulty', 'gamemode']);
+  });
+
   it('运行中命令构造：white-list 布尔分支与 gamemode 命令映射', async () => {
     const instance = makeInstance({
       isRunning: true,
@@ -375,10 +433,23 @@ describe('instance-properties.service · 写盘与重启联动编排 applyProper
 });
 
 describe('instance-properties.service · GET 展示视图 getPropertiesView', () => {
+  it('停服时编辑器读取目标配置，不用已保存的世界覆盖', async () => {
+    const disk = { difficulty: 'easy', gamemode: 'survival' };
+    const instance = makeInstance({
+      isRunning: false,
+      properties: disk,
+      _loadProperties: () => disk,
+      _readGameTypeFromLevelDat: () => 'creative',
+      _readDifficultyFromLevelDat: () => 'hard',
+    });
+    expect(await getPropertiesView(instance)).toEqual(disk);
+  });
+
   it('重读文件并入 + difficulty 运行中真实值覆盖 + gamemode 读 level.dat + 敏感键掩码', async () => {
     const diskProps = { motd: 'file-motd', 'rcon.password': 'secret', difficulty: 'peaceful' };
     const instance = makeInstance({
       properties: diskProps,
+      isRunning: true,
       _loadProperties: vi.fn(() => diskProps),
       readDifficulty: vi.fn(async () => 'hard'),
       _readGameTypeFromLevelDat: vi.fn(() => 'creative'),
@@ -390,6 +461,22 @@ describe('instance-properties.service · GET 展示视图 getPropertiesView', ()
       difficulty: 'hard',
       gamemode: 'creative',
     });
+  });
+
+  it('旧运行的读取结果不能与新一轮的档案拼成展示值', async () => {
+    let current = true;
+    const instance = makeInstance({
+      isRunning: true,
+      properties: { difficulty: 'peaceful', gamemode: 'survival' },
+      _currentRunGuard: () => () => current,
+      readDifficulty: async () => {
+        current = false;
+        return 'hard';
+      },
+      _readGameTypeFromLevelDat: () => 'creative',
+    });
+    const view = await getPropertiesView(instance);
+    expect(view).toEqual(instance.properties);
   });
 
   it('_loadProperties 抛错 → 沿用内存缓存；readDifficulty 抛错 → 不影响主体响应', async () => {

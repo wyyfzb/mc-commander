@@ -655,6 +655,25 @@ describe('WebhookService._sign 与 _truncateBody', () => {
 });
 
 describe('setupWebhookDispatch 事件桥接', () => {
+  it('静默死亡只按来源和差额投递，群消息不推断经过', () => {
+    const dispatch = vi.spyOn(WebhookService, 'dispatch').mockResolvedValue();
+    const sm = new EventEmitter();
+    setupWebhookDispatch(sm);
+    const sample = { instanceId: 'demo', name: 'Steve', source: 'sample', count: 2 };
+    sm.emit('instance:playerDeath', { ...sample, uuid: 'internal', cause: '摔落', killer: 'Alex' });
+    sm.emit('instance:playerDeath', { ...sample, count: 0 });
+    sm.emit('instance:weatherUpdate', {
+      instanceId: 'demo',
+      source: 'sample',
+      weather: 'clear',
+      baseline: true,
+    });
+    expect(dispatch.mock.calls).toEqual([['player.death', { ...sample, type: 'death' }]]);
+    expect(WebhookService._platformMessage(...dispatch.mock.calls[0]).title).toBe(
+      'Steve 的在线统计新增 2 次死亡（具体时间未知）',
+    );
+  });
+
   it('EVENT_MAP 全量映射：玩家/成就源事件分发到对应 webhook 事件', () => {
     const dispatchSpy = vi.spyOn(WebhookService, 'dispatch').mockResolvedValue();
     const sm = new EventEmitter();

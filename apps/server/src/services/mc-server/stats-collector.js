@@ -9,11 +9,25 @@
  */
 
 import { exec } from 'child_process';
-import { pendingDeath, observeHealth, observePlayer, readHealth } from './game-events.js';
-import { isSafePlayerName } from '../../utils/player-utils.js';
+import {
+  pendingDeath,
+  observeHealth,
+  observePlayer,
+  readHealth,
+  reconcileLiveDeaths,
+} from './game-events.js';
+import {
+  isSafePlayerName,
+  playerSessionId,
+  nextPlayerStatsVersion,
+  playerEntityData,
+  parsePlayerGameMode,
+  readPlayerLocation,
+} from '../../utils/player-utils.js';
 import fs from 'fs';
 import { logger } from '../../utils/logger.js';
-import { parseTickMillis } from './perf-parse.js';
+import { compareVersions } from '@mc-commander/schemas';
+import { parseTickMillis, parseGameTime, worldDays } from './perf-parse.js';
 
 export function _startStatsCollection() {
   this._stopStatsCollection();
@@ -33,7 +47,7 @@ export function _startStatsCollection() {
   this._schedulePlayerStats();
   // 定期采集世界状态（时间/天气），实现自然变化的实时同步（每 10 秒一次）。
   // 用递归 setTimeout 串行化：_collectWorldState 是 async 且内部串行 await
-  // 多条 RCON 查询（时间三级 fallback 链 + 天数查询，单轮最多 6 条），
+  // 多条 RCON 查询（昼夜时间、兼容查询与世界年龄），
   // setInterval 不等待回调结束，RCON 卡顿时会多轮采集重叠并发压向服务器。
   // 首轮立即执行（避免启动后 10 秒内无数据），完成后自续链。
   const worldStateEpoch = this._worldStateEpoch;
@@ -136,6 +150,11 @@ export function _stopStatsCollection() {
   this._playerStatsEpoch++;
   this._lastPlayerStats = null;
   this._savedWeather = null;
+  this._weatherKnown = false;
+  this._weatherKey = null;
+  this._weatherTransition = null;
+  this._worldEchoes = [];
+  this._worldWrites?.clear();
   this._msptEpoch++;
   this._worldStateEpoch++;
   this.tps = null;
@@ -325,124 +344,146 @@ export async function _collectMspt() {
   this._emitPerformance();
 }
 
-/// 定期采集世界状态（时间、天气），实现自然变化的实时同步。
-/// 每 10 秒执行一次：
-///   - 通过 RCON 查询 time query daytime（兼容旧版和 MC 26.1+ 新格式）
-///   - 通过 RCON 查询 time query gametime 计算世界天数
-///   - 从 level.dat 读取天气状态（自然天气变化不会产生日志，必须轮询）
-/// 任何值变化时推送 performanceUpdate / weatherUpdate 事件给前端。
+// 26.3 的内联谓词判别键是 type。未知版本只在明确语法错误时尝试另一种，空响应不是晴。
+async function sampleWeather(mc, current) {
+  const version = mc._getMcVersion();
+  const support = compareVersions(version, '1.20.5');
+  if (support != null && support < 0) return null;
+  const modern = compareVersions(version, '26.3');
+  const keys = mc._weatherKey
+    ? [mc._weatherKey]
+    : modern == null
+      ? ['type', 'condition']
+      : [modern >= 0 ? 'type' : 'condition'];
+  for (const key of keys) {
+    const query = async (flag) => {
+      const command = `execute in minecraft:overworld if predicate {${key}:"minecraft:weather_check",${flag}:true}`;
+      const reply = await mc._rconSend(command).catch(() => null);
+      return typeof reply === 'string' ? reply.trim() : '';
+    };
+    const rain = await query('raining');
+    if (!current()) return null;
+    if (rain !== 'Test passed' && rain !== 'Test failed') {
+      if (
+        /^(?:Incorrect argument|Unknown or incomplete command|Failed to parse|No key )/i.test(rain)
+      )
+        continue;
+      return null;
+    }
+    mc._weatherKey = key;
+    if (rain === 'Test failed') return 'clear';
+    const thunder = await query('thundering');
+    if (thunder === 'Test passed') return 'thunder';
+    if (thunder === 'Test failed') return 'rain';
+    return null;
+  }
+  return null;
+}
+
+// 原版实测天气渐变最长 92 刻。按游戏实际推进留足 100 刻，暂停和低 TPS 不消耗墙钟预算。
+function reconcileWeather(mc, live, gameTime) {
+  const saved = mc._readWeatherSnapshot();
+  const last = mc._savedWeather;
+  const fresh =
+    saved && saved.version !== last?.version && (!last || saved.modified >= last.modified);
+  if (fresh) mc._savedWeather = saved;
+  let value = live;
+  if (live) {
+    const transition = mc._weatherTransition;
+    if (transition && live !== mc._weather) {
+      if (gameTime == null) return;
+      if (transition.start == null || gameTime < transition.start) transition.start = gameTime;
+      if (gameTime - transition.start < 100) return;
+    }
+  } else {
+    if (!fresh) return;
+    value = saved.weather;
+  }
+  mc._weatherTransition = null;
+  const baseline = !mc._weatherKnown;
+  mc._weatherKnown = true;
+  if (value === mc._weather) return;
+  mc._weather = value;
+  mc.emit('weatherUpdate', { weather: value, source: live ? 'sample' : 'save', baseline });
+}
+
 export async function _collectWorldState() {
-  // 接管实例仅走 RCON 查询（无管道依赖），与常规实例同语义
   if ((!this.process && !this.adopted) || !this.isRunning) return;
-
   const epoch = this._worldStateEpoch;
+  const sameRun = this._currentRunGuard();
+  const current = () => epoch === this._worldStateEpoch && sameRun();
+  const timeRevision = this._timeRevision;
+  const weatherRevision = this._weatherRevision;
+  const online = this.isRconConnected;
+  const sample = online ? await this._queryWorldTime(current).catch(() => null) : null;
+  if (!current()) return;
+  const canRead = () => current() && weatherRevision === this._weatherRevision;
+  const weather = online && canRead() ? await sampleWeather(this, canRead) : null;
+  if (!current()) return;
   let changed = false;
-
-  // 1. 通过 RCON 查询世界时间 (0-24000) 与世界天数，兼容新旧 MC 版本。
-  //    - MC 26.2+: time query minecraft:day 返回 timeline 当前循环内 tick，
-  //      time set 后能正确反映（gametime 是总 tick，不会随 time set 变化，
-  //      不能用于计算当前时间）
-  //    - 旧版: time query daytime 返回 0-24000
-  if (this.isRconConnected) {
-    try {
-      const timeState = await this._queryWorldTime();
-      if (epoch !== this._worldStateEpoch) return;
-      if (timeState) {
-        if (timeState.time != null && timeState.time !== this._worldTime) {
-          this._worldTime = timeState.time;
-          changed = true;
-        }
-        if (timeState.day != null && timeState.day !== this._worldDay) {
-          this._worldDay = timeState.day;
-          changed = true;
-        }
-      }
-    } catch {}
-  }
-
-  // 2. 从 level.dat 读取天气状态（不依赖 RCON）
-  //    自然天气变化不会产生控制台日志，只能通过轮询 level.dat 同步。
-  //    level.dat 在服务器存档时更新，默认存档间隔 5 分钟，可接受。
-  if (epoch !== this._worldStateEpoch) return;
-  const newWeather = this._readWeatherFromLevelDat();
-  // 存档可能比命令回执晚数分钟；相同的旧快照不能覆盖已观察到的实时变化。
-  if (newWeather && newWeather !== this._savedWeather) {
-    const baseline = !this._savedWeather;
-    this._savedWeather = newWeather;
-    if (newWeather !== this._weather) {
-      this._weather = newWeather;
-      this.emit('weatherUpdate', { weather: this._weather, source: 'save', baseline });
+  if (online) {
+    const time = sample?.time ?? null;
+    const day = worldDays(sample?.gameTime);
+    if (this._timeRevision === timeRevision && this._worldTime !== time) {
+      this._worldTime = time;
+      changed = true;
+    }
+    if (day !== this._worldDay) {
+      this._worldDay = day;
+      changed = true;
     }
   }
+  if (canRead()) reconcileWeather(this, weather, sample?.gameTime);
+  if (changed && current()) this._emitPerformance();
+}
 
-  // 4. 状态有变化时推送 performanceUpdate（含 worldTime/worldDay）
-  if (changed) {
-    this._emitPerformance();
+// 昼夜时刻受调时影响，只有独立的 gametime 能度量实际经过的游戏刻。
+export async function _queryWorldTime(current = () => true) {
+  let time = null;
+  for (const [command, pattern] of [
+    ['time query minecraft:day', /^Timeline minecraft:day is at (\d+) tick\(s\)$/i],
+    ['time query daytime', /^The time is (\d+)$/i],
+  ]) {
+    const reply = await this._rconSend(command).catch(() => null);
+    if (!current()) return null;
+    const ticks = Number(reply?.trim().match(pattern)?.[1]);
+    if (Number.isSafeInteger(ticks)) {
+      time = ticks % 24000;
+      break;
+    }
   }
+  const gameTime = await this._queryGameTime();
+  return time == null && gameTime == null ? null : { time, gameTime };
 }
 
-/// 查询世界时间（0-24000 tick）与世界天数，兼容新旧 MC 版本。
-///
-/// 时间来源（会随 time set 变化，是正确的时间来源）：
-/// 1. MC 26.2+：`time query minecraft:day`（返回 timeline 当前循环内 tick）
-/// 2. 旧版：`time query daytime`（返回 0-24000）
-/// 3. 兜底：`time query gametime` 总 tick % 24000（gametime 不随 time set 变化）
-///
-/// 天数统一用 `time query gametime` / 24000 计算（gametime 是总 tick，反映真实世界年龄；
-/// MC 26.2 的 `minecraft:day repetition` 不表示真实天数，不能采用）。
-///
-/// 返回 { time, day }，失败返回 null。
-export async function _queryWorldTime() {
-  // 1. MC 26.2+：timeline 查询
-  //    输出: "Timeline minecraft:day is at 13000 tick(s)"
-  try {
-    const dayResult = await this._rconSend('time query minecraft:day');
-    const dayMatch = dayResult.match(/is at\s+(\d+)\s+tick/i);
-    if (dayMatch) {
-      const time = parseInt(dayMatch[1], 10);
-      const day = await this._queryWorldDay();
-      return { time, day };
-    }
-  } catch {}
-
-  // 2. 旧版：time query daytime（0-24000）
-  //    输出: "The time is 13000"
-  try {
-    const daytimeResult = await this._rconSend('time query daytime');
-    const daytimeMatch = daytimeResult.match(/The time is\s+(\d+)/i);
-    if (daytimeMatch) {
-      const time = parseInt(daytimeMatch[1], 10);
-      const day = await this._queryWorldDay();
-      return { time, day };
-    }
-  } catch {}
-
-  // 3. 兜底：time query gametime % 24000
-  try {
-    const gametimeResult = await this._rconSend('time query gametime');
-    const gameMatch = gametimeResult.match(/(\d+)/);
-    if (gameMatch) {
-      const totalTicks = parseInt(gameMatch[1], 10);
-      return { time: totalTicks % 24000, day: Math.floor(totalTicks / 24000) };
-    }
-  } catch {}
-  return null;
+export async function _queryGameTime() {
+  return parseGameTime(await this._rconSend('time query gametime').catch(() => null));
 }
 
-/// 通过 gametime 计算世界天数（总 tick / 24000）。
-/// gametime 是自世界创建以来的累计 tick，不随 time set 变化，反映真实世界年龄。
-export async function _queryWorldDay() {
-  try {
-    const gametimeResult = await this._rconSend('time query gametime');
-    const gameMatch = gametimeResult.match(/(\d+)/);
-    if (gameMatch) return Math.floor(parseInt(gameMatch[1], 10) / 24000);
-  } catch {}
-  return null;
+// 断线使当次会话的实时读数失效；事件比较基线与入睡状态仍等待有效采样。
+function clearPlayerReadings(mc) {
+  const stats = new WeakMap();
+  let changed = false;
+  const missing = { health: null, armor: null, position: null, dimension: null, gameMode: null };
+  for (const [name, session] of mc.players) {
+    if (!isSafePlayerName(name) || !session?._cachedDetails) continue;
+    if (!Object.keys(missing).some((key) => session._cachedDetails[key] != null)) continue;
+    session.statsVersion = nextPlayerStatsVersion(session);
+    Object.assign(session._cachedDetails, missing);
+    changed = true;
+    stats.set(session, {
+      name,
+      sessionId: playerSessionId(session),
+      statsVersion: session.statsVersion,
+      ...missing,
+      isSleeping: null,
+    });
+  }
+  if (!changed) return;
+  mc._lastPlayerStats = stats;
+  mc.emit('playerStatsUpdate', mc._playerStatsSnapshot());
 }
 
-/// 通过 RCON 定期采集在线玩家的血量、坐标、入睡状态
-/// 每 5 秒执行一次（_schedulePlayerStats 递归 setTimeout 串行化），通过 playerStatsUpdate 事件推送给前端
-/// 同时更新 _sleepingPlayers 计数，变化时推送 performanceUpdate
 export async function _collectPlayerStats() {
   const epoch = this._playerStatsEpoch;
   // 无在线玩家时清零入睡计数
@@ -454,76 +495,63 @@ export async function _collectPlayerStats() {
     return;
   }
 
-  // 检查 RCON 配置（不检查实际连接状态，_rconSend 会自动建立连接）。
-  // 复用 isRconConnected getter：它每次重读磁盘 server.properties 并顺带刷新
-  // 内存缓存（files 路由编辑/游戏内命令会写回文件）。旧代码
-  // `this.properties || this._loadProperties()` 兜底重读分支恒不生效——
-  // 构造时缓存的对象恒为 truthy（{} 也是对象），文件编辑启用 enable-rcon 或
-  // 修改 rcon.password 后采集仍按陈旧快照跳过或使用旧密码。
-  if (!this.isRconConnected) {
-    return;
-  }
-
-  // 确保 RCON 连接已建立，失败则跳过本次采集
+  if (!this.isRconConnected) return clearPlayerReadings(this);
   try {
     await this._rconEnsureConnected();
   } catch (e) {
+    if (epoch === this._playerStatsEpoch) clearPlayerReadings(this);
     logger.warn(`[${this.id}] RCON connect failed in _collectPlayerStats: ${e.message}`);
     return;
   }
 
   const stats = new WeakMap();
+  const probe = {};
   for (const [name, session] of [...this.players]) {
     if (epoch !== this._playerStatsEpoch) return;
     if (!isSafePlayerName(name) || this.players.get(name) !== session) continue;
     const pending = pendingDeath(session);
+    const statsVersion = nextPlayerStatsVersion(session);
     try {
-      // 串行查询，避免 RCON 并发导致响应错乱
-      const healthResult = await this._rconSend(`data get entity ${name} Health`).catch((e) => {
-        logger.warn(`[${this.id}] RCON Health query failed for ${name}: ${e.message}`);
-        return null;
-      });
-      const posResult = await this._rconSend(`data get entity ${name} Pos`).catch((e) => {
-        logger.warn(`[${this.id}] RCON Pos query failed for ${name}: ${e.message}`);
-        return null;
-      });
-      const sleepResult = await this._rconSend(`data get entity ${name} SleepTimer`).catch((e) => {
-        logger.warn(`[${this.id}] RCON SleepTimer query failed for ${name}: ${e.message}`);
-        return null;
-      });
-      // 护甲：使用 /attribute 按属性名查询最终值（含装备加成）
-      // 旧代码用 Attributes[4].base 硬编码索引，插件改变属性顺序时会读到错误值
-      const armorVal = await this._queryAttribute(
+      const current = () => epoch === this._playerStatsEpoch && this.players.get(name) === session;
+      const read = async (field) => {
+        if (!current()) return null;
+        return this._rconSend(`data get entity ${name} ${field}`).catch((error) => {
+          logger.warn(`[${this.id}] RCON ${field} query failed for ${name}: ${error.message}`);
+          return null;
+        });
+      };
+      const health = readHealth(await read('Health'), name);
+      const { dimension, position, rawDimension } = await readPlayerLocation(read, name);
+      const sleep = playerEntityData(await read('SleepTimer'), name)?.match(/^(-?\d+)[sS]?$/);
+      const isSleeping = sleep ? Number(sleep[1]) > 0 : null;
+      if (!current()) continue;
+      const armor = await this._queryAttribute(
         (cmd) => this._rconSend(cmd),
         name,
         'minecraft:generic.armor',
         'minecraft:armor',
       );
-
-      if (epoch !== this._playerStatsEpoch || this.players.get(name) !== session) continue;
-      const dimension = await this._rconSend(`data get entity ${name} Dimension`).catch(() => null);
-      const health = readHealth(healthResult, name);
+      const gameMode = parsePlayerGameMode(await read('playerGameType'), name);
       await observeHealth(this, session, epoch, pending, health);
-      if (epoch !== this._playerStatsEpoch || this.players.get(name) !== session) continue;
-      let armor = null;
-      let position = null;
-      if (armorVal != null) {
-        armor = armorVal;
-      }
-      if (posResult) {
-        // 返回格式: "Steve has the following entity data: [1.0d, 64.0d, 2.0d]"
-        const m = posResult.match(/\[(-?[\d.]+)[dD]?, (-?[\d.]+)[dD]?, (-?[\d.]+)[dD]?\]/);
-        if (m) position = { x: parseFloat(m[1]), y: parseFloat(m[2]), z: parseFloat(m[3]) };
-      }
-      const sleep = sleepResult?.match(/^(\S+) has the following entity data:\s*(-?\d+)[sS]?\s*$/);
-      const isSleeping = sleep && sleep[1] === name ? Number(sleep[2]) > 0 : null;
-      const details = (session._cachedDetails ??= {});
-      if (health != null) details.health = health;
-      if (armor != null) details.armor = armor;
-      if (position != null) details.position = position;
+      if (!current()) continue;
+      await reconcileLiveDeaths(this, session, epoch, probe);
+      if (!current() || (session.statsVersion ?? 0) >= statsVersion) continue;
+      const details = { ...session._cachedDetails, dimension, gameMode, health, armor, position };
       if (isSleeping != null) details.isSleeping = isSleeping;
-      observePlayer(this, session, dimension, isSleeping);
-      stats.set(session, { name, health, armor, position, isSleeping });
+      session._cachedDetails = details;
+      session.statsVersion = statsVersion;
+      observePlayer(this, session, rawDimension, isSleeping);
+      stats.set(session, {
+        name,
+        sessionId: playerSessionId(session),
+        statsVersion,
+        dimension,
+        gameMode,
+        health,
+        armor,
+        position,
+        isSleeping,
+      });
     } catch (e) {
       // 单个玩家查询失败，跳过
       logger.warn(`[${this.id}] Player stats query failed for ${name}: ${e.message}`);

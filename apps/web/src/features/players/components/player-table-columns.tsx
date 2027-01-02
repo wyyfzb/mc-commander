@@ -1,6 +1,6 @@
 import type { ColumnDef } from '@tanstack/react-table'
 import { Checkbox } from '@/components/ui/checkbox'
-import { formatCoords } from './teleport/teleport-utils'
+import { dimensionLabel, formatCoords } from './teleport/teleport-utils'
 import type { Player } from '@/api/types'
 import { playerSelectionKey, type PlayerDetailTab } from '../store'
 import { paginatePlayerRows } from '../player-pagination'
@@ -13,7 +13,12 @@ import {
   PlayerVitals,
 } from './player-badges'
 import { PlayerRowMenu } from './player-row-menu'
-import { DIMENSION_META, GAME_MODE_LABELS, features } from './player-table-config'
+import {
+  DIMENSION_META,
+  GAME_MODE_LABELS,
+  features,
+  isVanillaDimension,
+} from './player-table-config'
 
 export const SECONDARY_COLUMN_IDS = new Set([
   'gameMode',
@@ -122,10 +127,10 @@ export function buildPlayerColumns({
     {
       id: 'location',
       header: '所在位置',
-      accessorFn: (p) => (p.dimension ? DIMENSION_META[p.dimension].label : ''),
+      accessorFn: (p) => (p.dimension ? dimensionLabel(p.dimension) : ''),
       cell: ({ row }) => {
         const p = row.original
-        const meta = p.dimension ? DIMENSION_META[p.dimension] : null
+        const meta = isVanillaDimension(p.dimension) ? DIMENSION_META[p.dimension] : null
         const coords = p.position ? formatCoords(p.position) : null
         return (
           <div className="min-w-0 text-mcs-xs">
@@ -137,7 +142,9 @@ export function buildPlayerColumns({
                   aria-hidden
                 />
               )}
-              <span className="truncate">{meta?.label ?? '未知维度'}</span>
+              <span className="truncate" title={p.dimension ?? undefined}>
+                {dimensionLabel(p.dimension)}
+              </span>
             </span>
             <span
               className="block truncate font-mono text-mcs-xs text-mcs-text-muted"

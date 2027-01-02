@@ -1,11 +1,13 @@
 <h1 align="center">MC_Commander</h1>
-<p align="center">自托管的 Minecraft 服务器管理面板：不装插件、不进游戏，在浏览器里管玩家、管服务器。</p>
+<p align="center">在浏览器里了解游戏动态，管理玩家和世界，维护 Minecraft Java 版服务器。</p>
 
 <p align="center">
   <img src="https://img.shields.io/github/actions/workflow/status/wyyfzb/mc-commander/ci.yml?branch=main&style=flat-square&label=CI" alt="CI">
   <img src="https://img.shields.io/github/v/release/wyyfzb/mc-commander?style=flat-square&label=version&color=blue" alt="Version">
   <img src="https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square" alt="License">
 </p>
+
+今天谁来过？玩家现在在哪个维度？刚改的规则生效了吗？服务器卡顿时该从哪里查起？MC Commander 把玩家、世界和服务器的运行情况放在同一个自托管面板里。从开服、日常巡服到备份恢复，你可以在电脑或手机上查看情况、处理问题、核对结果。
 
 <p align="center">
   <a href="#快速开始"><b>我要安装 →</b></a>　·　<a href="https://github.com/wyyfzb/mc-commander"><b>我要看代码 →</b></a>
@@ -18,14 +20,17 @@
 </p>
 
 ## 它适合谁 / 不适合谁
-只做「服务器与玩家本身」的管理：原版做不到的操作（离线玩家背包写入、禁言）不做伪实现，插件生态里的玩法功能也不替代。
+
+MC Commander 是面向服主的自托管 Minecraft Java 版管理面板。日常巡服不必登录游戏，也不强制安装配套插件。
 
 | 判断 | 说明 |
 |---|---|
-| **适合** | 一台到几台自己的 MC 服，想少敲命令的服主 |
-| **适合** | 不想在服务端装插件、也不想进游戏的管理场景 |
-| **不适合** | 要卖服务器 / 多租户分权 / 资源配额 |
-| **不适合** | 要权限组、经济、领地这类玩法插件功能 |
+| **适合** | 管理自己的一台或多台服务器，想少敲命令，随时查看游戏动态、处理问题 |
+| **适合** | 运行原版（Vanilla），或需要管理 Paper、Purpur 的插件及 Fabric、Forge 的模组 |
+| **不适合** | 出售服务器，需要多租户分权或资源配额 |
+| **不适合** | 想用面板代替权限组、经济、领地等玩法插件 |
+
+可用功能取决于服务端、游戏版本和连接状态。调时、切换天气和部分玩家读数需要 RCON。Minecraft Java 版 1.21.9 起，支持服务器管理协议（MSMP）的服务端还可推送部分变化。日志可能缺少播报，定期采样也可能错过短暂变化。
 
 ## 快速开始
 
@@ -87,18 +92,19 @@ sudo VERSION="$tag" bash "$installer"
 
 | 想做什么 | 去哪里 |
 |---|---|
-| **玩家** | 侧栏「玩家」：给物品、传送、封禁、白名单、OP、踢出，命令全部由面板生成 |
-| **世界** | 侧栏「世界」：server.properties 全表单 + 游戏规则，热改属性保存即生效 |
+| **游戏动态** | 顶栏铃铛 →「游戏动态」：按服务器查看玩家进出、公开聊天等记录 |
+| **玩家** | 侧栏「玩家」：查看玩家详情，给物品、传送、封禁、管理白名单和 OP |
+| **世界** | 侧栏「世界」：刷新游戏规则核对当前值；修改服务器属性后，按保存结果确认哪些项需重启 |
 | **备份** | 侧栏「备份」：立即备份、一键恢复、下载到本机做离机副本 |
 | **文件** | 侧栏「文件」：浏览、编辑、上传、下载，编辑器里 Ctrl/⌘+S 保存 |
 | **任务** | 侧栏「定时任务」：重启 / 备份 / 执行命令 / 停止 / 启动，cron 可视化编辑 |
-| **通知** | 顶栏铃铛：未读徽章 + 抽屉，游戏事件、备份失败、资源告警都在这里 |
+| **通知** | 顶栏铃铛 →「异常」：查看备份失败、资源告警等问题 |
 
 更细的操作步骤与逐页截图见[用户指南](docs/user-guide.md)。
 
 ## 界面一览
 
-| 世界页：属性表单与游戏规则放在一起，热改保存即生效 | 文件页：浏览、上传、下载，内置编辑器改配置 |
+| 世界页：查看维度概览、修改服务器属性和游戏规则 | 文件页：浏览、上传、下载，内置编辑器改配置 |
 |---|---|
 | ![世界](docs/assets/screenshots/world.png) | ![文件](docs/assets/screenshots/files.png) |
 
@@ -159,7 +165,7 @@ sudo systemctl start mc-commander
 先看通知与备份列表里的失败原因；再查磁盘剩余空间、Linux 是否装了 `rsync`、备份目录与服务器目录是否在同一个文件系统上。
 
 **数据不是实时刷新**
-MC 1.21.9 及更新版本由面板在每次启动前核对实时推送配置，缺失或失效时自动补齐并持久写入 `server.properties`，更旧的版本走 30 秒轮询。面板没有关闭入口；`server.properties` 里是关闭状态（含 MC 首启写入的默认值）时，下次由面板启动会改回开启。
+面板启动 Minecraft Java 版 1.21.9 及以上的服务器前，会核对 MSMP 配置，缺失或失效时自动补齐并写入 `server.properties`。面板没有关闭入口；若手动关闭，下次由面板启动时会重新启用。版本较旧或推送未连通时，面板每 30 秒尝试刷新服务器状态。可到「帮助 → 排障」检查 RCON 配置和 MSMP 连接。
 
 **面板数据丢了 / 换机器**
 面板自身每天快照到 `var/backups/panel/`：停服务 → 把目标快照复制为 `var/data/mc_commander.db`、同名 `.env` 副本复制回 `apps/server/.env` → 删掉 `-wal` / `-shm` 残留 → 启动。快照含 `.env` 伴生副本（认证凭据），请按敏感数据处置；服务器世界数据用服务器备份恢复，两者相互独立。

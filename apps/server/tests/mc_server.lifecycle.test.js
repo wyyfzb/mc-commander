@@ -807,6 +807,7 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
     it('写管道失败不能返回已投递，需要游戏回执时不能走管道', async () => {
       const instance = createRconInstance();
       instance.properties = {};
+      instance._weather = 'clear';
       const write = instance.process.stdin.write.mockImplementation((_, done) =>
         done(new Error('EPIPE')),
       );
@@ -816,6 +817,29 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
         code: 50302,
       });
       expect(write).toHaveBeenCalledTimes(1);
+    });
+
+    it('没有控制台回声时用游戏回执同步时钟和天气，重复日志不重复广播', async () => {
+      const instance = createRconInstance();
+      const weather = vi.fn();
+      const performance = vi.fn();
+      instance.on('weatherUpdate', weather);
+      instance.on('performanceUpdate', performance);
+      const thunder = 'Set the weather to rain and thunder';
+      const noon = 'Set minecraft:overworld to time marker minecraft:noon';
+      const replies = {
+        'weather thunder': thunder,
+        'time set noon': noon,
+        'time query gametime': 'The game time is 324576 tick(s)',
+      };
+      vi.spyOn(instance, '_rconSend').mockImplementation(async (command) => replies[command]);
+      await instance.sendCommand('weather thunder', { requireResponse: true });
+      await instance.sendCommand('time set noon', { requireResponse: true });
+      expect(weather).toHaveBeenCalledWith({ weather: 'thunder' });
+      expect(performance).toHaveBeenCalledWith(expect.objectContaining({ worldTime: 6000 }));
+      instance._parseOutput(`[Rcon: ${thunder}]\n[Rcon: ${noon}]`);
+      expect(weather).toHaveBeenCalledTimes(1);
+      expect(performance).toHaveBeenCalledTimes(1);
     });
 
     it('RCON 已写入但没有收到回执时不改用 stdin 重发', async () => {
@@ -1328,7 +1352,9 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       Rcon.connect.mockResolvedValue(makeFakeRconClient());
       vi.spyOn(instance, '_rconSend')
         .mockResolvedValueOnce('Steve has the following entity data: 20.0f') // Health
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]') // Pos
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: 100'); // SleepTimer
       const statsSpy = vi.fn();
       instance.on('playerStatsUpdate', statsSpy);
@@ -1349,7 +1375,9 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       Rcon.connect.mockResolvedValue(makeFakeRconClient());
       vi.spyOn(instance, '_rconSend')
         .mockResolvedValueOnce('Steve has the following entity data: 20.0f')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: 0');
 
       await instance._collectPlayerStats();
@@ -1364,7 +1392,9 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       Rcon.connect.mockResolvedValue(makeFakeRconClient());
       vi.spyOn(instance, '_rconSend')
         .mockResolvedValueOnce('Steve has the following entity data: 20.0f')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: 100');
       const perfSpy = vi.fn();
       instance.on('performanceUpdate', perfSpy);
@@ -1382,7 +1412,9 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       Rcon.connect.mockResolvedValue(makeFakeRconClient());
       vi.spyOn(instance, '_rconSend')
         .mockResolvedValueOnce('Steve has the following entity data: 20.0f')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: 100');
       const perfSpy = vi.fn();
       instance.on('performanceUpdate', perfSpy);
@@ -1400,7 +1432,9 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       // MC 26.x+ 可能返回带类型后缀的 NBT 格式
       vi.spyOn(instance, '_rconSend')
         .mockResolvedValueOnce('Steve has the following entity data: 20.0f')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: 100s');
 
       await instance._collectPlayerStats();
@@ -1414,18 +1448,12 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       instance.players.set('Alex', { name: 'Alex', joinTime: Date.now(), totalPlayTime: 0 });
       Rcon.connect.mockResolvedValue(makeFakeRconClient());
       const consoleSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true); // logger.warn 走 stderr
-      // Steve 的 SleepTimer 查询失败，Alex 正常入睡
-      vi.spyOn(instance, '_rconSend')
-        .mockResolvedValueOnce('Steve has the following entity data: 20.0f')
-        .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]')
-        .mockRejectedValueOnce(new Error('RCON timeout')) // Steve SleepTimer fail
-        .mockResolvedValueOnce('Total value for attribute minecraft:generic.armor for Steve is 8.0')
-        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
-        .mockResolvedValueOnce('Alex has the following entity data: 20.0f')
-        .mockResolvedValueOnce('Alex has the following entity data: [3.0d, 64.0d, 4.0d]')
-        .mockResolvedValueOnce('Alex has the following entity data: 100')
-        .mockResolvedValueOnce('Total value for attribute minecraft:generic.armor for Alex is 7.0')
-        .mockResolvedValueOnce('Alex has the following entity data: "minecraft:overworld"');
+      vi.spyOn(instance, '_rconSend').mockImplementation(async (cmd) => {
+        if (cmd === 'data get entity Steve SleepTimer') throw new Error('RCON timeout');
+        if (cmd === 'data get entity Alex SleepTimer')
+          return 'Alex has the following entity data: 100';
+        return '';
+      });
 
       await instance._collectPlayerStats();
 
@@ -1444,7 +1472,9 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
       // 某些情况下服务器返回错误（字段不存在）
       vi.spyOn(instance, '_rconSend')
         .mockResolvedValueOnce('Steve has the following entity data: 20.0f')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve has the following entity data: [1.0d, 64.0d, 2.0d]')
+        .mockResolvedValueOnce('Steve has the following entity data: "minecraft:overworld"')
         .mockResolvedValueOnce('Steve does not have the following entity data: SleepTimer');
 
       await instance._collectPlayerStats();
@@ -1471,14 +1501,14 @@ describe('MCServerInstance lifecycle / RCON / stats timers', () => {
 
       await instance._collectPlayerStats();
 
-      // 命令应按顺序串行执行（Health/Pos/SleepTimer/Armor）
-      // 护甲改用 /attribute 按属性名查询（兼容 1.21.2+ 属性ID变更）
       expect(callOrder).toEqual([
         'data get entity Steve Health',
+        'data get entity Steve Dimension',
         'data get entity Steve Pos',
+        'data get entity Steve Dimension',
         'data get entity Steve SleepTimer',
         'attribute Steve minecraft:generic.armor get',
-        'data get entity Steve Dimension',
+        'data get entity Steve playerGameType',
       ]);
     });
   });

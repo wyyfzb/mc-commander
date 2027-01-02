@@ -1,16 +1,33 @@
-import { useId, useState } from 'react'
-import { ChevronDown, CloudLightning, CloudRain, Moon, Sun } from 'lucide-react'
-import { worldTimePhase } from '@/lib/format'
-import { Chip } from '@/components/mcs/chip'
-import { Button } from '@/components/ui/button'
-import { Card, CardHeader, CardTitle } from '@/components/mcs/card'
-import { WorldLandscape } from '@/components/mcs/world-landscape'
+import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import {
+  CloudLightning,
+  CloudRain,
+  CloudSun,
+  MoonStar,
+  Sun,
+  Sunrise,
+  Sunset,
+  type LucideIcon,
+} from 'lucide-react'
+import { queryKeys } from '@/api/queries'
+import type { InstanceStatus, WeatherType } from '@/api/types'
+import {
+  WORLD_TIME_PHASES,
+  WORLD_TIME_SEGMENT,
+  worldTimeSegment,
+  type WorldTimePhase,
+} from '@/lib/format'
+import { Card } from '@/components/mcs/card'
+import { NoticeBanner } from '@/components/mcs/notice-banner'
+import { SegmentedControl } from '@/components/mcs/segmented-control'
+import { WorldLandscape, type WorldSky } from '@/components/mcs/world-landscape'
 import { useServerStore } from '@/stores/server'
 import { useSendCommand } from '@/hooks/use-send-command'
-import { useRadioGroup } from '@/hooks/use-radio-group'
 import { useNow } from '@/hooks/use-now'
 
-/** 0 tick 是清晨 6 点，时针跟随服务器读数，昼夜循环可能被暂停。 */
+/** 0 tick 对应清晨 6 点。 */
 export function worldClock(tick: number) {
   const t = ((tick % 24000) + 24000) % 24000
   const hours = (6 + Math.floor(t / 1000)) % 24
@@ -18,170 +35,241 @@ export function worldClock(tick: number) {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
 }
 
-const WEATHER_PRESETS = [
-  { key: 'clear', label: '晴天', cmd: 'weather clear' },
-  { key: 'rain', label: '雨天', cmd: 'weather rain' },
-  { key: 'thunder', label: '雷暴', cmd: 'weather thunder' },
+const WEATHER_OPTIONS = [
+  { value: 'clear', label: '晴天', icon: CloudSun },
+  { value: 'rain', label: '雨天', icon: CloudRain },
+  { value: 'thunder', label: '雷暴', icon: CloudLightning },
 ] as const
 
-type WeatherKey = (typeof WEATHER_PRESETS)[number]['key']
+// /time set day 落在 1000，sunset 不是原版时标。
+const TIME_PRESETS = {
+  日出: { cmd: 'time set 0', sky: 'day', icon: Sunrise },
+  正午: { cmd: 'time set noon', sky: 'noon', icon: Sun },
+  日落: { cmd: 'time set 12000', sky: 'evening', icon: Sunset },
+  午夜: { cmd: 'time set midnight', sky: 'midnight', icon: MoonStar },
+} satisfies Record<WorldTimePhase, { cmd: string; sky: WorldSky; icon: LucideIcon }>
 
-// /time set 不接受 sunset；黄昏用与 worldTimePhase 对齐的数值 tick。
-const TIME_PRESETS = [
-  { key: 'day', label: '白天', cmd: 'time set day', tick: 1000 },
-  { key: 'noon', label: '正午', cmd: 'time set noon', tick: 6000 },
-  { key: 'evening', label: '黄昏', cmd: 'time set 12000', tick: 12000 },
-  { key: 'night', label: '夜晚', cmd: 'time set night', tick: 13000 },
-  { key: 'midnight', label: '午夜', cmd: 'time set midnight', tick: 18000 },
-] as const
+const TIME_OPTIONS = WORLD_TIME_PHASES.map((phase, index) => ({
+  value: phase,
+  label: phase,
+  description: `立即调至 ${worldClock(index * WORLD_TIME_SEGMENT)}`,
+  icon: TIME_PRESETS[phase].icon,
+}))
 
-const WEATHER_LABEL = { clear: '晴朗', rain: '雨天', thunder: '雷暴' } satisfies Record<
-  WeatherKey,
-  string
->
+const TICKS_PER_SECOND = 20
+// 世界采样间隔为 10 秒，留出串行查询的延迟。性能推送可能反复携带同一次采样。
+const SAMPLE_EXPIRY_MS = 15_000
+
+function useWorldTick(tick: number | null, live: boolean) {
+  const now = useNow(1000)
+  const [sample, setSample] = useState({ tick, live, at: now, moving: false })
+  if (sample.tick !== tick || sample.live !== live) {
+    const elapsed = now - sample.at
+    const delta = tick == null || sample.tick == null ? 0 : (tick - sample.tick + 24000) % 24000
+    // 只补间正常流逝；秒级计时器允许约一秒的采样偏差，跳时不能当作速率依据。
+    const moving =
+      live &&
+      sample.live &&
+      elapsed > 0 &&
+      elapsed <= SAMPLE_EXPIRY_MS &&
+      delta > 0 &&
+      Math.abs(delta / TICKS_PER_SECOND - elapsed / 1000) <= 1
+    setSample({ tick, live, at: now, moving })
+  }
+
+  const age = Math.max(0, now - sample.at)
+  const moving = live && sample.moving && sample.tick === tick && age < SAMPLE_EXPIRY_MS
+  const seconds = moving ? Math.floor(age / 1000) : 0
+  return {
+    tick: tick == null ? null : tick + seconds * TICKS_PER_SECOND,
+    estimated: seconds > 0,
+    moving,
+    stale: age >= SAMPLE_EXPIRY_MS,
+  }
+}
+
+function formatRemaining(ticks: number) {
+  const seconds = Math.ceil(ticks / TICKS_PER_SECOND)
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+// 天气和时间各自等待游戏回执，互不阻塞。只有服务器读数可以改变选中项。
+function useWorldControl(field: 'weather' | 'worldTime', current: string | null) {
+  const queryClient = useQueryClient()
+  const { send, sending, failed } = useSendCommand()
+  const [target, setTarget] = useState<string | null>(null)
+  if (target && (current === target || failed)) setTarget(null)
+
+  function apply(status: InstanceStatus, command: string, label: string) {
+    if (sending) return
+    const sent = send(command, async () => {
+      const latest = useServerStore.getState().status
+      if (latest?.id === status.id && latest[field] === status[field]) {
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.instance(status.id),
+          exact: true,
+        })
+      }
+    })
+    if (sent) setTarget(label)
+  }
+
+  return { apply, sending, target }
+}
 
 export function McClockCard() {
   const status = useServerStore((s) => (s.status?.id === s.instanceId ? s.status : null))
-  const { send, isRunning } = useSendCommand()
-  const [expanded, setExpanded] = useState(false)
-  const controlsId = useId()
-  const now = useNow(1000)
+  const connected = useServerStore((s) => s.socketConnected)
   const tick = status?.worldTime ?? null
   const weather = status?.weather ?? null
   const worldDay = status?.worldDay ?? null
+  const running = status?.isRunning && status.startupState !== 'starting'
   const blocked = !status
     ? '等待读取服务器状态'
     : status.startupState === 'starting'
       ? '服务器启动中，请等待就绪'
-      : !isRunning
+      : !running
         ? '请先启动服务器'
         : !status.capabilities.rcon
-          ? '请在服务器属性中启用 RCON'
-          : tick == null
-            ? '等待读取世界时间'
-            : null
+          ? '需要启用 RCON 并重启服务器'
+          : null
 
-  // 仅游戏回执可短暂选中目标；时钟和天气仍以服务器采集的实际值为准。
-  const [confirmed, setConfirmed] = useState<{
-    weather?: WeatherKey
-    timeTick?: number
-    until: number
-  }>({ until: 0 })
-  const active = !blocked && now < confirmed.until
-  const selectedWeather = active && confirmed.weather ? confirmed.weather : weather
-  const selectedTick = active && confirmed.timeTick != null ? confirmed.timeTick : tick
-  const phase = worldTimePhase(tick)
-  const night = phase === '夜晚' || phase === '午夜'
-  const Icon =
-    weather === 'rain' ? CloudRain : weather === 'thunder' ? CloudLightning : night ? Moon : Sun
-
-  function apply(cmd: string, value: { weather?: WeatherKey; timeTick?: number }) {
-    if (blocked) return
-    send(cmd, () => {
-      const at = Date.now()
-      setConfirmed((prev) => ({ ...(at < prev.until ? prev : {}), ...value, until: at + 3000 }))
-    })
-  }
-  function applyWeather(key: WeatherKey) {
-    const preset = WEATHER_PRESETS.find((w) => w.key === key)
-    if (preset) apply(preset.cmd, { weather: key })
-  }
-  function applyTime(key: string) {
-    const preset = TIME_PRESETS.find((p) => p.key === key)
-    if (preset) apply(preset.cmd, { timeTick: preset.tick })
-  }
-  const weatherGroup = useRadioGroup<WeatherKey>({
-    label: '天气',
-    value: selectedWeather,
-    values: WEATHER_PRESETS.map((w) => w.key),
-    onChange: applyWeather,
-  })
-  const activeTimeKey =
-    TIME_PRESETS.find((p) => worldTimePhase(p.tick) === worldTimePhase(selectedTick))?.key ?? null
-  const timeGroup = useRadioGroup<string>({
-    label: '时间',
-    value: activeTimeKey,
-    values: TIME_PRESETS.map((p) => p.key),
-    onChange: applyTime,
-  })
+  const clock = useWorldTick(tick, connected && !blocked)
+  const segment = clock.tick != null ? worldTimeSegment(clock.tick) : null
+  const time = segment && TIME_PRESETS[segment.phase]
+  const currentWeather = WEATHER_OPTIONS.find((option) => option.value === weather)
+  const weatherControl = useWorldControl('weather', currentWeather?.label ?? null)
+  const timeControl = useWorldControl(
+    'worldTime',
+    tick == null ? null : worldTimeSegment(tick).phase,
+  )
+  const missingTime = tick == null && (worldDay != null || clock.stale)
+  const diagnosis = running && (!status.capabilities.rcon || missingTime)
 
   return (
-    <Card size="flush" className="@container flex shrink-0 flex-col overflow-hidden">
-      {tick != null ? (
+    <Card
+      size="flush"
+      aria-label="MC 时钟"
+      aria-busy={weatherControl.sending || timeControl.sending}
+      className="@container flex shrink-0 flex-col overflow-hidden"
+    >
+      {segment && time ? (
         <div className="relative isolate flex min-h-32 items-center overflow-hidden text-mcs-scene-ink @xs:min-h-34">
-          <WorldLandscape world={night ? 'night' : 'overworld'} />
-          <div className="relative flex w-[45%] flex-col gap-1.5 py-4 pl-4 @xs:pl-5">
-            <div className="flex flex-wrap items-center gap-x-1 text-mcs-sm font-medium">
-              <Icon className="size-4" aria-hidden />
-              <span>{phase}</span> · <span>{weather ? WEATHER_LABEL[weather] : '天气未知'}</span>
+          <WorldLandscape world="overworld" sky={time.sky} weather={weather} />
+          <div aria-hidden className="mcs-scene-fade" />
+          <div className="relative flex w-[45%] min-w-0 flex-col gap-1.5 py-4 pl-4 @xs:pl-5">
+            <div className="flex flex-col items-center self-start gap-1.5">
+              {currentWeather ? (
+                <>
+                  <currentWeather.icon
+                    key={weather}
+                    className="size-7 animate-mcs-icon-swap"
+                    aria-hidden
+                  />
+                  <span className="sr-only">{currentWeather.label}</span>
+                </>
+              ) : (
+                <span className="text-mcs-xs">天气未知</span>
+              )}
+              <span className="tnum wrap-anywhere text-mcs-xl font-semibold">
+                {worldDay != null ? `第 ${worldDay} 天` : '天数未知'}
+              </span>
             </div>
-            <span className="tnum wrap-anywhere text-mcs-xl font-semibold">
-              {worldDay != null ? `第 ${worldDay} 天` : '天数未知'}
-            </span>
-            <div className="tnum flex flex-wrap items-center gap-x-2 font-mono text-mcs-xs">
-              <span>{worldClock(tick)}</span>
-              <span>{tick} tick</span>
+            <div className="tnum flex flex-wrap items-center gap-x-2 font-mono text-mcs-sm font-semibold">
+              <span>{worldClock(segment.tick)}</span>
+              <span className="inline-flex items-center gap-1 font-sans font-medium">
+                <time.icon key={time.sky} className="size-4 animate-mcs-icon-swap" aria-hidden />
+                <span>{segment.phase}</span>
+              </span>
             </div>
-            {!isRunning && <span className="text-mcs-xs">上次读数</span>}
+            {!running && <span className="text-mcs-xs">上次读数</span>}
           </div>
         </div>
       ) : (
-        <div className="flex min-h-32 flex-col justify-center gap-1 bg-mcs-bg-inset p-4 text-mcs-sm text-mcs-text-muted">
+        <div className="flex min-h-32 flex-col justify-center gap-1 bg-mcs-bg-inset p-4 text-mcs-sm text-mcs-text-muted @xs:min-h-34">
           <span>世界时间未知</span>
           {worldDay != null && <span className="tnum">第 {worldDay} 天</span>}
-          <span>{weather ? WEATHER_LABEL[weather] : '天气未知'}</span>
+          <span>{currentWeather?.label ?? '天气未知'}</span>
         </div>
       )}
-      <CardHeader className="flex-wrap justify-between gap-2 px-3 py-3 @xs:px-4">
-        <CardTitle>
-          <span className="sr-only">MC 时钟 · </span>世界控制
-        </CardTitle>
-        <Button
-          variant="secondary"
-          size="sm"
-          aria-expanded={expanded}
-          aria-controls={controlsId}
-          onClick={() => setExpanded(!expanded)}
-        >
-          天气与时间 <ChevronDown className={expanded ? 'rotate-180' : undefined} aria-hidden />
-        </Button>
-      </CardHeader>
-      <div id={controlsId} hidden={!expanded} className="px-3 pb-3 @xs:px-4 @xs:pb-4">
-        <p className="mb-2 text-mcs-xs text-mcs-text-muted">
-          {blocked ?? '选择即发送命令，世界读数稍后同步。'}
-        </p>
-        <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-2 text-mcs-xs text-mcs-text-muted">
-          <span>天气</span>
-          <div className="grid grid-cols-3 gap-1" {...weatherGroup.groupProps}>
-            {WEATHER_PRESETS.map((w, index) => (
-              <Chip
-                key={w.key}
-                selected={selectedWeather === w.key}
-                disabled={!!blocked}
-                {...weatherGroup.itemProps(index)}
-                onClick={() => applyWeather(w.key)}
-                className="h-7 px-1"
-              >
-                {w.label}
-              </Chip>
-            ))}
+      <div className="flex flex-col gap-2 px-3 py-3 @xs:px-4 @xs:pb-4">
+        <div className="flex flex-col gap-1">
+          <div className="flex justify-between gap-2 text-mcs-xs text-mcs-text-muted">
+            <span>天气</span>
+            <span role="status">{weatherControl.sending && '正在切换天气…'}</span>
           </div>
-          <span>时间</span>
-          <div className="grid grid-cols-5 gap-1" {...timeGroup.groupProps}>
-            {TIME_PRESETS.map((p, index) => (
-              <Chip
-                key={p.key}
-                selected={p.key === activeTimeKey}
-                disabled={!!blocked}
-                {...timeGroup.itemProps(index)}
-                onClick={() => applyTime(p.key)}
-                className="h-7 px-1"
-              >
-                {p.label}
-              </Chip>
-            ))}
-          </div>
+          <SegmentedControl<WeatherType>
+            label="天气"
+            value={weather}
+            options={WEATHER_OPTIONS}
+            onChange={(value) => {
+              const option = WEATHER_OPTIONS.find((item) => item.value === value)
+              if (status && option) weatherControl.apply(status, `weather ${value}`, option.label)
+            }}
+            disabled={!!blocked}
+            busy={weatherControl.sending}
+          />
+          {!blocked && !weatherControl.sending && weatherControl.target && (
+            <NoticeBanner variant="warning">
+              未确认切换至{weatherControl.target}，请核对当前天气
+            </NoticeBanner>
+          )}
         </div>
+        <div className="flex flex-col gap-1">
+          <div className="flex justify-between gap-2 text-mcs-xs text-mcs-text-muted">
+            <span>时间</span>
+            <span role="status">
+              {timeControl.sending
+                ? '正在调整时间…'
+                : !blocked && segment && '选择其他时段，立即调至起点'}
+            </span>
+          </div>
+          <SegmentedControl
+            label="时间"
+            value={segment?.phase ?? null}
+            options={TIME_OPTIONS}
+            onChange={(phase) =>
+              status && timeControl.apply(status, TIME_PRESETS[phase].cmd, phase)
+            }
+            disabled={!!blocked || tick == null}
+            busy={timeControl.sending}
+            progress={running && segment ? segment.progress : null}
+          />
+          {running && segment && (
+            <div className="tnum flex items-center justify-between gap-2 text-mcs-xs text-mcs-text-muted">
+              <span>
+                {clock.estimated && <span aria-label="估算">≈</span>}
+                <span>{segment.tick} tick</span>
+              </span>
+              <span>
+                距{segment.nextPhase}{' '}
+                {clock.moving
+                  ? `约 ${formatRemaining(segment.remainingTicks)}`
+                  : `${segment.remainingTicks} tick`}
+              </span>
+            </div>
+          )}
+          {!blocked && !timeControl.sending && timeControl.target && (
+            <NoticeBanner variant="warning">
+              未确认调至{timeControl.target}，请核对当前时间
+            </NoticeBanner>
+          )}
+        </div>
+        {diagnosis ? (
+          <NoticeBanner variant="warning">
+            <div className="flex items-center justify-between gap-2">
+              <span>{blocked ?? '未读到世界时间'}</span>
+              <Link
+                className="inline-flex min-h-6 shrink-0 items-center font-medium underline underline-offset-2"
+                to={`/help?instance=${encodeURIComponent(status.id)}`}
+              >
+                检查 RCON
+              </Link>
+            </div>
+          </NoticeBanner>
+        ) : blocked || tick == null ? (
+          <p className="text-mcs-xs text-mcs-text-muted">{blocked ?? '等待读取世界时间'}</p>
+        ) : null}
       </div>
     </Card>
   )

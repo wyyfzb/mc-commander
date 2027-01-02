@@ -78,6 +78,31 @@ describe('factsFromEvent 正/反样本', () => {
     ]);
   });
 
+  it('在线核验只保留正整数差额，不展示死因、击杀者或具体时间', () => {
+    const facts = [2, 0, -1, 1.5, undefined].flatMap((count) =>
+      factsFromEvent(
+        'instance:playerDeath',
+        { name: 'Steve', source: 'sample', count, cause: '摔落', killer: 'Alex' },
+        ctx,
+      ),
+    );
+    expect(facts.map(({ game, title }) => ({ game, title }))).toEqual([
+      {
+        game: { type: 'death', source: 'sample', name: 'Steve', count: 2 },
+        title: 'Steve 的在线统计新增 2 次死亡（具体时间未知）',
+      },
+    ]);
+  });
+
+  it('规则提醒保留游戏原键，跨版的死亡消息设置显示同一含义', () => {
+    const keys = ['showDeathMessages', 'minecraft:show_death_messages'];
+    expect(
+      keys
+        .map((key) => factsFromEvent('instance:gameruleChanged', { key, value: false }, ctx)[0])
+        .map(({ game, title }) => [game.key, title]),
+    ).toEqual(keys.map((key) => [key, '游戏规则「死亡消息」设为关闭']));
+  });
+
   it('started 且 startupState=unknown 不伪造就绪；ready 才产生启动事实', () => {
     expect(
       factsFromEvent('instance:status', { event: 'started', startupState: 'unknown' }, ctx),

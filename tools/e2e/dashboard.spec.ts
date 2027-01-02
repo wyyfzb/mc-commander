@@ -27,6 +27,24 @@ async function setupConnection(page: Page) {
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': 'dashboard' })
 }
 
+// route 出现时可能还没完成首帧鉴权。在目标服订阅快照之后注入，保证消息顺序与游戏一致。
+async function watchDashboardSubscription(page: Page) {
+  let subscribed: WebSocketRoute | undefined
+  await page.routeWebSocket('/ws', (route) => {
+    const server = route.connectToServer()
+    server.onMessage((raw) => {
+      route.send(raw)
+      const frame = JSON.parse(String(raw))
+      if (frame.type === 'statusSnapshot' && frame.instanceId === 'e2e-demo') subscribed = route
+    })
+  })
+  return async () => {
+    await expect.poll(() => Boolean(subscribed)).toBe(true)
+    if (!subscribed) throw new Error('仪表盘尚未订阅当前服务器')
+    return subscribed
+  }
+}
+
 /** 收件箱桩：抽屉/徽标的数据源是 REST，页面级用例用自己的事实集，不依赖 mock 全局态 */
 async function mockInbox(page: Page, items: Array<Record<string, unknown>>) {
   await page.route('**/api/v1/notifications**', async (route) => {
@@ -131,11 +149,9 @@ test.describe('仪表盘', () => {
   test('手机概况：卡顿与外网受阻分别到达性能快照与当前服的外网检测', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await setupConnection(page)
-    await page.route('**/api/v1/instances/e2e-demo', async (route) => {
-      const response = await route.fetch(),
-        json = await response.json()
-      Object.assign(json.data, { reachability: 'blocked', tps: 12.7 })
-      await route.fulfill({ response, json })
+    await page.setExtraHTTPHeaders({
+      'x-mock-ws-group': 'dashboard',
+      'x-mock-instance-performance': 'lag',
     })
     await page.goto('/dashboard')
     const overview = page.getByRole('region', { name: '服务器概况' })
@@ -168,11 +184,9 @@ test.describe('仪表盘', () => {
   test('只采到每刻耗时：手机和桌面均显示实测毫秒，不给出 TPS 健康结论', async ({ page }) => {
     await setupConnection(page)
     await page.setViewportSize({ width: 320, height: 568 })
-    await page.route('**/api/v1/instances/e2e-demo', async (route) => {
-      const response = await route.fetch()
-      const json = await response.json()
-      Object.assign(json.data, { mspt: 0.4, tps: null })
-      await route.fulfill({ response, json })
+    await page.setExtraHTTPHeaders({
+      'x-mock-ws-group': 'dashboard',
+      'x-mock-instance-performance': 'mspt-only',
     })
     await page.goto('/dashboard')
     for (const width of [320, 1440]) {
@@ -274,16 +288,10 @@ test.describe('仪表盘', () => {
   test('服务器概况和右栏运维分区各自呈现就绪状态、读数与操作', async ({ page }) => {
     await setupConnection(page)
     await page.goto('/dashboard')
-    for (const title of [
-      '在线玩家',
-      '整机资源',
-      '运行状态',
-      'MC 时钟 · 世界控制',
-      '最近备份',
-      '公告发送',
-    ]) {
+    for (const title of ['在线玩家', '整机资源', '运行状态', '最近备份', '公告发送']) {
       await expect(page.getByText(title).first()).toBeVisible()
     }
+    await expect(page.getByRole('region', { name: 'MC 时钟' })).toBeVisible()
     const overview = page.getByRole('region', { name: '服务器概况' })
     await expect(page.getByRole('status', { name: '服务器就绪状态' })).toHaveText('已就绪')
     await expect(overview.getByRole('heading')).toHaveCount(3)
@@ -427,11 +435,7 @@ test.describe('仪表盘', () => {
 
   test('日志达到 2000 条后继续推送，终端和读屏同步更新，清屏后仅保留新日志', async ({ page }) => {
     await setupConnection(page)
-    let socket: WebSocketRoute | undefined
-    await page.routeWebSocket('/ws', (route) => {
-      route.connectToServer()
-      socket = route
-    })
+    const subscription = await watchDashboardSubscription(page)
     // 一次预装满缓冲，避免每轮测试都通过浏览器协议逐条发送两千帧。
     await page.route('**/api/v1/instances/e2e-demo/logs?*', async (route) => {
       const response = await route.fetch()
@@ -446,8 +450,8 @@ test.describe('仪表盘', () => {
     const rows = page.getByTestId('xterm-container').locator('.xterm-rows')
     const mirror = page.getByTestId('sr-live-mirror')
     await expect(rows).toContainText('日志-2000')
+    const socket = await subscription()
     const push = (text: string) => {
-      if (!socket) throw new Error('未捕获仪表盘的实时连接')
       socket.send(
         JSON.stringify({ type: 'log', instanceId: 'e2e-demo', data: { type: 'stdout', text } }),
       )
@@ -477,13 +481,31 @@ test.describe('仪表盘', () => {
     await expect(page.getByRole('heading', { name: '备份', level: 2 })).toBeVisible()
   })
 
-  test('MC 时钟·世界控制：天气/时间按钮点击即发命令', async ({ page }) => {
+  test('MC 时钟：互斥选项组点击即发命令并联动场景', async ({ page }) => {
     await setupConnection(page)
+    const commands: string[] = []
+    const world = { weather: 'clear', worldTime: 6000 }
+    await page.route('**/api/v1/instances/e2e-demo', async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      await route.fulfill({ response, json: { ...json, data: { ...json.data, ...world } } })
+    })
+    await page.route('**/api/v1/instances/e2e-demo/command', async (route) => {
+      const { command, requireResponse } = route.request().postDataJSON()
+      commands.push(command)
+      expect(requireResponse).toBe(true)
+      if (command === 'weather rain') world.weather = 'rain'
+      if (command === 'weather thunder') world.weather = 'thunder'
+      if (command === 'time set 12000') world.worldTime = 12000
+      await route.continue()
+    })
     await page.goto('/dashboard')
-    await page.getByRole('button', { name: '天气与时间' }).click()
-    // 天气/时间是互斥单选组（role=radio + aria-checked），非按钮
+    // 天气/时间是互斥单选组（role=radio + aria-checked），始终可见
+    await expect(page.getByRole('radiogroup', { name: '天气' })).toBeVisible()
     await expect(page.getByRole('radio', { name: '晴天' })).toHaveAttribute('aria-checked', 'true')
-    // 成功反馈已静默（终端回显为反馈源），以命令请求实际发出为断言信号
+    await expect(page.getByText('6000 tick', { exact: true })).toBeVisible()
+    await expect(page.getByText('距日落 6000 tick')).toBeVisible()
+    await page.getByRole('radio', { name: '正午' }).press('Enter')
     const rainReq = page.waitForRequest(
       (r) =>
         r.url().includes('/command') && String(r.postDataJSON()?.command).includes('weather rain'),
@@ -491,14 +513,125 @@ test.describe('仪表盘', () => {
     await page.getByRole('radio', { name: '雨天' }).click()
     await rainReq
     await expect(page.getByRole('radio', { name: '雨天' })).toHaveAttribute('aria-checked', 'true')
-    const nightReq = page.waitForRequest(
+    await expect(page.locator('[data-world]')).toHaveAttribute('data-weather', 'rain')
+
+    // 方向键只移动焦点；Enter 才执行，避免浏览选项时误发命令
+    const noon = page.getByRole('radio', { name: '正午' })
+    await noon.focus()
+    await page.keyboard.press('ArrowRight')
+    const sunset = page.getByRole('radio', { name: '日落' })
+    await expect(sunset).toBeFocused()
+    await expect(noon).toHaveAttribute('aria-checked', 'true')
+    await expect(sunset).toHaveAttribute('aria-checked', 'false')
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByRole('radio', { name: '午夜' })).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(sunset).toBeFocused()
+    const sunsetReq = page.waitForRequest(
       (r) =>
         r.url().includes('/command') &&
-        String(r.postDataJSON()?.command).includes('time set night'),
+        String(r.postDataJSON()?.command).includes('time set 12000'),
     )
-    await page.getByRole('radio', { name: '夜晚' }).click()
-    await nightReq
-    await expect(page.getByRole('radio', { name: '夜晚' })).toHaveAttribute('aria-checked', 'true')
+    await page.keyboard.press('Enter')
+    await sunsetReq
+    await expect(sunset).toHaveAttribute('aria-checked', 'true')
+    await expect(page.locator('[data-world]')).toHaveAttribute('data-sky', 'evening')
+    await expect(page.getByText('12000 tick')).toBeVisible()
+    await expect(page.getByText('距午夜 6000 tick')).toBeVisible()
+    await page.keyboard.press('Shift+Tab')
+    await expect(page.getByRole('radio', { name: '雨天' })).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByRole('radio', { name: '雷暴' })).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(page.locator('[data-world]')).toHaveAttribute('data-weather', 'thunder')
+    expect(commands).toEqual(['weather rain', 'time set 12000', 'weather thunder'])
+  })
+
+  test('MC 时钟：手机缺少时间时可独立调天气，回读不符可见并能排查当前服', async ({ page }) => {
+    await setupConnection(page)
+    await page.setViewportSize({ width: 375, height: 900 })
+    let requests = 0
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    await page.route('**/api/v1/instances/e2e-demo', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      await route.fulfill({
+        response,
+        json: {
+          ...body,
+          data: {
+            ...body.data,
+            worldTime: null,
+            weather: requests ? 'thunder' : 'clear',
+          },
+        },
+      })
+    })
+    await page.route('**/api/v1/instances/e2e-demo/command', async (route) => {
+      requests++
+      await pending
+      await route.continue()
+    })
+    await page.goto('/dashboard')
+    const card = page.getByRole('region', { name: 'MC 时钟' })
+    await expect(card.getByRole('radio', { name: '午夜' })).toBeDisabled()
+    const rain = card.getByRole('radio', { name: '雨天' })
+    await rain.click()
+    try {
+      await expect(card.getByText('正在切换天气…')).toBeVisible()
+      await expect(rain).toBeDisabled()
+      await page.keyboard.press('Enter')
+      await expect(card.getByRole('radio', { name: '晴天' })).toBeChecked()
+    } finally {
+      finish()
+    }
+    await expect(card.getByRole('radio', { name: '雷暴' })).toBeChecked()
+    await expect(card.getByText('未确认切换至雨天，请核对当前天气')).toBeVisible()
+    expect(requests).toBe(1)
+    await card.getByRole('link', { name: '检查 RCON' }).click()
+    await expect(page).toHaveURL(/\/help\?instance=e2e-demo$/)
+    await expect(page.getByTestId('self-check').getByText('命令通道（RCON）')).toBeVisible()
+  })
+
+  test('MC 时钟：天气和时间推送不被随后到达的在线名单快照回滚', async ({ page }) => {
+    await setupConnection(page)
+    const subscription = await watchDashboardSubscription(page)
+    await page.goto('/dashboard')
+    const card = page.getByRole('region', { name: 'MC 时钟' })
+    await expect(card.getByText('6000 tick', { exact: true })).toBeVisible()
+    const socket = await subscription()
+    const push = (type: string, data: object) => {
+      socket.send(JSON.stringify({ type, instanceId: 'e2e-demo', data }))
+    }
+    push('weatherUpdate', { weather: 'thunder' })
+    push('performanceUpdate', {
+      cpu: 12,
+      memory: 2,
+      tps: 20,
+      mspt: 8,
+      worldTime: 21000,
+      worldDay: 43,
+      sleepingPlayers: 0,
+      sleepingPlayerNames: [],
+      awakePlayerNames: ['Alex'],
+    })
+    await expect(card.getByText('21000 tick')).toBeVisible()
+    await expect(card.getByRole('radio', { name: '雷暴' })).toBeChecked()
+    push('statusSnapshot', {
+      status: 'running',
+      isRunning: true,
+      startupState: 'ready',
+      players: [{ name: 'Alex' }],
+      tps: 20,
+      msmpPush: true,
+    })
+    await expect(page.getByRole('region', { name: '服务器概况' }).getByText('1/20')).toBeVisible()
+    await expect(card.getByText('第 43 天')).toBeVisible()
+    await expect(card.getByRole('radio', { name: '午夜' })).toBeChecked()
+    await expect(card.getByRole('radio', { name: '雷暴' })).toBeChecked()
   })
 
   test('公告发送：预设胶囊填充 → 发送 → 二次确认 → say → 清空', async ({ page }) => {
@@ -711,7 +844,7 @@ test.describe('仪表盘', () => {
     )
     await page.goto('/dashboard')
 
-    await expect(page.getByText('MC 时钟 · 世界控制').first()).toBeVisible()
+    await expect(page.getByRole('region', { name: 'MC 时钟' })).toBeVisible()
     await expect(page.getByText(/前 · 崩溃报告/)).toHaveCount(0)
   })
 

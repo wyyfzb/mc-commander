@@ -441,6 +441,10 @@ function instanceView(req) {
       sleepingPlayers: 0,
     }
   }
+  // 订阅快照和 HTTP 详情可以任意先到，两条通道必须使用同一组读数。
+  const performance = req?.headers?.['x-mock-instance-performance']
+  if (performance === 'lag') return { ...instance, reachability: 'blocked', tps: 12.7 }
+  if (performance === 'mspt-only') return { ...instance, mspt: 0.4, tps: null }
   return instance
 }
 
@@ -521,6 +525,8 @@ const worldInfo = {
   onlineMode: true,
   lastSave: new Date(Date.now() - 5 * 60_000).getTime(),
   gameDays: 42,
+  difficultySource: 'live',
+  gameModeSource: 'save',
   dimensions: [
     { name: '主世界', icon: '🌍', playerCount: 2 },
     { name: '下界', icon: '🔥', playerCount: 1 },
@@ -748,6 +754,9 @@ function mockPlayer(overrides) {
     name: 'Steve',
     uuid: '00000000-0000-4000-8000-000000000001',
     isOnline: true,
+    sessionId: overrides.isOnline === false ? null : `visit-${overrides.name}`,
+    statsVersion: 0,
+    respawnKnown: overrides.isOnline !== false,
     ip: '',
     joinTime: Date.now() - 3600000,
     onlineTime: 3600,
@@ -2331,6 +2340,13 @@ const server = createServer((req, res) => {
     const detailsMatch = path.match(/^\/api\/v1\/instances\/e2e-demo\/players\/([^/]+)\/details$/)
     if (detailsMatch) {
       const found = players.find((p) => p.name === detailsMatch[1])
+      if (found && new URL(url, 'http://x').searchParams.get('fields') === 'respawn') {
+        const { name, isOnline, sessionId, statsVersion, respawnKnown, respawnPoint, spawnPoint } =
+          found
+        return res.end(
+          ok({ name, isOnline, sessionId, statsVersion, respawnKnown, respawnPoint, spawnPoint }),
+        )
+      }
       if (found) return res.end(ok(found))
       res.statusCode = 404
       return res.end(

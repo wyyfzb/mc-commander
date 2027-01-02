@@ -1,20 +1,26 @@
 # MC_Commander Server
 
-自托管 Minecraft 服务器管理 API。
+MC Commander 是面向服主的自托管 Minecraft Java 版管理面板。本服务与 Minecraft 服务端部署在同一台机器上，托管 Web 前端，通过 REST API 和 WebSocket 提供游戏动态、玩家与世界管理及服务器运维功能。
 
 **版本**: 0.20.0 <!-- x-release-please-version -->
+
+日常管理不要求服主登录游戏或安装配套插件。可用能力取决于服务端、游戏版本与连接状态：
+
+- Minecraft Java 版 1.21.9 起，支持服务器管理协议（MSMP）的服务端可提供结构化查询和部分变更通知。
+- RCON 用于执行命令、获取游戏回执和采样玩家状态。向进程标准输入投递命令不能确认游戏是否执行；需要核实时应重新查询当前值。
+- 日志可能缺少播报，定期采样可能错过短暂变化，存档也可能落后于游戏。WebSocket 只能转发面板获取的数据。
 
 ## 功能特性
 
 - **多实例管理** — 启动/停止/重启 MC 服务器
 - **一键部署** — 支持 Vanilla/Paper/Fabric/Forge/Purpur，自动下载+Java 检测+首次启动配置
 - **RCON 命令** — 基于 rcon-client，串行队列、持久连接、超时处理，命令失败短语解析（防前端假成功）
-- **WebSocket 实时推送** — 32 种事件类型（含部署进度），Subprotocol 鉴权；**通知事件落库 + lastEventId 断线补齐**（断线/重启期间事件不丢）、心跳保活（30s ping 清理死连接）、广播背压保护、批量死亡事件 5s 窗口聚合（团灭只广播一条）
+- **WebSocket 实时推送** — 连接鉴权、心跳保活、广播背压保护；重连时可用 `lastEventId` 请求重放已落库的通知事件
 - **玩家管理** — OP/踢出/封禁/白名单 + 批量命令；**临时封禁自实现**（temp_bans 表 + 到期自动解封，不依赖插件）
 - **封禁记录** — 合并临时封禁（temp_bans）与原版永久封禁（banned-players.json / banned-ips.json），去重展示
 - **玩家洞察** — 物品栏/末影箱（NBT 解析）、成就/死亡/入睡事件、会话时间线、level.dat 读取（难度/出生点/天气，兼容 26.x 新旧格式）
 - **日志系统** — 日志缓存、实时流推送、按级别过滤
-- **server.properties 管理** — 读取/修改全部属性；**多端同步**（游戏内斜杠命令改属性 → 客户端同步；支持热改的属性保存后自动下发命令）
+- **server.properties 管理** — 读取配置、修改可编辑属性；支持热改的属性保存后尝试应用，需重启项以保存结果为准
 - **世界信息** — 世界配置、维度概览
 - **备份系统** — **目录快照 + 增量传输**（Linux rsync `--link-dest` 硬链接快照：未变化文件零拷贝、变化文件整文件复制新 inode，region 文件天然适配；Windows rsync 优先、未安装时自动降级系统自带 robocopy `/MIR` 全量镜像）、**实例级备份**（世界+配置+插件全量，自动排除日志/加载器依赖/jar/pid，兼容 26.x 新布局与旧版 Bukkit 维度目录）、在线备份原子序列（save-off→save-all flush→save-on，RCON 不可用时运行中显式拒绝）、**恢复异步化**（202 立即返回 + restore 三事件 + 自动回滚 + level.dat 完整性校验 + jar 自动还原 + 恢复前快照预检，恢复为目录复制而非移动——mv 会污染硬链接快照链）、**自动清理**（数量/天数双上限，rm -rf 任意快照安全——硬链接引用计数自动回收）、磁盘预检、快照完整性校验、卡死记录自动恢复、SQLite 持久化；**失败全程可见**（backupFailed/restoreFailed 携带中文原因，定时备份跳过发 backupSkipped 事件）
 - **定时任务** — Cron 表达式（croner），支持重启/备份/命令/停止/启动
@@ -192,8 +198,8 @@ Authorization: Bearer <session-token>
   `/instances`、`/instances/:id`、`/instances/:id/players`；其余端点（含全部写操作与文件 /
   日志 / 配置 / 世界 / 玩家存档 / 备份 / 命令史 / 审计 / 会话 / 任务 / Webhook）一律
   403 `AUTH_INSUFFICIENT_ROLE`(40305)。WebSocket **可握手**，但事件按白名单投递：只收读数类
-  （`status`/`performanceUpdate`/`weatherUpdate`/`playerStatsUpdate`/玩家进出死亡复活与睡眠/
-  `achievement`；崩溃与熔断随 `status` 放行；`tpsUpdate` 已并入 `performanceUpdate`，
+  （`statusSnapshot`/`statusEvent`/`performanceUpdate`/`weatherUpdate`/`playerStatsUpdate`/玩家进出死亡复活与睡眠/
+  `achievement`；崩溃与熔断随 `statusEvent` 放行；TPS 随 `performanceUpdate` 推送，
   `systemStatsUpdate` 由服务端每 15 秒推送），日志与命令原文、玩家聊天、备份/恢复、任务、Webhook、部署/升级一律不下发
   （过滤覆盖实例广播、全局与跨订阅投递、连接/订阅直发补发、断线补齐重放四条路径）。`GET /instances` 与
   `GET /instances/:id` 对只读**按角色裁剪**：响应不含 `jvmArgs`/`startCommand`
@@ -343,7 +349,8 @@ stage 取值：`download` / `download_complete` / `prepare_java` / `forge_instal
 
 | 方法 | 端点 | 说明 |
 |------|------|------|
-| `GET` | `/api/v1/instances/:id/players` | 玩家列表（在线+离线，含物品栏/统计/封禁状态） |
+| `GET` | `/api/v1/instances/:id/players` | 玩家列表（在线会话读数、离线快照、统计和封禁状态，不查全员物品栏） |
+| `GET` | `/api/v1/instances/:id/players/:name/details` | 读取指定玩家详情及物品栏；`?fields=respawn` 只取传送所需的身份与出生点信息 |
 | `GET` | `/api/v1/instances/:id/players/bans` | 封禁记录（临时封禁 + 原版永久封禁合并去重） |
 | `POST` | `/api/v1/instances/:id/players/:name/op` | OP 玩家 |
 | `DELETE` | `/api/v1/instances/:id/players/:name/op` | 取消 OP |
@@ -422,14 +429,15 @@ stage 取值：`download` / `download_complete` / `prepare_java` / `forge_instal
 | 事件 | 说明 | 触发条件 |
 |------|------|----------|
 | `log` | 服务器日志 | stdout/stderr 输出 |
-| `status` | 状态变更 | 启动/停止/就绪/存档（跃迁子事件落库） |
-| `performanceUpdate` | 性能数据 | CPU/内存/TPS，每 5 秒（已并入原 `tpsUpdate`，TPS 告警由客户端从此事件解析） |
-| `weatherUpdate` | 天气/时间更新 | 每 10 秒（level.dat + RCON 实时） |
-| `playerStatsUpdate` | 玩家状态 | 每 5 秒（血量/坐标/入睡，RCON 查询） |
+| `statusSnapshot` / `statusEvent` | 当前快照 / 状态跃迁 | 订阅与状态变化；断线补发的历史事件带 `replayed: true` |
+| `performanceUpdate` | 性能数据、世界时钟 | CPU、内存、TPS 与独立读取的昼夜时刻和世界天数 |
+| `weatherUpdate` | 主世界天气 | 设置回执、约每 10 秒一次的 RCON 条件采样或新存档校正 |
+| `gameruleChanged` | 游戏规则变化 | MSMP 推送原始 `key` 与布尔或整数 `value`，订阅该实例的管理员可见 |
+| `playerStatsUpdate` | 在线会话读数 | 约每 5 秒串行采样血量、护甲、坐标、入睡、维度和游戏模式；以 `sessionId` 与 `statsVersion` 判定归属及先后 |
 | `playerJoin` | 玩家加入 | 玩家登录 |
 | `playerLeave` | 玩家离开 | 玩家退出（含被动离开/被踢） |
-| `playerDeath` | 玩家死亡 | 检测日志；**5s 窗口聚合**——单条为 `{name, cause, killer}`，批量（团灭）为 `{players: [...], count: N}` |
-| `playerRespawn` | 玩家复活 | 检测日志 |
+| `playerDeath` | 玩家死亡 | 公告带 `name` 和可用的死因；在线核验或存档补录仅带 `name`、`source`（`sample` 或 `save`）和 `count` |
+| `playerRespawn` | 玩家重生 | 日志确认，或死亡公告后采到恢复的生命值 |
 | `playerSleep` | 玩家入睡/起床 | RCON 状态变化 |
 | `playerChat` | 玩家聊天 | 聊天消息 |
 | `achievement` | 获得成就/完成挑战 | 检测日志 |
@@ -468,7 +476,7 @@ apps/server/
 │   │   ├── keys.js           # API Key 轮换
 │   │   └── upgrade.js        # 实例版本升级
 │   ├── services/             # 业务逻辑
-│   │   ├── mc_server.js      # MC 实例管理 + RCON（rcon-client，从 SQLite 加载；死亡事件聚合）
+│   │   ├── mc_server.js      # MC 实例管理 + RCON（rcon-client，从 SQLite 加载）
 │   │   ├── mc-server/        # 启动生命周期 / 输出解析 / 日志尾随 / 状态采集 / 世界数据
 │   │   ├── backup.service.js # 备份操作（目录快照 + rsync/robocopy 增量）
 │   │   ├── panel-backup.service.js # 面板自身数据备份（SQLite 在线快照）

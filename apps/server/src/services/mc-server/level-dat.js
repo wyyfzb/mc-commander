@@ -19,7 +19,7 @@ import { isPathContained } from '../../utils/fs-utils.js';
 /// 非法/越界时告警并回退 'world'（合法世界名恒在 serverPath 内），
 /// 避免恶意/损坏的 level-name 使本服务的文件读写越出实例目录。
 export function _getSafeLevelName() {
-  const raw = this.properties?.['level-name'] || 'world';
+  const raw = this._runLevelName || this.properties?.['level-name'] || 'world';
   if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]+$/.test(raw)) {
     logger.warn(
       `[Instance ${this.id}] 非法 level-name '${raw}'（仅允许字母/数字/_/-），回退 'world'`,
@@ -246,23 +246,28 @@ export function _makeSeedCache(value, sourcePath) {
   return { value, sourcePath, mtimeMs: st.mtimeMs, size: st.size };
 }
 
-/// 获取运行中的真实难度（多端同步用）。
-/// 游戏内 /difficulty 只改 level.dat，不写回 server.properties，因此：
-/// 优先 RCON 实时查询 /difficulty（内存值，无延迟）；
-/// RCON 不可用/失败时回退解析 level.dat
-/// （MC 26.x difficulty_settings.difficulty 字符串 / 旧版 Difficulty 字节）。
-/// 返回 'peaceful'|'easy'|'normal'|'hard'，解析失败返回 null（由调用方回退文件值）。
+// 只返回运行时确认的难度；存档与配置由调用方分别标注。
 export async function readDifficulty() {
-  if (this.isRunning && this.isRconConnected) {
-    try {
-      const resp = await this.sendCommandWithResponse('difficulty', {
-        timeout: 3000,
-      });
-      const m = String(resp || '').match(/difficulty is\s+(\w+)/i);
-      if (m && m[1]) return m[1].toLowerCase();
-    } catch {}
+  if (this.isRunning) {
+    const sameRun = this._currentRunGuard();
+    const difficulty = await this._msmpRequest('minecraft:serversettings/difficulty', []).catch(
+      () => null,
+    );
+    if (!sameRun()) return null;
+    if (['peaceful', 'easy', 'normal', 'hard'].includes(difficulty)) {
+      this._msmpAvailable = true;
+      return difficulty;
+    }
+    if (this.isRconConnected) {
+      const reply = await this.sendCommandWithResponse('difficulty', { timeout: 3000 }).catch(
+        () => null,
+      );
+      if (!sameRun()) return null;
+      const value = reply?.trim().match(/^The difficulty is (peaceful|easy|normal|hard)$/i)?.[1];
+      if (value) return value.toLowerCase();
+    }
   }
-  return this._readDifficultyFromLevelDat();
+  return null;
 }
 
 /// 从 level.dat 读取默认游戏模式（GameType: 0=生存/1=创造/2=冒险/3=旁观）。
@@ -326,53 +331,37 @@ export function _getLastSaveTime() {
   }
 }
 
-/// 从存档文件读取天气状态（NBT 格式），兼容新旧 MC 版本。
-/// MC 26.x   : 天气已从 level.dat 移出，存于 <world>/data/minecraft/weather.dat 的 data 子节点
-/// 旧版      : level.dat 的 Data.raining / Data.thundering
-/// 返回 'clear' / 'rain' / 'thunder'，读取失败返回 null
-export function _readWeatherFromLevelDat() {
-  const levelName = this._getSafeLevelName();
+function readWeatherFlags(data) {
+  const rain = data.raining?.value;
+  const thunder = data.thundering?.value;
+  if (![rain, thunder].every((v) => v === 0 || v === 1 || typeof v === 'boolean')) return null;
+  // 两个倒计时独立翻转。雨停时即使雷暴标志为 1，游戏也判定为晴。
+  if (!rain) return 'clear';
+  return thunder ? 'thunder' : 'rain';
+}
 
-  // 优先 MC 26.x：weather.dat
-  const weatherPath = path.join(this.serverPath, levelName, 'data', 'minecraft', 'weather.dat');
-  if (fs.existsSync(weatherPath)) {
-    try {
-      const parsed = parseNbtSync(zlib.gunzipSync(fs.readFileSync(weatherPath)));
-      const root = parsed?.value || {};
-      const data = root.data?.value || root;
-      const isRaining = data.raining?.value === 1 || data.raining?.value === true;
-      const isThundering = data.thundering?.value === 1 || data.thundering?.value === true;
-
-      if (isThundering) return 'thunder';
-      if (isRaining) return 'rain';
-      return 'clear';
-    } catch {
-      // weather.dat 读取失败，回退旧版 level.dat
-    }
-  }
-
-  // 回退旧版 level.dat
-  const levelDatPath = path.join(this.serverPath, levelName, 'level.dat');
-  if (!fs.existsSync(levelDatPath)) return null;
-
+// 取实际文件的身份与纳秒时间；原子换档和原地覆写都可能得到相同的天气值。
+export function _readWeatherSnapshot() {
+  const dir = path.join(this.serverPath, this._getSafeLevelName());
+  const dedicated = path.join(dir, 'data', 'minecraft', 'weather.dat');
+  const file = fs.existsSync(dedicated) ? dedicated : path.join(dir, 'level.dat');
   try {
-    const raw = fs.readFileSync(levelDatPath);
-    // level.dat 是 gzip 压缩的 NBT 数据
-    const decompressed = zlib.gunzipSync(raw);
-    const parsed = parseNbtSync(decompressed);
-
-    // NBT 结构: { Data: { raining, thundering, clearWeatherTime, rainTime, thunderTime, ... } }
-    const data = parsed?.value?.Data?.value || parsed?.value || {};
-    const isRaining = data.raining?.value === 1 || data.raining?.value === true;
-    const isThundering = data.thundering?.value === 1 || data.thundering?.value === true;
-
-    if (isThundering) return 'thunder';
-    if (isRaining) return 'rain';
-    return 'clear';
+    const stat = fs.statSync(file, { bigint: true });
+    const version = `${file}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
+    if (this._weatherFile?.version === version) return this._weatherFile;
+    const root = parseNbtSync(zlib.gunzipSync(fs.readFileSync(file)))?.value;
+    const data = root?.[file === dedicated ? 'data' : 'Data']?.value ?? root;
+    const weather = data && readWeatherFlags(data);
+    if (!weather) return null;
+    this._weatherFile = { weather, version, file, modified: stat.mtimeNs };
+    return this._weatherFile;
   } catch {
-    // level.dat 读取失败
     return null;
   }
+}
+
+export function _readWeatherFromLevelDat() {
+  return this._readWeatherSnapshot()?.weather ?? null;
 }
 
 /// 从 level.dat 读取世界出生点坐标（NBT 格式）
@@ -416,7 +405,10 @@ export function _readWorldSpawnFromLevelDat(rawOverride) {
     if (spawnZ == null) spawnZ = data.SpawnZ?.value;
 
     if (spawnX != null && spawnY != null && spawnZ != null) {
+      const dimension = spawn?.dimension?.value;
+      if (dimension != null && !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(dimension)) return null;
       result = { x: spawnX, y: spawnY, z: spawnZ };
+      if (dimension && dimension !== 'minecraft:overworld') result.dimension = dimension;
       this._worldSpawn = result;
       // 记录本次成功解析的原始字节，供 get _worldSpawn 做运行期变更检测；
       // 仅在成功解析后更新，解析失败时下次访问会重试

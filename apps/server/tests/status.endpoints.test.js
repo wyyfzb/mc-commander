@@ -1148,7 +1148,9 @@ describe('Status Routes · 端点缺口收口', () => {
       ['MC 26.x 格式', 'The game time is 24000 tick(s)', 1],
       ['MC 26.1 早期格式', 'Timeline minecraft:gametime is at 48000 tick(s)', 2],
       ['旧版格式', 'The time is 72000', 3],
-    ])('gameDays 解析·%s：%s → %i 天', async (_label, rconReply, days) => {
+      ['错误位置数字', 'Unknown command: position is 72000', null],
+      ['昼夜时刻不是世界年龄', 'Timeline minecraft:day is at 13000 tick(s)', null],
+    ])('gameDays 解析·%s：%s → %s', async (_label, rconReply, days) => {
       mockManager.getInstance.mockReturnValue(
         makeWorldInstance({
           sendCommandWithResponse: vi.fn().mockResolvedValue(rconReply),
@@ -1161,14 +1163,15 @@ describe('Status Routes · 端点缺口收口', () => {
       expect(res.body.data.gameDays).toBe(days);
     });
 
-    it('维度统计：缓存详情按维度计数 + 缺详情/无键名回退 overworld', async () => {
+    it('维度统计只计已确认的原版三界，未知和自定义仍计入在线总数', async () => {
       mockManager.getInstance.mockReturnValue(
         makeWorldInstance({
           players: new Map([
             ['Steve', { _cachedDetails: { dimension: 'nether' } }],
             ['Alex', { _cachedDetails: { dimension: 'end' } }],
             ['Bob', undefined],
-            [null, undefined],
+            ['Sam', { _cachedDetails: { dimension: 'example:moon' } }],
+            ['Eve', { _cachedDetails: { dimension: 'overworld' } }],
           ]),
         }),
       );
@@ -1177,10 +1180,40 @@ describe('Status Routes · 端点缺口收口', () => {
 
       expect(res.status).toBe(200);
       const dims = res.body.data.dimensions;
-      expect(dims.map((d) => d.playerCount)).toEqual([2, 1, 1]);
-      expect(res.body.data.onlinePlayers).toBe(4);
+      expect(dims.map((d) => d.playerCount)).toEqual([1, 1, 1]);
+      expect(res.body.data.onlinePlayers).toBe(5);
       // 运行时难度优先（readDifficulty 覆盖文件值 peaceful）
       expect(res.body.data.difficulty).toBe('hard');
+    });
+
+    it('世界设置标注实际来源，管理配置不能代替最近的默认模式存档', async () => {
+      const instance = makeWorldInstance({
+        properties: { difficulty: 'easy', gamemode: 'survival' },
+        _readGameTypeFromLevelDat: () => 'creative',
+      });
+      mockManager.getInstance.mockReturnValue(instance);
+      const read = async () => (await request(app).get('/api/instances/s1/world')).body.data;
+      const first = await read();
+      instance.readDifficulty.mockResolvedValue(null);
+      instance._readDifficultyFromLevelDat = () => 'normal';
+      instance._readGameTypeFromLevelDat = () => null;
+      const saved = await read();
+      instance._readDifficultyFromLevelDat = () => null;
+      expect([first, saved, await read()]).toMatchObject([
+        {
+          difficulty: 'hard',
+          difficultySource: 'live',
+          gameMode: 'creative',
+          gameModeSource: 'save',
+        },
+        {
+          difficulty: 'normal',
+          difficultySource: 'save',
+          gameMode: 'survival',
+          gameModeSource: 'config',
+        },
+        { difficulty: 'easy', difficultySource: 'config' },
+      ]);
     });
 
     it('RCON 断连 gameDays=null + readDifficulty 异常兜底文件值', async () => {

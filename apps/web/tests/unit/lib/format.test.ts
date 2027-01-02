@@ -16,6 +16,7 @@ import {
   formatWorldSize,
   worldSizeParts,
   worldTimePhase,
+  worldTimeSegment,
 } from '@/lib/format'
 
 describe('formatUptime', () => {
@@ -135,13 +136,33 @@ describe('formatStartTime / formatLogFileName / worldTimePhase', () => {
     )
   })
 
-  it('世界时段映射', () => {
-    expect(worldTimePhase(1000)).toBe('白天')
+  it('世界时段按 6000 tick 四段映射', () => {
+    expect(worldTimePhase(0)).toBe('日出')
+    expect(worldTimePhase(5999)).toBe('日出')
     expect(worldTimePhase(6000)).toBe('正午')
-    expect(worldTimePhase(11000)).toBe('黄昏')
-    expect(worldTimePhase(15000)).toBe('夜晚')
-    expect(worldTimePhase(22000)).toBe('午夜')
+    expect(worldTimePhase(11999)).toBe('正午')
+    expect(worldTimePhase(12000)).toBe('日落')
+    expect(worldTimePhase(17999)).toBe('日落')
+    expect(worldTimePhase(18000)).toBe('午夜')
+    expect(worldTimePhase(23999)).toBe('午夜')
+    expect(worldTimePhase(24000)).toBe('日出')
     expect(worldTimePhase(null)).toBe('--')
+  })
+
+  it('世界时段进度与下一节点', () => {
+    expect(worldTimeSegment(3000)).toMatchObject({
+      tick: 3000,
+      phase: '日出',
+      nextPhase: '正午',
+      progress: 0.5,
+      remainingTicks: 3000,
+    })
+    expect(worldTimeSegment(18000)).toMatchObject({
+      phase: '午夜',
+      nextPhase: '日出',
+      progress: 0,
+      remainingTicks: 6000,
+    })
   })
 
   it('worldSizeParts：<1GB 换 MB，≥1GB 保留一位 GB，异常值回退 0 GB', () => {

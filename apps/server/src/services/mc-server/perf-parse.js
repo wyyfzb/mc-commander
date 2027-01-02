@@ -22,6 +22,22 @@
  * - JFR 的 `fps` 段在服务端恒为 0（无客户端），本模块不读该段。
  */
 
+// 只认完整的世界年龄回执；命令错误和其他时间线也可能带有数字。
+export function parseGameTime(text) {
+  if (typeof text !== 'string') return null;
+  const match = text
+    .trim()
+    .match(
+      /^(?:The (?:game )?time is|(?:Timeline minecraft:gametime|Time query gametime) is at)\s+(\d+)(?:\s+tick\(s\))?$/i,
+    );
+  const ticks = Number(match?.[1]);
+  return Number.isSafeInteger(ticks) ? ticks : null;
+}
+
+export function worldDays(ticks) {
+  return ticks == null ? null : Math.floor(ticks / 24000);
+}
+
 // 原版 26.3 同一行还含 Target 和分位数；目标刻间隔不代表实际处理耗时。
 export function parseTickMillis(text) {
   const match =

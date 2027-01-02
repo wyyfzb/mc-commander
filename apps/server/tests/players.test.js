@@ -703,6 +703,15 @@ describe('Player Routes', () => {
         players: new Map(),
         getAllKnownPlayers: () => new Map([['Steve', { name: 'Steve', uuid: 'u1', isOp: true }]]),
         playerEvents: new Map(),
+        _mergePlayerEvents: () => [],
+        _computePlayerStats: () => ({
+          totalOnline: 0,
+          loginCount: 0,
+          offlineSince: 0,
+          deathCount: 0,
+          achievementCount: 0,
+          sleepCount: 0,
+        }),
         getPlayerDetails: async () => ({}),
       };
       mockManager.getInstance.mockReturnValue(asInstance(mockInstance));

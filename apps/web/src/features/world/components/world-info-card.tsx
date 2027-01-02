@@ -37,8 +37,10 @@ export function formatDifficulty(difficulty: string): string {
       return '简单'
     case 'hard':
       return '困难'
-    default:
+    case 'normal':
       return '普通'
+    default:
+      return '未知'
   }
 }
 
@@ -51,8 +53,10 @@ export function formatGameMode(gameMode: string): string {
       return '冒险'
     case 'spectator':
       return '旁观'
-    default:
+    case 'survival':
       return '生存'
+    default:
+      return '未知'
   }
 }
 
@@ -89,6 +93,8 @@ export function gameModeTone(gameMode: string): ChipTone {
 }
 
 // ── 信息行（标签灰字 + 值默认色）──
+
+const sourceLabel = { live: '', save: '（存档）', config: '（配置）', default: '（默认值）' }
 
 function InfoRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -195,12 +201,12 @@ export function WorldInfoCard({ world, isLoading, onRefresh, className }: WorldI
                 '不可用'
               )}
             </InfoRow>
-            <InfoRow label="难度">
+            <InfoRow label={`难度${sourceLabel[world.difficultySource]}`}>
               <StatusPill tone={difficultyTone(world.difficulty)}>
                 {formatDifficulty(world.difficulty)}
               </StatusPill>
             </InfoRow>
-            <InfoRow label="游戏模式">
+            <InfoRow label={`游戏模式${sourceLabel[world.gameModeSource]}`}>
               <StatusPill tone={gameModeTone(world.gameMode)}>
                 {formatGameMode(world.gameMode)}
               </StatusPill>

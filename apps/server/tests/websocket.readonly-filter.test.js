@@ -105,6 +105,19 @@ describe('只读角色的 WS 事件过滤', () => {
   });
 
   describe('① fanOut：实例广播', () => {
+    it('规则增量只发给订阅该服的管理员，不压入补齐游标', () => {
+      const admin = connectAndSubscribe(ADMIN_KEY);
+      const readonly = connectAndSubscribe(READONLY_KEY);
+      const other = connectAndSubscribe(ADMIN_KEY, 's2');
+      const data = { key: 'minecraft:keep_inventory', value: false };
+      serverManager.emit('instance:gameruleChanged', { instanceId: 's1', ...data });
+      expect(admin.send.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+        { type: 'gameruleChanged', instanceId: 's1', data, timestamp: expect.any(Number) },
+      ]);
+      expect(readonly.send).not.toHaveBeenCalled();
+      expect(other.send).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['instance:log', WSEvents.LOG],
       ['instance:playerChat', WSEvents.PLAYER_CHAT],
@@ -379,6 +392,7 @@ describe('只读角色的 WS 事件过滤', () => {
     // 逼出一次「这个事件只读该不该看」的决策（与 的显式字段清单同思路）
     const DENIED = [
       WSEvents.LOG,
+      WSEvents.GAMERULE_CHANGED,
       WSEvents.PLAYER_CHAT,
       WSEvents.BACKUP_START,
       WSEvents.BACKUP_PROGRESS,

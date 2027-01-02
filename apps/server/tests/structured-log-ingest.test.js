@@ -247,6 +247,8 @@ describe('摄取路径：规范化后下游四路行为不变', () => {
 
   it('msmp 端口解析照样生效（面板从日志里读真实端口）', () => {
     const instance = createInstance();
+    instance.isRunning = true;
+    instance.process = { pid: 12345 };
     instance._ingestLogText(
       jsonLine(
         '2026-10-08 04:50:51',

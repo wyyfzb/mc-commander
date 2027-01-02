@@ -26,7 +26,7 @@ import {
   usePlayersUiStore,
   type PlayerDetailTab,
 } from '../store'
-import { usePlayerBans, usePlayerDetails } from '../queries'
+import { usePlayerBans, usePlayerDetails, withPlayerDetails } from '../queries'
 import type { PlayerActionRequest } from '../mutations'
 import { PlayerAvatar } from './player-avatar'
 import { OverviewTab } from './detail-overview-tab'
@@ -89,29 +89,28 @@ export function PlayerDetailPanel({
   const detail = usePlayersUiStore((s) => s.detail)
   const setDetailTab = usePlayersUiStore((s) => s.setDetailTab)
 
-  // 列表查不到时回退详情端点
-  const detailName = isBatchMode ? null : (detail?.playerName ?? null)
-  const fallbackDetails = usePlayerDetails(
-    instanceId,
-    player === null && detailName !== null ? detailName : null,
-  )
-  const effectivePlayer: Player | null = player ?? fallbackDetails.data ?? null
-
-  /* 回退端点失败时不能与「还在转」共用一态：两者都是 effectivePlayer 为 null，
-     但前者应给错误态 + 重试，后者才是骨架。取 failed 相（已失败且无数据可留——
-     本处无旧值可留，stale 相即退化为「显示上一次的详情」，由 data 分支自然承担）。 */
-  const fallbackPhase = queryPhase(fallbackDetails)
+  // 深链首屏等名单确定会话再查，避免先无会话查一次、名单到达后再查一次。
+  const name =
+    isBatchMode || (!player && playersPhase === 'loading')
+      ? null
+      : (player?.name ?? detail?.playerName ?? null)
+  const details = usePlayerDetails(instanceId, name, player)
+  const effectivePlayer = withPlayerDetails(player, details.data)
+  const detailPhase = queryPhase(details)
   const actionsTab = useRef<HTMLButtonElement>(null)
-  const usingFallback = !isBatchMode && !player
-  const retry = usingFallback ? () => void fallbackDetails.refetch() : onRetryPlayers
-  const phase = usingFallback ? fallbackPhase : playersPhase
-  const staleError = usingFallback ? fallbackDetails.error : playersError
-  const staleReason =
-    phase === 'stale' || phase === 'failed'
-      ? usingFallback
-        ? '详情更新失败，请重新核对玩家。'
-        : '玩家名单更新失败，请重新核对。'
+  const listFailed =
+    (isBatchMode || player !== null) && (playersPhase === 'failed' || playersPhase === 'stale')
+  const detailFailed = !isBatchMode && (detailPhase === 'failed' || detailPhase === 'stale')
+  const retryDetails = () => void details.refetch()
+  const staleReason = listFailed
+    ? '玩家名单更新失败，请重新核对。'
+    : detailFailed
+      ? '详情更新失败，请重新核对玩家。'
       : undefined
+  const staleError = listFailed ? playersError : details.error
+  const identity =
+    effectivePlayer &&
+    `${instanceId}:${playerSelectionKey(effectivePlayer)}:${effectivePlayer.name}:${effectivePlayer.sessionId}`
 
   // 封禁记录 30s 轮询（面板打开期间）
   const bansQuery = usePlayerBans(instanceId, detail !== null)
@@ -224,7 +223,7 @@ export function PlayerDetailPanel({
               </div>
             </div>
           </div>
-        ) : fallbackPhase === 'failed' ? (
+        ) : detailPhase === 'failed' ? (
           /* 请求失败：头部给错误态 + 重试。与「加载中…」共用一态会让
              端点持续故障时用户看到永久骨架——把失败呈现成「还在转」 */
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -233,11 +232,11 @@ export function PlayerDetailPanel({
               variant="outline"
               size="sm"
               className="shrink-0"
-              disabled={fallbackDetails.isFetching}
-              onClick={() => void fallbackDetails.refetch()}
+              disabled={details.isFetching}
+              onClick={retryDetails}
             >
               <RefreshCw
-                className={cn('size-3.5', fallbackDetails.isFetching && 'animate-spin')}
+                className={cn('size-3.5', details.isFetching && 'animate-spin')}
                 aria-hidden
               />
               重试
@@ -318,25 +317,30 @@ export function PlayerDetailPanel({
               {staleReason}
               {staleError ? ' ' + getFriendlyErrorText(staleError) : ''}
             </span>
-            <Button variant="outline" size="xs" onClick={retry}>
-              {usingFallback ? '重试玩家详情' : '重试玩家名单'}
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={listFailed ? onRetryPlayers : retryDetails}
+              disabled={!listFailed && details.isFetching}
+            >
+              {listFailed ? '重试玩家名单' : '重试玩家详情'}
             </Button>
           </div>
         </NoticeBanner>
       )}
-      {fallbackPhase === 'failed' && usingFallback ? (
+      {!isBatchMode && detailPhase === 'failed' && !effectivePlayer ? (
         <div className="flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto px-3.5 py-10">
           <ErrorStateVisual
-            error={fallbackDetails.error}
+            error={details.error}
             retry={
               <Button
                 variant="outline"
                 size="sm"
-                disabled={fallbackDetails.isFetching}
-                onClick={() => void fallbackDetails.refetch()}
+                disabled={details.isFetching}
+                onClick={retryDetails}
               >
                 <RefreshCw
-                  className={cn('size-3.5', fallbackDetails.isFetching && 'animate-spin')}
+                  className={cn('size-3.5', details.isFetching && 'animate-spin')}
                   aria-hidden
                 />
                 重试
@@ -344,6 +348,11 @@ export function PlayerDetailPanel({
             }
           />
         </div>
+      ) : !isBatchMode && !details.data && (!effectivePlayer || effectiveTab === 'inventory') ? (
+        detailPhase === 'loading' &&
+        effectivePlayer && (
+          <div className="px-3.5 py-3 text-mcs-sm text-mcs-text-muted">加载中…</div>
+        )
       ) : effectiveTab === 'give' ? (
         /* 工作台自带内外距（目录 px-3、清单各自排布）：这里不再加内距，
            否则 960 弹窗里目录列被削到 556px，只排得下 5 列（每格 ≥88px 需 558px） */
@@ -366,7 +375,7 @@ export function PlayerDetailPanel({
             !isBatchMode &&
             effectivePlayer && (
               <OverviewTab
-                key={`${instanceId}:${playerSelectionKey(effectivePlayer)}:${effectivePlayer.name}`}
+                key={identity}
                 instanceId={instanceId}
                 instanceName={instanceName}
                 mode={effectiveTab}
@@ -389,13 +398,16 @@ export function PlayerDetailPanel({
             )}
           {effectiveTab === 'inventory' && effectivePlayer && (
             <InventoryTab
-              key={playerSelectionKey(effectivePlayer)}
+              key={identity}
               player={effectivePlayer}
-              onRetry={retry}
+              stale={detailFailed}
+              onRetry={retryDetails}
             />
           )}
           {effectiveTab === 'teleport' && (
             <TeleportTab
+              key={identity}
+              onRetryDetails={details.data && !detailFailed ? retryDetails : undefined}
               player={isBatchMode ? null : effectivePlayer}
               batchTargets={isBatchMode ? batchTargets : effectivePlayer ? [effectivePlayer] : []}
               isBatchMode={isBatchMode}

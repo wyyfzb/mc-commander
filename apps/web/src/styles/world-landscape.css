@@ -18,17 +18,50 @@
   --door: #573b36;
   --roof: #21415a;
   --slate: #4a738b;
+  --weather-shade: #081625;
+  --sun-y: 16px;
 }
-.mcs-landscape[data-world='night'] {
-  --sky: #0e2231;
-  --horizon: #23536a;
-  --light: #ddf3ff;
-  --far: #335877;
-  --ridge: #234b65;
-  --near: #0e2035;
-  --leaf: #529183;
-  --lake: #295575;
-  --timber: #77523c;
+.mcs-landscape[data-sky='day'] { --sun-y: 16px; }
+.mcs-landscape[data-sky='noon'] {
+  --sky: #2b82cc;
+  --horizon: #a8e2ee;
+  --light: #fffbe6;
+  --far: #7ab0b8;
+  --ridge: #43858d;
+  --leaf: #9fd07e;
+  --lake: #4aa2b2;
+  --sun-y: -10px;
+}
+.mcs-landscape[data-sky='evening'] {
+  --sky: #3d3268;
+  --horizon: #e2845f;
+  --light: #ffe1a6;
+  --far: #7d5666;
+  --ridge: #593d59;
+  --near: #221a2e;
+  --leaf: #8c6a5b;
+  --lake: #6a4a68;
+  --window: #ffd27a;
+  --timber: #7a4c3d;
+  --door: #3a2830;
+  --roof: #2a2140;
+  --slate: #5c4a66;
+  --sun-y: 20px;
+}
+.mcs-landscape[data-sky='midnight'] {
+  --sky: #071421;
+  --horizon: #143247;
+  --light: #c4def0;
+  --far: #1d3953;
+  --ridge: #122d45;
+  --near: #071524;
+  --leaf: #3c6e67;
+  --lake: #1c3d58;
+  --timber: #5e4234;
+  --door: #2f242c;
+  --roof: #131f33;
+  --slate: #34526b;
+  --sun-y: -12px;
 }
 .mcs-landscape[data-world='nether'] {
   --sky: #291e2b;
@@ -53,6 +86,63 @@
   display: block;
   width: 100%;
   height: 100%;
+}
+/* 宽景裁掉的上下边缘会侵入天体；保持日月主体在画幅内，低位日出和日落不变。 */
+.mcs-landscape[data-world='overworld'] { container-type: size; }
+@container (aspect-ratio > 4 / 1) {
+  .mcs-landscape:is([data-sky='noon'], [data-sky='midnight']) .mcs-landscape-sun {
+    --sun-y: 13px;
+  }
+}
+.mcs-landscape-sun {
+  transform: translateY(var(--sun-y));
+  transition: transform var(--mcs-motion-base) var(--mcs-ease-out);
+}
+.mcs-weather-shade {
+  opacity: 0;
+  transition: opacity var(--mcs-motion-base) var(--mcs-ease-out);
+}
+.mcs-landscape[data-weather='rain'] .mcs-weather-shade { opacity: 0.32; }
+.mcs-landscape[data-weather='thunder'] .mcs-weather-shade { opacity: 0.5; }
+.mcs-weather-rain {
+  opacity: 0;
+  transition: opacity var(--mcs-motion-base) var(--mcs-ease-out);
+}
+.mcs-landscape[data-weather='rain'] .mcs-weather-rain,
+.mcs-landscape[data-weather='thunder'] .mcs-weather-rain { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .mcs-landscape:is([data-weather='rain'], [data-weather='thunder']) .mcs-weather-rain-fall {
+    animation: mcs-rain-fall 1.1s linear infinite;
+  }
+}
+@keyframes mcs-rain-fall {
+  to { transform: translateY(150px); }
+}
+.mcs-weather-lightning {
+  opacity: 0;
+  transition: opacity var(--mcs-motion-base) var(--mcs-ease-out);
+}
+.mcs-landscape[data-weather='thunder'] .mcs-weather-lightning {
+  opacity: 0.55;
+  animation: mcs-lightning-bolt 5.5s steps(1, end) infinite;
+}
+@keyframes mcs-lightning-bolt {
+  0%, 88%, 100% { opacity: 0.55; }
+  89% { opacity: 0.9; }
+  90% { opacity: 0.55; }
+  91% { opacity: 1; }
+  92% { opacity: 0.55; }
+}
+.mcs-weather-flash { opacity: 0; }
+.mcs-landscape[data-weather='thunder'] .mcs-weather-flash {
+  animation: mcs-lightning-flash 5.5s steps(1, end) infinite;
+}
+@keyframes mcs-lightning-flash {
+  0%, 88%, 100% { opacity: 0; }
+  89% { opacity: 0.18; }
+  90% { opacity: 0; }
+  91% { opacity: 0.12; }
+  92% { opacity: 0; }
 }
 .mcs-landscape::after {
   content: '';

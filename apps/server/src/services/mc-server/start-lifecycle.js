@@ -1,8 +1,7 @@
 /**
  * 实例启动生命周期域：MCServerInstance.start() 的
- * 子阶段拆解——EULA 检查、tempban 对账、world 锁文件清理、启动命令/参数构建（四种来源
- * 优先级）、spawn 与进程/stdin/输出/exit 监听器挂载、运行时状态初始化、收尾（started 事件/
- * 定时存档），共 11 方法。挂载方式与 level-dat /
+ * 子阶段拆解——EULA 检查、tempban 对账、world 锁文件清理、启动命令/参数构建、
+ * spawn 与进程监听器挂载，以及与接管共用的运行态初始化。挂载方式与 level-dat /
  * output-parser / stats-collector 域一致：由宿主模块 Object.assign 原型注入复用，模块函数
  * 体内 this 语义与类内定义完全一致（实例方法调用时 this 绑定实例）。
  * 域外协作方法（_getSafeLevelName、_readWeatherFromLevelDat、
@@ -250,32 +249,50 @@ export function _attachStdinErrorListener() {
   }
 }
 
-export function _initializeRuntimeState() {
+export function _initializeRuntimeState(startTime = Date.now()) {
   this._startupReady = false;
   this.isRunning = true;
-  this.startTime = Date.now();
+  this.startTime = startTime;
+  // 接管时配置可能指向下次启动的世界，只有当前进程准备世界的日志才能证明目录归属。
+  this._runLevelName = this.adopted
+    ? (this._readAdoptedStartup()?.match(
+        /^\[\d{2}:\d{2}:\d{2}\] \[Server thread\/INFO\]: Preparing level "([A-Za-z0-9_-]+)"\r?$/m,
+      )?.[1] ?? null)
+    : this.properties?.['level-name'] || 'world';
+  this._worldSpawnValue = null;
+  this._worldSpawnRaw = null;
+  this._seedCache = undefined;
+  this._worldSizeCache = null;
   this.tps = null;
   this._mspt = 0;
   this._worldTime = null;
   this._worldDay = null;
-  // 清空上一次会话的日志缓冲，避免冷启动时混杂旧日志
-  this.logBuffer = [];
-  // 流式输出的按行组装残留同样按次清零：上一轮的尾巴不能混进新一轮
-  this._stdoutDecoder = new StringDecoder('utf8');
-  this._stderrDecoder = new StringDecoder('utf8');
-  this._stdoutRemainder = '';
-  this._stderrRemainder = '';
-  // 服务器启动时从 level.dat 读取初始天气状态和世界出生点
-  const initialWeather = this._readWeatherFromLevelDat();
-  if (initialWeather) {
-    this._weather = initialWeather;
-    logger.info(`[${this.id}] Weather initialized from level.dat: ${this._weather}`);
+  // 接管没有新管道，且 MSMP 随机端口可能只见于构造时回填的日志。
+  if (!this.adopted) {
+    this.logBuffer = [];
+    this._stdoutDecoder = new StringDecoder('utf8');
+    this._stderrDecoder = new StringDecoder('utf8');
+    this._stdoutRemainder = '';
+    this._stderrRemainder = '';
+  }
+  this._weather = this._readWeatherFromLevelDat();
+  if (this._weather) {
+    logger.info(`[${this.id}] Weather initialized from save: ${this._weather}`);
   }
   this._readWorldSpawnFromLevelDat();
   this._sleepingPlayers = 0;
   // 新一轮运行重新计数采集告警：否则上一轮留下的「已告警」位会让新进程的首个失败静默
   this._win32StatsError = false;
+  // 采样启动会先清理旧轮次的推送连接与档案定时器。
   this._startStatsCollection();
+  this._msmpNotifStart();
+  this._saveTimer = setInterval(() => {
+    if (this.adopted) this._pollAdoptedLogTail();
+    for (const [name, player] of this.players) {
+      reconcileDeaths(this, player);
+      this._savePlayerData(name, player);
+    }
+  }, 60000);
 }
 
 /** 日志噪音行过滤（stdout 管道与接管实例的文件续读共用）：保留 [Rcon: ...]
@@ -309,6 +326,7 @@ export function _ingestLogText(text, type = 'stdout') {
   // 面板自带配置把 JSON 送上 stdout（见 structured-log-config.js），此处先还原成既有纯文本形态：
   // 噪音过滤、事件正则、lastOutput 呈现、日志查看四条下游路径因此与格式变化解耦
   const normalized = normalizeLogText(text);
+  if (type === 'stdout' && !this.adopted) this._observeMsmpBinding(text);
   this.lastOutput = normalized;
   const filtered = type === 'stdout' ? this._filterLogNoise(normalized) : normalized;
   if (!filtered.trim()) return;
@@ -392,6 +410,7 @@ export function _attachExitListener() {
       this._handlePlayerLeave(name);
     }
     this.players.clear();
+    this._runLevelName = null;
     // 持久化累计运行时长到数据库
     if (this.startTime) {
       const uptimeSeconds = Math.floor((Date.now() - this.startTime) / 1000);
@@ -471,20 +490,4 @@ export function _attachExitListener() {
       this.emit('status', { event: 'stopped', code });
     }
   });
-}
-
-export function _finalizeStartup() {
-  this.emit('status', { event: 'started' });
-
-  // MSMP 通知面（一期）：进程起来了就守着通道。此刻 MSMP 可能还没绑好端口，
-  // 由该域的指数退避重连兜住，不必在这里等。
-  this._msmpNotifStart();
-
-  // 每 60 秒自动保存在线玩家数据
-  this._saveTimer = setInterval(() => {
-    for (const [name, player] of this.players) {
-      reconcileDeaths(this, player);
-      this._savePlayerData(name, player);
-    }
-  }, 60000);
 }

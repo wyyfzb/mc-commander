@@ -48,6 +48,7 @@ function makeBareInstance() {
   inst.process = {};
   inst.id = 'fixture';
   inst.serverPath = fs.mkdtempSync(path.join(tmpBase, 'inst-'));
+  inst.properties = {};
   inst.players = new Map();
   inst.playerEvents = new Map();
   inst._pendingIps = new Map();
@@ -167,6 +168,35 @@ describe('_parseOutput stdout 行解析（真实样本驱动）', () => {
     expect(inst._lastSaveTime).toBeTruthy();
     // "Saving the game"（存档开始）不记录时刻，仅 "Saved the game"（完成）记录
     expect(status).toEqual([{ event: 'save' }, { event: 'ready' }]);
+  });
+
+  it.each(['rain & thunder', 'rain and thunder'])('雷暴回执 %s 区分雨天并只广播一次', (reply) => {
+    const inst = makeBareInstance();
+    const weather = [];
+    inst.on('weatherUpdate', (event) => weather.push(event));
+    const line = `[12:00:00] [Server thread/INFO]: System chat: [Rcon: Set the weather to ${reply}]`;
+    inst._parseOutput(line);
+    inst._parseOutput(line);
+    expect(weather).toEqual([{ weather: 'thunder' }]);
+    expect(inst._weather).toBe('thunder');
+  });
+
+  it('26.x 仅用主世界的数值与原版时标更新时钟', () => {
+    const inst = makeBareInstance();
+    const ticks = [];
+    inst.on('performanceUpdate', (event) => ticks.push(event.worldTime));
+    for (const value of [
+      '0 tick(s)',
+      'time marker minecraft:noon',
+      '12000 tick(s)',
+      'time marker minecraft:midnight',
+    ]) {
+      inst._parseOutput(`System chat: [Rcon: Set minecraft:overworld to ${value}]`);
+    }
+    inst._parseOutput('Set minecraft:overworld to time marker custom:noon');
+    inst._parseOutput('Set custom:clock to 123 tick(s)');
+    inst._parseOutput('<Steve> Set minecraft:overworld to 123 tick(s)');
+    expect(ticks).toEqual([0, 6000, 12000, 18000]);
   });
 
   it('推送面在线时 `Saved the game` 不再发 save 事件：同一次保存只报一次，事实照记', () => {

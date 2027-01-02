@@ -109,7 +109,7 @@ export default defineConfig({
       manifest: {
         name: 'MC Commander',
         short_name: 'MC Commander',
-        description: '自托管 Minecraft 服务器管理面板',
+        description: '在浏览器里了解游戏动态，管理玩家和世界，维护 Minecraft Java 版服务器。',
         theme_color: '#0A0E1A',
         background_color: '#0A0E1A',
         display: 'standalone',

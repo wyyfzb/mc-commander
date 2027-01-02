@@ -4,26 +4,39 @@
  * 维度色走 --mcs-dimension-* token（未注册为 Tailwind 色板，行内 var 引用）；
  * 维度未识别回退 muted 文本色；坐标统一四舍五入取整展示。
  */
-import type { TeleportPoint } from '@/lib/mc-teleport'
-
-const DIMENSION_LABELS: Record<string, string> = {
-  overworld: '主世界',
-  nether: '下界',
-  end: '末地',
-}
-
-const DIMENSION_TOKENS: Record<string, string> = {
-  overworld: 'var(--mcs-dimension-overworld)',
-  nether: 'var(--mcs-dimension-nether)',
-  end: 'var(--mcs-dimension-end)',
-}
+import { OVERWORLD, resolveRespawnTarget, type TeleportPoint } from '@/lib/mc-teleport'
+import { DIMENSION_META, isVanillaDimension } from '../player-table-config'
+import type { Player } from '@/api/types'
 
 export function dimensionColor(dimension: string | null | undefined): string {
-  return (dimension && DIMENSION_TOKENS[dimension]) || 'var(--mcs-text-muted)'
+  return isVanillaDimension(dimension)
+    ? `var(${DIMENSION_META[dimension].token})`
+    : 'var(--mcs-text-muted)'
 }
 
 export function dimensionLabel(dimension: string | null | undefined): string {
-  return (dimension && DIMENSION_LABELS[dimension]) || '未知维度'
+  return isVanillaDimension(dimension) ? DIMENSION_META[dimension].label : dimension || '未知维度'
+}
+
+/** 不把尚未读取的个人复活点当成未设置，也不把原点当成世界出生点。 */
+export function knownRespawnTarget(
+  player: Pick<Player, 'respawnKnown' | 'respawnPoint' | 'spawnPoint'> | null,
+) {
+  return player?.respawnKnown ? resolveRespawnTarget(player.respawnPoint, player.spawnPoint) : null
+}
+
+export function formatDestination(point: TeleportPoint | null) {
+  if (!point) return '--'
+  const dimension = point.dimension ?? OVERWORLD
+  const label =
+    dimension === OVERWORLD
+      ? '主世界'
+      : dimension === 'minecraft:the_nether'
+        ? '下界'
+        : dimension === 'minecraft:the_end'
+          ? '末地'
+          : dimension
+  return `${label} · ${formatCoords(point)}`
 }
 
 export function formatCoords(point: TeleportPoint | null | undefined): string {

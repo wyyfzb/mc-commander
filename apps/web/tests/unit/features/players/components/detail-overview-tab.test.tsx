@@ -30,6 +30,9 @@ function makePlayer(overrides: Partial<Player>): Player {
     xpLevel: null,
     spawnPoint: null,
     respawnPoint: null,
+    respawnKnown: false,
+    sessionId: overrides.isOnline ? `session-${overrides.name ?? 'Steve'}` : null,
+    statsVersion: 0,
     position: null,
     gameMode: null,
     dimension: null,
@@ -131,6 +134,20 @@ describe('概览读数与处境', () => {
     expect(where).toHaveTextContent(label)
     expect(where.querySelector('[data-world]')).toHaveAttribute('data-world', dimension)
     expect(where).toHaveTextContent(/X -238.*Y 67.*Z 105/)
+  })
+
+  it('自定义维度按资源名显示，复活点未读取不冒充世界出生点', () => {
+    const player = {
+      ...makePlayer({
+        isOnline: true,
+        dimension: 'example:moon',
+        spawnPoint: { x: 18, y: 70, z: 2 },
+      }),
+      respawnKnown: false,
+    }
+    renderOverview(player)
+    expect(screen.getByRole('group', { name: '当前位置' })).toHaveTextContent('example:moon')
+    expect(screen.getByText('复活点').parentElement).toHaveTextContent('未知')
   })
 
   it('已知坐标、未知维度，不显示主世界或默认插画', () => {

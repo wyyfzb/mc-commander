@@ -33,6 +33,9 @@ function makePlayer(overrides: Partial<Player> = {}): Player {
     xpLevel: null,
     spawnPoint: null,
     respawnPoint: null,
+    respawnKnown: false,
+    sessionId: overrides.isOnline === false ? null : `session-${overrides.name ?? 'Steve'}`,
+    statsVersion: 0,
     position: null,
     gameMode: 'survival',
     dimension: 'overworld',
@@ -141,6 +144,17 @@ function setup(players: Player[]) {
 }
 
 describe('PlayerTable · 响应式形态', () => {
+  it.each([375, 1191])('%ipx：自定义维度保留资源名，无读数不归为主世界', (width) => {
+    if (width < 640) restoreMedia = mockBreakpoints([CARD_LAYOUT_QUERY])
+    restoreObserver = mockTableWidth(width)
+    setup([
+      makePlayer({ dimension: 'example:moon' }),
+      makePlayer({ name: 'Alex', uuid: '', dimension: null }),
+    ])
+    expect(screen.getByText('example:moon')).toBeVisible()
+    expect(screen.getByText('未知维度')).toBeVisible()
+  })
+
   it('<640px：渲染行式卡片而非表格，勾选/全选/操作菜单均在位', () => {
     restoreMedia = mockBreakpoints([CARD_LAYOUT_QUERY])
     restoreObserver = mockTableWidth(375)

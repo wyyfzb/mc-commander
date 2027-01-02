@@ -60,6 +60,16 @@ test.describe('站内帮助·使用向导', () => {
     ).toBeVisible()
   })
 
+  test('创建服务器说明与部署向导一致，不引导填写已有目录', async ({ page }) => {
+    await setupConnection(page)
+    await openGuide(page)
+    await expect(page.getByRole('heading', { name: /创建 MC 服务器/ })).toBeVisible()
+    const guide = await page.locator('#main-content').innerText()
+    expect.soft(guide).not.toMatch(/手动创建|填入已有服务端目录/)
+    expect.soft(guide).toContain('部署（暂不启动）')
+    expect(guide).toContain('部署并启动')
+  })
+
   test('目录锚点原地跳转：标题进入视口（证锚点确实落在渲染出的标题上）', async ({ page }) => {
     await setupConnection(page)
     await openGuide(page)

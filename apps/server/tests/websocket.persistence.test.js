@@ -239,6 +239,30 @@ describe('WebSocket 通知持久化与断线补齐', () => {
     expect(replay1.instanceId).toBe('s1');
   });
 
+  it('同为 started 且带游标，只有历史补齐帧标记重放', () => {
+    const ws = createFakeWs();
+    wss.emit('connection', ws, { _wsApiKey: TEST_API_KEY });
+    fakeDb.prepare.mockReturnValueOnce({
+      all: () => [
+        {
+          id: 9,
+          instance_id: 's1',
+          type: 'statusEvent',
+          data: JSON.stringify({ event: 'started' }),
+          created_at: '2026-08-11T00:00:00.000Z',
+        },
+      ],
+    });
+    ws.emit('message', JSON.stringify({ type: 'subscribe', instanceId: 's1', lastEventId: 8 }));
+    expect(sentMessage(ws)).toMatchObject({
+      data: { event: 'started' },
+      eventId: 9,
+      replayed: true,
+    });
+    serverManager.emit('instance:status', { instanceId: 's1', event: 'started' });
+    expect(sentMessage(ws, 1)).not.toHaveProperty('replayed');
+  });
+
   it('断线补齐：全局行（instance_id 为空）的归属从载荷回退取得', () => {
     // 关键事件（crash/熔断）落库为全局行以取得全局面补齐，实例归属只存在于载荷——
     // 不回退则前端拿到空 instanceId，通知点击后无法跳转到出事的实例

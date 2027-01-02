@@ -1,59 +1,17 @@
 /**
- * MSMP 通知面（一期）：常驻连接 + 只接两族事件。
- *
- * 与 `msmp-client.js` 的分工：那个模块做**请求/响应**（用完即断，握手成本可忽略），
- * 本模块做**推送**——推送必须常驻，因为服务端只往「已建立的连接」上广播。
- *
- * 协议事实（**全部为实机实测**，MC 26.3；不是照文档推的）：
- * - **无需订阅调用**：连上就推。实测连接后不做任何调用，服务端自身的自动保存照样
- *   推来 `server/saving` → `server/saved`。
- * - **通知是 JSON-RPC 通知的形态**：带 `method`、**没有 `id`**；零参通知的 `params`
- *   **整个键缺席**（不是 `null` 也不是 `[]`）⇒ 消费方必须 `params ?? null`，
- *   否则会像我第一次探针那样直接 `undefined.slice()` 崩掉。
- * - `minecraft:server/save` 需**一个必填布尔** `flush`（`params: [true]`），
- *   传 `[]` 会回 `Invalid params: Expected exactly one element`。
- * - **通知的参数是「位置参数数组」**，不是具名对象：实测一次真实世界升级推来
- *   `world/upgrade_started`（无 params）、`world/upgrade_progress`（**`params: [0]`**）、
- *   `world/upgrade_finished`（无 params）。这一点我最初读 `rpc.discover` 时理解错了——
- *   它的 `params: [{name:'progress', …}]` 是**位置**列表，不是对象字段表；
- *   照对象读会**永远取到 null**（进度条恒空），而且单测用自造的 `{progress: 0.5}` 还测不出来。
- * - `rpc.discover` 实测列出 89 个方法，其中通知 25 个（本模块只接其中 8 个）。
- *
- * **一期白名单＝实测确认「stdout 没有对应用户可见事件」的那些**。这个范围比原计划窄，
- * 是查了输出解析器之后收窄的（原计划写的「两族都与 stdout 零冲突」**不成立**）：
- *
- * | 通知 | stdout 是否已有对应用户可见事件 |
- * | --- | --- |
- * | `world/upgrade_*` | **无** ✓（唯一真正零冲突、且面板今天零能力的一族） |
- * | `server/stopping` | **无** ✓（解析器未接停机行） |
- * | `server/started` | **有**：解析器 `Done (…)` → `status: {event:'ready'}`（output-parser.js 的存档段） |
- * | `server/saving` / `saved` | **有**：解析器 `Saved the game` → `status: {event:'save'}` |
- *
- * ⇒ 有 stdout 对应物的三条**不进一期**：接了就是两个来源报同一件事，而「谁优先、谁在什么
- * 条件下禁用」正是二期要先定的去重策略。一期刻意只接**构造上不可能重复计数**的那些。
- *
- * ⚠️ 命名上要与面板自己的**jar 升级**区分开：`world/upgrade_*` 是 **MC 世界格式升级**，
- * 与 `INSTANCE_UPGRADE`（换服务端 jar / MC 版本）是两件事。事件名刻意不叫
- * `upgradeProgress`——那个名字已经被面板自己的升级流程占用，同名会让两个来源互相打架。
+ * 常驻 MSMP 连接接收 JSON-RPC 通知，不发送订阅请求。
+ * 参数是位置数组，例：`world/upgrade_progress` 的 params 为 `[0]`；零参通知省略 params。
+ * 世界格式升级与更换服务端 jar 是两种操作，前者只进 worldUpgrade。
  */
 
+import { wsGameruleChangedPayloadSchema } from '@mc-commander/schemas';
 import { WebSocket } from 'ws';
 import { reconcileSavedDeaths } from './game-events.js';
+import { isTypedGamerule } from './gamerule-reader.js';
 import { logger } from '../../utils/logger.js';
 
-/**
- * 接入的通知（一期两族 + 二期：名单族与 `started|saving|saved`）。
- *
- * 二期接入后，与 stdout 的**去重**靠三条各自成立的机制，而不是「谁先到谁赢」：
- * - 名单族 → 走 `_registerPlayerJoin` / `_handlePlayerLeave` 这两个**幂等**入口
- *   （与日志解析、名单对账同一份实现）⇒ 两个来源同报一次也只登记一次；
- * - `server/saved` → 与 stdout 的 `Saved the game` 是同一次保存，stdout 侧在推送在线时
- *   不再发 `status: save`（见 `output-parser.js`）；`saving` 没有 stdout 对应物，无需去重；
- * - `server/started` 通常**收不到**：推送面是在服务器 `Done` 之后才开始守通道的，
- *   故 stdout 的 `Done` 仍是面板「就绪」的权威来源，**不**因推送在线而禁用。
- */
+// 加入/离开与日志共用幂等入口，保存完成只在推送断开时由日志补报。
 export const MSMP_NOTIFICATION_ALLOWLIST = new Set([
-  // 世界格式升级：面板今天完全无法呈现的能力，且 stdout 无对应物
   'minecraft:notification/world/upgrade_started',
   'minecraft:notification/world/upgrade_progress',
   'minecraft:notification/world/upgrade_finished',
@@ -64,8 +22,8 @@ export const MSMP_NOTIFICATION_ALLOWLIST = new Set([
   'minecraft:notification/server/started',
   'minecraft:notification/server/saving',
   'minecraft:notification/server/saved',
-  // 在线名单：立即登记加入/离开，不再等下一轮对账
   'minecraft:notification/gamerules/updated',
+  // 在线名单：立即登记加入/离开，不再等下一轮对账
   'minecraft:notification/players/joined',
   'minecraft:notification/players/left',
   // 官方名单变化（白名单/管理员/封禁/IP 封禁）
@@ -166,6 +124,8 @@ export function _msmpNotifStop() {
     // 先摘监听再关，否则 close 回调会把「主动关闭」当成掉线又去重连
     try {
       socket.removeAllListeners();
+      // ws 在握手中关闭会异步发 error，不能由这里的 try/catch 接住。
+      socket.on('error', () => {});
       socket.close();
     } catch {
       /* 连接可能已销毁 */
@@ -220,13 +180,19 @@ export function _msmpNotifConnect() {
   }
   this._msmpNotifSocket = socket;
 
+  const setConnected = (connected) => {
+    if (this._msmpNotifConnected === connected) return;
+    if (this.adopted) this._pollAdoptedLogTail();
+    this._msmpNotifConnected = connected;
+    this._emitPushChannelState();
+    this._resyncRosterAfterPushChange?.();
+  };
   socket.on('open', () => {
     this._msmpNotifBackoffMs = RECONNECT_BASE_MS;
     this._msmpNotifAlive = true;
-    this._msmpNotifConnected = true;
     this._msmpNotifHeartbeat = setInterval(() => this._msmpNotifPing(), HEARTBEAT_MS);
     this._msmpNotifHeartbeat.unref?.();
-    this._emitPushChannelState();
+    setConnected(true);
   });
   socket.on('message', (data) => {
     if (this._msmpNotifSocket === socket) this._msmpNotifHandleMessage(data);
@@ -252,15 +218,11 @@ export function _msmpNotifConnect() {
     const line = `[${this.id}] MSMP 通知面连接失败：${detail}`;
     if ((this._msmpNotifBackoffMs ?? RECONNECT_BASE_MS) <= RECONNECT_BASE_MS) logger.warn(line);
     else logger.debug(line);
-    const wasConnected = this._msmpNotifConnected;
-    this._msmpNotifConnected = false;
-    if (wasConnected) this._emitPushChannelState();
+    setConnected(false);
     this._msmpNotifScheduleReconnect();
   });
   socket.on('close', () => {
-    const wasConnected = this._msmpNotifConnected;
-    this._msmpNotifConnected = false;
-    if (wasConnected) this._emitPushChannelState();
+    setConnected(false);
     this._msmpNotifScheduleReconnect();
   });
 }
@@ -353,6 +315,7 @@ export function _msmpNotifScheduleReconnect() {
   if (socket) {
     try {
       socket.removeAllListeners();
+      socket.on('error', () => {});
       socket.terminate();
     } catch {
       /* 可能已销毁 */
@@ -368,7 +331,6 @@ export function _msmpNotifScheduleReconnect() {
  * 处理一条入站消息。
  *
  * 只认「带 `method` 的通知」；带 `id` 的响应不属于本模块（本模块不发请求）直接忽略。
- * 非白名单的通知也忽略——一期刻意只接两族，接多了就要先解决与 stdout 的去重。
  */
 export function _msmpNotifHandleMessage(data) {
   let message;
@@ -400,25 +362,24 @@ export function _msmpNotifHandleMessage(data) {
 
   // ── 二期：服务器状态（只更新状态，不生成通知条目）──
   if (method === 'minecraft:notification/server/saved') {
+    // 先摄取已落盘的死亡公告，不能让较快的保存通知先按统计差额记一次。
+    if (this.adopted) this._pollAdoptedLogTail();
     this._lastSaveTime = new Date().toISOString();
     // 存档落盘=世界体积增长点：标记缓存失效（与 stdout 侧同一处理）
     this._worldSizeDirty = true;
     reconcileSavedDeaths(this);
     this.emit('status', { event: 'save' });
   } else if (method === 'minecraft:notification/server/started') {
-    this._markStartupReady();
+    if (this.process && !this.adopted) this._markStartupReady();
   }
   // `server/saving` 刻意不做事：面板与存档相关的用户可见状态只有「上次保存时刻」，
   // 那是完成时刻；它也没有 stdout 对应物，没有要去重的东西。
 
   if (method === 'minecraft:notification/gamerules/updated') {
     const rule = Array.isArray(params) ? params[0] : null;
-    if (
-      typeof rule?.key === 'string' &&
-      /^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(rule.key) &&
-      (typeof rule.value === 'boolean' || Number.isSafeInteger(rule.value))
-    ) {
-      this.emit('gameruleChanged', { key: rule.key, value: rule.value });
+    if (isTypedGamerule(rule)) {
+      const change = wsGameruleChangedPayloadSchema.safeParse(rule);
+      if (change.success) this.emit('gameruleChanged', change.data);
     }
   }
 
@@ -426,6 +387,7 @@ export function _msmpNotifHandleMessage(data) {
     const name = _msmpNotificationTarget(method, params);
     if (name) this._registerPlayerJoin(name, 'msmp');
   } else if (method === 'minecraft:notification/players/left') {
+    if (this.adopted) this._pollAdoptedLogTail();
     const name = _msmpNotificationTarget(method, params);
     if (name) this._handlePlayerLeave(name, 'msmp');
   }

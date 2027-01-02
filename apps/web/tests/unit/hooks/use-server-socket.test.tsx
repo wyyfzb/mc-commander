@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
@@ -15,8 +15,12 @@ import { useDeployStore } from '@/stores/deploy'
 import { useBackupProgressStore, clearBackupProgress } from '@/stores/backup-progress'
 import { useWorldUpgradeProgressStore } from '@/stores/world-upgrade-progress'
 import { queryKeys } from '@/api/queries'
+import * as worldApi from '@/api/world'
+import { useGamerules } from '@/features/world/queries'
+import type { GamerulesResponse } from '@/api/types'
 import type { WebSocketLike, WebSocketCtor } from '@/api/ws'
 import type { NotificationItem } from '@mc-commander/schemas'
+import { mockInstanceStatus } from '@tests/support/handlers'
 
 const apiGetNotificationsMock = vi.hoisted(() => vi.fn())
 vi.mock('@/api/notifications', () => ({
@@ -156,7 +160,8 @@ describe('useServerSocket（WS 单例治理）', () => {
     useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
     useAuthStore.setState({ session: makeSession('token-old') })
 
-    renderHook(() => useServerSocket('i-1'), { wrapper: createWrapper() })
+    const wrapper = createWrapper()
+    renderHook(() => useServerSocket('i-1'), { wrapper })
 
     await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1))
     const ws1 = FakeWebSocket.instances[0]!
@@ -165,6 +170,8 @@ describe('useServerSocket（WS 单例治理）', () => {
     })
     await flushMicrotasks()
     expect(sentAuth(ws1)).toMatchObject({ type: 'auth', sessionToken: 'token-old' })
+    const key = queryKeys.gamerules('i-1')
+    wrapper.qc.setQueryData(key, { source: 'msmp', rules: [] })
 
     // 改密/踢单设备 → session token 变更（zustand setState 触发 effect 重跑）
     act(() => {
@@ -179,6 +186,7 @@ describe('useServerSocket（WS 单例治理）', () => {
       openAndAuth(ws2)
     })
     expect(sentAuth(ws2)).toMatchObject({ type: 'auth', sessionToken: 'token-new' })
+    expect(wrapper.qc.getQueryState(key)?.isInvalidated).toBe(true)
 
     const singleton = getSocketSingleton()
     expect(singleton).not.toBeNull()
@@ -751,6 +759,289 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     expect(useRestartPendingStore.getState().pending['i-other']).toBeUndefined()
   })
 
+  it('历史 started 保留本次待重启与进行中的操作，实时 started 才消费', async () => {
+    const ws = await connectReady('i-1')
+    const started = { type: 'statusEvent', instanceId: 'i-1', data: { event: 'started' } }
+    useRestartPendingStore.setState({ pending: { 'i-1': 100 } })
+    useServerStore.setState({ phase: { 'i-1': 'starting' }, lastStatusEvent: null })
+    act(() => ws.receive({ ...started, eventId: 11, replayed: true, timestamp: 30 }))
+    expect(useRestartPendingStore.getState().pending['i-1']).toBe(100)
+    expect(useServerStore.getState().phase['i-1']).toBe('starting')
+    expect(useServerStore.getState().lastStatusEvent).toBeNull()
+    expect(getSocketSingleton()?.getLastEventId('i-1')).toBe(11)
+    act(() => ws.receive({ ...started, eventId: 12 }))
+    expect(useRestartPendingStore.getState().pending['i-1']).toBeUndefined()
+    expect(useServerStore.getState().phase['i-1']).toBeUndefined()
+    expect(useServerStore.getState().lastStatusEvent?.event).toBe('started')
+  })
+
+  const ruleSnapshot: GamerulesResponse = {
+    source: 'msmp',
+    rules: [
+      { name: 'random_tick_speed', type: 'integer', status: 'current', value: '3' },
+      { name: 'keepInventory', type: 'boolean', status: 'unreadable', value: null },
+      { name: 'custom:random_tick_speed', type: 'integer', status: 'current', value: '5' },
+    ],
+  }
+
+  it('规则增量按原键与实际类型合并，不重查、跨服写入或凭一条推送构造快照', async () => {
+    const wrapper = createWrapper()
+    const { qc } = wrapper
+    const ws = await connectReady('i-1', wrapper)
+    const key = queryKeys.gamerules('i-1')
+    const patchRule = (key: string, value: unknown, instanceId = 'i-1') =>
+      ws.receive({ type: 'gameruleChanged', instanceId, data: { key, value } })
+    act(() => patchRule('keepInventory', false))
+    expect(qc.getQueryData(key)).toBeUndefined()
+    qc.setQueryData(key, ruleSnapshot, { updatedAt: 100 })
+    qc.setQueryData(queryKeys.gamerules('i-2'), ruleSnapshot)
+    const refresh = vi.spyOn(qc, 'invalidateQueries')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    act(() => {
+      patchRule('minecraft:random_tick_speed', 0)
+      patchRule('keepInventory', false)
+      patchRule('custom:random_tick_speed', 7)
+      patchRule('minecraft:random_tick_speed', 12, 'i-2')
+      patchRule('minecraft:random_tick_speed', '34')
+      patchRule('minecraft:not_in_roster', true)
+    })
+    expect(qc.getQueryData(key)).toEqual({
+      source: 'msmp',
+      rules: [
+        { ...ruleSnapshot.rules[0], value: '0' },
+        { name: 'keepInventory', type: 'boolean', status: 'current', value: 'false' },
+        { ...ruleSnapshot.rules[2], value: '7' },
+      ],
+    })
+    expect(qc.getQueryData(queryKeys.gamerules('i-2'))).toEqual(ruleSnapshot)
+    expect(qc.getQueryState(key)?.dataUpdatedAt).toBe(100)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('首读和手动刷新期间的规则推送均优先于迟到快照，后续新读仍可校正', async () => {
+    const wrapper = createWrapper()
+    const ws = await connectReady('i-1', wrapper)
+    const read = vi.spyOn(worldApi, 'apiGetGamerules')
+    let release!: (data: GamerulesResponse) => void
+    read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+    )
+    const { result } = renderHook(() => useGamerules('i-1'), { wrapper })
+    const push = (value: number) =>
+      ws.receive({
+        type: 'gameruleChanged',
+        instanceId: 'i-1',
+        data: { key: 'minecraft:random_tick_speed', value },
+      })
+    act(() => {
+      push(5)
+      push(6)
+      release(ruleSnapshot)
+    })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data?.rules[0]?.value).toBe('6')
+    act(() => {
+      void result.current.refetch()
+    })
+    act(() => push(8))
+    expect(
+      wrapper.qc.getQueryData<GamerulesResponse>(queryKeys.gamerules('i-1'))?.rules[0]?.value,
+    ).toBe('8')
+    await act(async () => release(ruleSnapshot))
+    await waitFor(() => expect(result.current.isFetching).toBe(false))
+    expect(result.current.data?.rules[0]?.value).toBe('8')
+    read.mockResolvedValue(ruleSnapshot)
+    await act(async () => {
+      await result.current.refetch()
+    })
+    await waitFor(() => expect(result.current.data?.rules[0]?.value).toBe('3'))
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('切服只读一次新服规则，切回对账且不串用离开期间的旧帧', async () => {
+    useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
+    const wrapper = createWrapper()
+    const read = vi.spyOn(worldApi, 'apiGetGamerules').mockResolvedValue(ruleSnapshot)
+    const view = renderHook(
+      ({ id }) => {
+        // 子页先挂载取数，外层 AppShell 再同步订阅。
+        const rules = useGamerules(id)
+        useServerSocket(id)
+        return rules
+      },
+      { wrapper, initialProps: { id: 'i-1' } },
+    )
+    const ws = FakeWebSocket.instances[0]!
+    act(() => openAndAuth(ws))
+    await waitFor(() => expect(view.result.current.isSuccess).toBe(true))
+    view.rerender({ id: 'i-2' })
+    await waitFor(() => expect(view.result.current.isSuccess).toBe(true))
+    act(() =>
+      ws.receive({
+        type: 'gameruleChanged',
+        instanceId: 'i-1',
+        data: { key: 'random_tick_speed', value: 9 },
+      }),
+    )
+    expect(view.result.current.data?.rules[0]?.value).toBe('3')
+    view.rerender({ id: 'i-1' })
+    await flushMicrotasks()
+    expect(read.mock.calls.map(([, id]) => id)).toEqual(['i-1', 'i-2', 'i-1'])
+  })
+
+  it('对账在途的规则即刻显示新值，读回失败仍保留错误态', async () => {
+    const wrapper = createWrapper()
+    const ws = await connectReady('i-1', wrapper)
+    const key = queryKeys.gamerules('i-1')
+    const read = vi.spyOn(worldApi, 'apiGetGamerules').mockResolvedValue(ruleSnapshot)
+    const { result } = renderHook(() => useGamerules('i-1'), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    let reject!: (error: Error) => void
+    read.mockImplementation(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail
+        }),
+    )
+    const push = (value: number) =>
+      ws.receive({
+        type: 'gameruleChanged',
+        instanceId: 'i-1',
+        data: { key: 'random_tick_speed', value },
+      })
+    act(() => {
+      void wrapper.qc.invalidateQueries({ queryKey: key })
+      push(7)
+    })
+    expect(wrapper.qc.getQueryData<GamerulesResponse>(key)?.rules[0]?.value).toBe('7')
+    await act(async () => reject(new Error('未能读取')))
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    act(() => push(9))
+    expect(wrapper.qc.getQueryState(key)?.status).toBe('error')
+  })
+
+  it('MSMP 恢复和浏览器重连分别对账一次，不把重复状态当重连', async () => {
+    const wrapper = createWrapper()
+    const ws = await connectReady('i-1', wrapper)
+    const read = vi.spyOn(worldApi, 'apiGetGamerules').mockResolvedValue(ruleSnapshot)
+    const { result } = renderHook(() => useGamerules('i-1'), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    const playersKey = queryKeys.players('i-1')
+    wrapper.qc.setQueryData(playersKey, [])
+    const other = queryKeys.gamerules('i-2')
+    wrapper.qc.setQueryData(other, ruleSnapshot)
+    const state = (socket: FakeWebSocket, msmpPush: boolean) =>
+      socket.receive({
+        type: 'statusSnapshot',
+        instanceId: 'i-1',
+        data: {
+          status: 'running',
+          isRunning: true,
+          startupState: 'ready',
+          tps: 20,
+          players: [],
+          msmpPush,
+        },
+      })
+    act(() => {
+      state(ws, true)
+      state(ws, false)
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+    act(() => {
+      state(ws, true)
+      state(ws, true)
+    })
+    await flushMicrotasks()
+    expect(read).toHaveBeenCalledTimes(2)
+    vi.useFakeTimers()
+    act(() => ws.onclose?.({ code: 1006, reason: '' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    const next = FakeWebSocket.instances[1]!
+    act(() => {
+      openAndAuth(next)
+      state(next, true)
+    })
+    await flushMicrotasks()
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(wrapper.qc.getQueryState(playersKey)?.isInvalidated).toBe(true)
+    expect(wrapper.qc.getQueryState(other)?.isInvalidated).toBe(false)
+  })
+
+  it.each(['playerJoin', 'playerLeave'])(
+    '%s 打断首屏旧名单读取，迟到响应不能恢复旧会话',
+    async (type) => {
+      const wrapper = createWrapper()
+      const ws = await connectReady('i-1', wrapper)
+      const queryKey = queryKeys.players('i-1')
+      let release!: (names: string[]) => void
+      const pending = new Promise<string[]>((resolve) => {
+        release = resolve
+      })
+      const read = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(['current'])
+      const { result } = renderHook(() => useQuery({ queryKey, queryFn: read }), { wrapper })
+      act(() => ws.receive({ type, instanceId: 'i-1', data: { name: 'Steve' } }))
+      await act(async () => release(['stale']))
+      await waitFor(() => expect(result.current.isSuccess).toBe(true))
+      expect(result.current.data).toEqual(['current'])
+    },
+  )
+
+  it('在线采样只合并当前服同会话的较新版本，聊天不刷新正在看的完整详情', async () => {
+    const wrapper = createWrapper()
+    const { qc } = wrapper
+    const ws = await connectReady('i-1', wrapper)
+    const list = queryKeys.players('i-1')
+    const detail = [...list, 'details', 'Steve', 'session-a']
+    const original = {
+      name: 'Steve',
+      sessionId: 'session-a',
+      isOnline: true,
+      statsVersion: 1,
+      dimension: 'overworld',
+    }
+    qc.setQueryData(list, [original])
+    qc.setQueryData(detail, original)
+    qc.setQueryData(queryKeys.players('i-2'), [original])
+    const player = {
+      name: 'Steve',
+      sessionId: 'session-a',
+      statsVersion: 2,
+      dimension: 'nether',
+      gameMode: 'survival',
+      health: 20,
+      armor: 7,
+      position: { x: 1, y: 2, z: 3 },
+      isSleeping: false,
+    }
+    const push = (update: typeof player, instanceId = 'i-1') =>
+      ws.receive({ type: 'playerStatsUpdate', instanceId, data: { players: [update] } })
+    act(() => {
+      push(player)
+      push({ ...player, sessionId: 'session-b', statsVersion: 3, health: 9 })
+      push({ ...player, statsVersion: 1, health: 1 })
+      push({ ...player, statsVersion: 4, health: 13 }, 'i-2')
+    })
+    expect(qc.getQueryData(list)).toMatchObject([player])
+    expect(qc.getQueryData(detail)).toMatchObject(player)
+    expect(qc.getQueryData(queryKeys.players('i-2'))).toEqual([original])
+    act(() =>
+      ws.receive({
+        type: 'playerChat',
+        instanceId: 'i-1',
+        data: { name: 'Steve', message: '你好' },
+      }),
+    )
+    expect(qc.getQueryState(list)?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(detail)?.isInvalidated).toBe(false)
+  })
+
   it('崩溃与熔断不再由状态帧直接弹窗，状态仍照常应用', async () => {
     const showError = vi.spyOn(toast, 'error')
     const ws = await connectReady('i-1')
@@ -1292,5 +1583,32 @@ describe('useServerSocket（状态跃迁通知接线）', () => {
     expect(wrapper.qc.getQueryState([...queryKeys.players('i-1'), 'bans'])?.isInvalidated).toBe(
       true,
     )
+  })
+
+  it('weatherUpdate：就地合并当前实例的天气读数', async () => {
+    useConnectionStore.setState({ baseUrl: '', apiKey: 'k1', status: 'ready' })
+    useAuthStore.setState({ session: makeSession('token-weather') })
+    useServerStore.setState({
+      instanceId: 'i-1',
+      status: { ...mockInstanceStatus, id: 'i-1', weather: 'clear' },
+    })
+
+    renderHook(() => useServerSocket('i-1'), { wrapper: createWrapper() })
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBe(1))
+    const ws = FakeWebSocket.instances[0]!
+    act(() => {
+      openAndAuth(ws)
+    })
+    await flushMicrotasks()
+
+    act(() => {
+      ws.receive({
+        type: 'weatherUpdate',
+        instanceId: 'i-1',
+        data: { weather: 'rain' },
+      })
+    })
+    expect(useServerStore.getState().status?.weather).toBe('rain')
+    useServerStore.setState({ status: null, instanceId: null })
   })
 })

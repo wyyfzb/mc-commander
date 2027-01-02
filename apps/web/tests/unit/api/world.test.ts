@@ -32,6 +32,8 @@ const mockWorld: WorldInfo = {
   onlineMode: true,
   lastSave: null,
   gameDays: 12,
+  difficultySource: 'live',
+  gameModeSource: 'save',
   dimensions: [{ name: 'overworld', icon: 'grass_block', playerCount: 0 }],
 }
 

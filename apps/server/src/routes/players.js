@@ -5,8 +5,10 @@ import { isBanExpired, parseBanExpires } from '../utils/ban-expires.js';
 import { error, ErrorCodes } from '../utils/response.js';
 import { BanModel } from '../db/index.js';
 import {
-  getTotalPlayTime,
   playerNameRejectionReason,
+  playerReadings,
+  playerSessionId,
+  playerSnapshot,
   readShadowProfile,
 } from '../utils/player-utils.js';
 import { recordAudit, AuditActions } from '../utils/audit.js';
@@ -86,8 +88,59 @@ function requireRunning(instance, res) {
   return true;
 }
 
+const respawnResponseSchema = playerDetailsResponseSchema.pick({
+  name: true,
+  isOnline: true,
+  sessionId: true,
+  statsVersion: true,
+  spawnPoint: true,
+  respawnPoint: true,
+  respawnKnown: true,
+});
+
 export function createPlayerRoutes(serverManager) {
   const router = express.Router();
+
+  // 同一批名单只读一次世界和权限数据；单人详情也按相同规则补全权限。
+  function createPlayerView(instance, instanceId) {
+    const knownPlayers = instance.getAllKnownPlayers();
+    const bypassOps = loadBypassOps(instance.serverPath);
+    const playerBans = new Map();
+    const ipBans = new Map();
+    for (const ban of BanModel.findActiveByInstance(instanceId)) {
+      const map = ban.targetType === 'ip' ? ipBans : playerBans;
+      map.set(ban.target, ban.expiresAt);
+    }
+    const bannedIps = new Set();
+    const bannedIpsPath = path.join(instance.serverPath, 'banned-ips.json');
+    if (fs.existsSync(bannedIpsPath)) {
+      try {
+        for (const entry of JSON.parse(fs.readFileSync(bannedIpsPath, 'utf-8'))) {
+          if (entry.ip) bannedIps.add(entry.ip);
+        }
+      } catch {}
+    }
+    const worldSpawn = instance._worldSpawn;
+    function entry(name) {
+      const known = knownPlayers.get(name);
+      const uuid = known?.uuid || '';
+      const saved = readShadowProfile({ serverPath: instance.serverPath, playerName: name, uuid });
+      const snapshot = playerSnapshot(instance, name, uuid, saved, worldSpawn);
+      return {
+        ...snapshot,
+        lastSeen: snapshot.lastSeen ?? known?.lastSeen ?? null,
+        isOp: known?.isOp ?? false,
+        bypassesPlayerLimit: bypassOps.has(name),
+        isWhitelisted: known?.isWhitelisted ?? false,
+        isBanned: known?.isBanned ?? false,
+        banExpiresAt: playerBans.get(name) ?? null,
+        isIpBanned: Boolean(snapshot.ip && bannedIps.has(snapshot.ip)),
+        ipBanExpiresAt: ipBans.get(snapshot.ip) ?? null,
+        isFakePlayer: name.startsWith('[Bot]') || name.startsWith('bot_'),
+      };
+    }
+    return { knownPlayers, entry };
+  }
 
   // GET /api/instances/:id/players - 所有玩家列表（在线 + 离线）
   router.get(
@@ -98,249 +151,9 @@ export function createPlayerRoutes(serverManager) {
         return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
       }
 
-      const knownPlayers = instance.getAllKnownPlayers();
-      // 满员免排队名单读一次，在线/离线两分支共用
-      const bypassOps = loadBypassOps(instance.serverPath);
-
-      // 临时封禁到期时间映射（服务端自实现 tempban 记录，供前端展示剩余时长）
-      const activeBans = BanModel.findActiveByInstance(req.params.id);
-      const banExpiresByTarget = new Map(
-        activeBans.filter((b) => b.targetType === 'player').map((b) => [b.target, b.expiresAt]),
-      );
-
-      // IP 封禁状态：banned-ips.json（原版永久）+ temp_bans ip 型记录（临时）
-      const bannedIps = new Set();
-      const bannedIpsPath = path.join(instance.serverPath, 'banned-ips.json');
-      if (fs.existsSync(bannedIpsPath)) {
-        try {
-          for (const entry of JSON.parse(fs.readFileSync(bannedIpsPath, 'utf-8'))) {
-            if (entry.ip) bannedIps.add(entry.ip);
-          }
-        } catch {}
-      }
-      const activeIpBans = activeBans.filter((b) => b.targetType === 'ip');
-
-      // 世界出生点是世界级数据（从 level.dat 读取）：在线/离线循环外统一读取
-      // 一次供所有玩家复用，避免循环内每名玩家访问 _worldSpawn（truthy 检查 +
-      // spread 各访问一次 getter）导致按玩家数 N 倍重复完整读盘 level.dat
-      const worldSpawn = instance._worldSpawn ? { ...instance._worldSpawn } : null;
-
-      const onlinePlayers = [];
-
-      for (const [name, onlineInfo] of instance.players) {
-        const known = knownPlayers.get(name) || {};
-        let totalPlayTime = 0;
-
-        // 无 usercache 记录（Carpet 假人/26.x usercache 缺失）时 uuid 为空串，
-        // getTotalPlayTime 内部走 offline uuid 候选兜底
-        totalPlayTime = getTotalPlayTime({
-          serverPath: instance.serverPath,
-          uuid: known.uuid || '',
-          playerName: name,
-          levelName: instance.properties?.['level-name'],
-        });
-
-        // 优先使用自行追踪的游戏时长（uuid 已由上面的 known 解析过，传下去省一次读盘）
-        const savedData =
-          loadPlayerData({ serverPath: instance.serverPath, playerName: name, uuid: known.uuid }) ||
-          {};
-        if (savedData.totalPlayTime && savedData.totalPlayTime > totalPlayTime) {
-          totalPlayTime = savedData.totalPlayTime;
-        }
-        // 在线玩家加上本次会话时长
-        if (onlineInfo.joinTime) {
-          totalPlayTime += Math.floor((Date.now() - onlineInfo.joinTime) / 1000);
-        }
-
-        const playerIp = onlineInfo.ip || '';
-        const ipBan = activeIpBans.find((b) => b.target === playerIp);
-
-        onlinePlayers.push({
-          name,
-          uuid: known.uuid || '',
-          isOnline: true,
-          ip: playerIp,
-          joinTime: onlineInfo.joinTime,
-          onlineTime: Math.floor((Date.now() - onlineInfo.joinTime) / 1000),
-          totalPlayTime: totalPlayTime,
-          isOp: known.isOp || false,
-          bypassesPlayerLimit: bypassOps.has(name),
-          isWhitelisted: known.isWhitelisted || false,
-          isBanned: known.isBanned || false,
-          // 临时封禁到期时间（null=永久封禁或未封禁）
-          banExpiresAt: banExpiresByTarget.get(name) || null,
-          // IP 封禁状态（原版永久 banned-ips + 自实现临时 IP 封禁）
-          isIpBanned: playerIp ? bannedIps.has(playerIp) : false,
-          ipBanExpiresAt: ipBan?.expiresAt || null,
-          isFakePlayer: name.startsWith('[Bot]') || name.startsWith('bot_'),
-          lastSeen: new Date().toISOString(),
-          health: null,
-          maxHealth: null,
-          hunger: null,
-          xpLevel: null,
-          // RCON 动态字段以契约缺省态占位（schema required 面必须完整）：
-          // RCON 可用时下方 Object.assign 覆盖为实时值，不可用时 null/false
-          // 即真实语义（离线态/未采集 = 未知或非活动）
-          gameMode: null,
-          dimension: null,
-          position: null,
-          armor: null,
-          xpProgress: null,
-          ping: null,
-          isSleeping: onlineInfo._cachedDetails?.isSleeping === true,
-          isAfk: false,
-          isFlying: false,
-          isSneaking: false,
-          isSprinting: false,
-          inventory: null,
-          // 世界出生点是世界级数据（从 level.dat 读取），对所有玩家统一返回
-          spawnPoint: worldSpawn,
-          respawnPoint: null,
-          // 合并持久化 playerdata 与内存事件：服务端重启后内存清空，
-          // 若只读内存则在线玩家成就历史丢失（与离线分支 240 行行为不一致）
-          events: instance._mergePlayerEvents(
-            savedData.events || [],
-            instance.playerEvents?.get(name) || [],
-          ),
-          // 会话历史与日志统计（日志 Tab 树状时间线用）
-          sessions: Array.isArray(onlineInfo.sessions) ? onlineInfo.sessions : [],
-          stats: instance._computePlayerStats(
-            Array.isArray(onlineInfo.sessions) ? onlineInfo.sessions : [],
-            instance._mergePlayerEvents(
-              savedData.events || [],
-              instance.playerEvents?.get(name) || [],
-            ),
-            onlineInfo,
-            name,
-          ),
-        });
-        knownPlayers.delete(name);
-      }
-
-      // RCON 可用时，并行获取所有在线玩家的详情
-      if (instance.isRunning && instance.isRconConnected && onlinePlayers.length > 0) {
-        try {
-          const detailPromises = onlinePlayers.map((p) =>
-            instance.getPlayerDetails(p.name, p.uuid).catch(() => ({ inventoryIssue: 'failed' })),
-          );
-          const details = await Promise.all(detailPromises);
-          for (let i = 0; i < onlinePlayers.length; i++) {
-            if (details[i]) {
-              Object.assign(onlinePlayers[i], details[i]);
-            }
-          }
-        } catch (e) {
-          logger.warn('Failed to fetch player details:', e.message);
-        }
-      } else if (onlinePlayers.length > 0) {
-        // RCON 不可用时，从 .dat 文件加载物品栏快照作为回退
-        // _loadInventoryFromDat 内部有 offline uuid 兜底：
-        // 无 usercache 记录时物品栏快照也能读取
-        for (const p of onlinePlayers) {
-          try {
-            const inv = instance._loadInventoryFromDat(p.uuid, p.name);
-            if (inv) p.inventory = inv;
-          } catch {}
-        }
-      }
-
-      // 合并在线和离线玩家
-      const offlinePlayers = [];
-      for (const [name, knownInfo] of knownPlayers) {
-        if (instance.players.has(name)) continue;
-
-        let totalPlayTime = 0;
-        // 无 usercache 记录时走 offline uuid 兜底
-        totalPlayTime = getTotalPlayTime({
-          serverPath: instance.serverPath,
-          uuid: knownInfo.uuid || '',
-          playerName: name,
-          levelName: instance.properties?.['level-name'],
-        });
-
-        // 从持久化文件加载离线数据（优先使用自行追踪的游戏时长）
-        const savedData =
-          loadPlayerData({
-            serverPath: instance.serverPath,
-            playerName: name,
-            uuid: knownInfo.uuid,
-          }) || {};
-        if (savedData.totalPlayTime && savedData.totalPlayTime > totalPlayTime) {
-          totalPlayTime = savedData.totalPlayTime;
-        }
-
-        // 从 .dat 文件加载离线玩家物品栏快照
-        // _loadInventoryFromDat 内部有 offline uuid 兜底：
-        // 无 usercache 记录（Carpet 假人/26.x）时快照也能读取
-        let inventory = null;
-        try {
-          inventory = instance._loadInventoryFromDat(knownInfo.uuid || '', name);
-        } catch {}
-
-        offlinePlayers.push({
-          name,
-          uuid: knownInfo.uuid || '',
-          isOnline: false,
-          gameMode: savedData.gameMode || null,
-          dimension: savedData.dimension || null,
-          position: savedData.position || null,
-          joinTime: null,
-          onlineTime: null,
-          totalPlayTime: totalPlayTime,
-          isOp: knownInfo.isOp || false,
-          bypassesPlayerLimit: bypassOps.has(name),
-          isWhitelisted: knownInfo.isWhitelisted || false,
-          isBanned: knownInfo.isBanned || false,
-          // 临时封禁到期时间（null=永久封禁或未封禁）
-          banExpiresAt: banExpiresByTarget.get(name) || null,
-          // IP 封禁状态（用持久化记录的历史 IP 匹配）
-          isIpBanned: savedData.ip ? bannedIps.has(savedData.ip) : false,
-          ipBanExpiresAt: savedData.ip
-            ? activeIpBans.find((b) => b.target === savedData.ip)?.expiresAt || null
-            : null,
-          isFakePlayer: name.startsWith('[Bot]') || name.startsWith('bot_'),
-          lastSeen: savedData.lastSeen
-            ? new Date(savedData.lastSeen).toISOString()
-            : knownInfo.lastSeen || null,
-          health: savedData.health ?? null,
-          maxHealth: savedData.maxHealth ?? null,
-          hunger: savedData.hunger ?? null,
-          xpLevel: savedData.xpLevel ?? null,
-          // RCON 动态字段契约缺省态（离线玩家的真实语义：未采集=未知，状态=非活动）
-          armor: null,
-          xpProgress: null,
-          ping: null,
-          isSleeping: false,
-          isAfk: false,
-          isFlying: false,
-          isSneaking: false,
-          isSprinting: false,
-          ip: savedData.ip || '',
-          // 世界出生点是世界级数据，统一用当前 level.dat 的出生点（离线玩家不查详情）
-          spawnPoint: worldSpawn || savedData.spawnPoint || null,
-          respawnPoint: savedData.respawnPoint || null,
-          // 事件合并内存与持久化（服务端重启后不丢失）
-          events: instance._mergePlayerEvents(
-            savedData.events || [],
-            instance.playerEvents?.get(name) || [],
-          ),
-          // 会话历史与日志统计（日志 Tab 树状时间线用）
-          sessions: Array.isArray(savedData.sessions) ? savedData.sessions : [],
-          stats: instance._computePlayerStats(
-            Array.isArray(savedData.sessions) ? savedData.sessions : [],
-            instance._mergePlayerEvents(
-              savedData.events || [],
-              instance.playerEvents?.get(name) || [],
-            ),
-            null,
-            name,
-          ),
-          inventory,
-        });
-      }
-
-      const players = [...onlinePlayers, ...offlinePlayers];
-      res.json(validatedSuccess(playerListSchema, players));
+      const { knownPlayers, entry } = createPlayerView(instance, req.params.id);
+      const names = new Set([...instance.players.keys(), ...knownPlayers.keys()]);
+      res.json(validatedSuccess(playerListSchema, Array.from(names, entry)));
     }),
   );
 
@@ -447,80 +260,46 @@ export function createPlayerRoutes(serverManager) {
         return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
       }
 
-      const playerName = req.params.player;
-      const knownPlayers = instance.getAllKnownPlayers();
-      const known = knownPlayers.get(playerName) || {};
-      const bypassOps = loadBypassOps(instance.serverPath);
-
-      let totalPlayTime = 0;
-      // 无 usercache 记录时走 offline uuid 兜底
-      totalPlayTime = getTotalPlayTime({
-        serverPath: instance.serverPath,
-        uuid: known.uuid || '',
-        playerName,
-        levelName: instance.properties?.['level-name'],
-      });
-
-      const baseInfo = {
-        name: playerName,
-        uuid: known.uuid || '',
-        isOnline: instance.players.has(playerName),
-        isOp: known.isOp || false,
-        bypassesPlayerLimit: bypassOps.has(playerName),
-        isWhitelisted: known.isWhitelisted || false,
-        isBanned: known.isBanned || false,
-        totalPlayTime: totalPlayTime,
-        lastSeen: known.lastSeen || null,
-      };
-
-      try {
-        const details = await instance.getPlayerDetails(playerName, known.uuid);
-        res.json(validatedSuccess(playerDetailsResponseSchema, { ...baseInfo, ...details }));
-      } catch (e) {
-        logger.error(`Failed to get player details for ${playerName}:`, e);
-        const fallbackSaved =
-          loadPlayerData({ serverPath: instance.serverPath, playerName: playerName }) || {};
-        // 与成功路径字段集对齐：缺 sessions/stats/inventory/armor/xpProgress
-        // 会让前端把 undefined 当数组访问崩溃——detail-log-tab 对 sessions 展开
-        const mergedEvents = instance._mergePlayerEvents(
-          fallbackSaved.events || [],
-          instance.playerEvents?.get(playerName) || [],
-        );
-        res.json(
-          validatedSuccess(playerDetailsResponseSchema, {
-            ...baseInfo,
-            health: null,
-            maxHealth: null,
-            hunger: null,
-            xpLevel: null,
-            armor: null,
-            xpProgress: null,
-            gameMode: null,
-            dimension: null,
-            position: null,
-            spawnPoint: null,
-            respawnPoint: null,
-            // 与成功路径一致：合并持久化 playerdata，RCON 失败时不丢历史
-            events: mergedEvents,
-            sessions: Array.isArray(fallbackSaved.sessions) ? fallbackSaved.sessions : [],
-            stats: instance._computePlayerStats(
-              Array.isArray(fallbackSaved.sessions) ? fallbackSaved.sessions : [],
-              mergedEvents,
-              null,
-              playerName,
-            ),
-            inventory: null,
-            inventoryIssue: 'failed',
+      const name = req.params.player;
+      const player = instance.players.get(name);
+      const stale = () =>
+        instance.players.get(name) !== player ||
+        serverManager.getInstance(req.params.id) !== instance;
+      const conflict = () => res.status(409).json(error(ErrorCodes.PLAYER_SESSION_CHANGED));
+      if (req.query.fields === 'respawn') {
+        const result = await instance.getPlayerRespawn(name);
+        if (!result || stale()) return conflict();
+        return res.json(
+          validatedSuccess(respawnResponseSchema, {
+            name,
+            isOnline: Boolean(player),
+            sessionId: player ? playerSessionId(player) : null,
+            statsVersion: player?.statsVersion ?? 0,
+            spawnPoint: instance._worldSpawn ?? null,
+            ...result,
           }),
         );
       }
+
+      const base = createPlayerView(instance, req.params.id).entry(name);
+      let details;
+      try {
+        details = await instance.getPlayerDetails(name, base.uuid, base);
+      } catch (e) {
+        if (stale()) return conflict();
+        logger.error(`读取玩家 ${name} 详情失败：`, e);
+        details = { inventoryIssue: 'failed' };
+      }
+      if (stale() || !details) return conflict();
+      const response = { ...base, ...details };
+      if (player && (player.statsVersion ?? 0) > response.statsVersion) {
+        Object.assign(response, playerReadings(player._cachedDetails), {
+          statsVersion: player.statsVersion,
+        });
+      }
+      res.json(validatedSuccess(playerDetailsResponseSchema, response));
     }),
   );
-
-  // 影子档案读取走共享实现（`readShadowProfile`）：键是 UUID 不是玩家名，且落点自证
-  // 包含关系。实例与路由共用这一处，越界告警才不会只剩一半。
-  const loadPlayerData = ({ serverPath, playerName, uuid }) =>
-    readShadowProfile({ serverPath, playerName, uuid });
 
   /**
    * ops.json 里显式打开 `bypassesPlayerLimit` 的玩家名集合（满员时免排队）。

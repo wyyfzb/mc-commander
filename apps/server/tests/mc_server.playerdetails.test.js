@@ -70,6 +70,7 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
       EnderItems: '[]',
       equipment: '{}',
       'respawn.pos': '[I; 100, 64, -50]',
+      'respawn.dimension': '"minecraft:overworld"',
       SpawnX: null,
       SpawnY: null,
       SpawnZ: null,
@@ -171,7 +172,23 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     expect(d.xpLevel).toBe(42);
     expect(d.gameMode).toBe('creative');
     expect(d.dimension).toBe('nether');
-    expect(d.respawnPoint).toEqual({ x: 100, y: 64, z: -50 });
+    expect(d.respawnPoint).toEqual({ x: 100, y: 64, z: -50, dimension: 'minecraft:overworld' });
+  });
+
+  it('首次详情读取坐标时跨界，不把旧坐标写给新维度', async () => {
+    const send = mockRconData(instance);
+    const original = send.getMockImplementation();
+    let after = false;
+    send.mockImplementation(async (cmd) => {
+      if (cmd.endsWith(' Pos')) after = true;
+      if (cmd.endsWith(' Dimension') && after)
+        return 'Steve has the following entity data: "minecraft:the_end"';
+      return original(cmd);
+    });
+    expect(await instance.getPlayerDetails('Steve')).toMatchObject({
+      position: null,
+      dimension: 'end',
+    });
   });
 
   it('维度判定：the_end 与 overworld 分支', async () => {
@@ -199,43 +216,203 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     expect((await instance.getPlayerDetails('Steve')).gameMode).toBeNull();
   });
 
-  it('复活点旧版兜底：respawn.pos 无效时读 SpawnX/Y/Z', async () => {
+  it('旧版复活点合并同一玩家的 SpawnX/Y/Z 与 SpawnDimension', async () => {
     mockRconData(instance, {
-      'respawn.pos': 'No entity was found',
+      'respawn.pos': null,
       SpawnX: '120',
       SpawnY: '71',
       SpawnZ: '-88',
+      SpawnDimension: '"minecraft:the_nether"',
     });
     expect((await instance.getPlayerDetails('Steve')).respawnPoint).toEqual({
       x: 120,
       y: 71,
       z: -88,
+      dimension: 'minecraft:the_nether',
     });
   });
 
-  it('respawn.pos 新旧格式坐标均解析（[I; x,y,z] 与 [x,y,z]）', async () => {
-    mockRconData(instance, { 'respawn.pos': '[100, 64, -50]' });
-    expect((await instance.getPlayerDetails('Steve')).respawnPoint).toEqual({
-      x: 100,
-      y: 64,
-      z: -50,
-    });
-
-    mockRconData(instance, { 'respawn.pos': '[100.0d, 64.0d, -50.0d]' });
-    expect((await instance.getPlayerDetails('Steve')).respawnPoint).toEqual({
-      x: 100,
-      y: 64,
-      z: -50,
-    });
-  });
-
-  it.each(['"example:moon"', '"minecraft:the_end_islands"', 'No entity was found'])(
-    '未知维度 %s 不代入原版维度',
-    async (Dimension) => {
-      mockRconData(instance, { Dimension });
-      expect((await instance.getPlayerDetails('Steve')).dimension).toBeNull();
+  it.each(['[100, 64, -50]', '[100.0d, 64.0d, -50.0d]'])(
+    '新格式复活点将坐标 %s 与目的维度配对',
+    async (pos) => {
+      mockRconData(instance, { 'respawn.pos': pos });
+      expect((await instance.getPlayerDetails('Steve')).respawnPoint).toEqual({
+        x: 100,
+        y: 64,
+        z: -50,
+        dimension: 'minecraft:overworld',
+      });
     },
   );
+
+  it('精简复活点只查自身坐标与目的维度，保留自定义资源名', async () => {
+    const send = mockRconData(instance, { 'respawn.dimension': '"example:sky/one"' });
+    expect(await instance.getPlayerRespawn('Steve')).toEqual({
+      respawnKnown: true,
+      respawnPoint: { x: 100, y: 64, z: -50, dimension: 'example:sky/one' },
+    });
+    expect(send.mock.calls.map(([cmd]) => cmd)).toEqual([
+      'data get entity Steve respawn.pos',
+      'data get entity Steve respawn.dimension',
+    ]);
+  });
+
+  it.each([
+    ['respawn.dimension', 'Found no elements matching respawn.dimension'],
+    ['respawn.dimension', 'Alex has the following entity data: "minecraft:the_nether"'],
+    ['respawn.dimension', 'Steve has the following entity data: "minecraft:the_end'],
+    ['SpawnDimension', 'No entity was found'],
+    ['SpawnDimension', 'Steve has the following entity data: "the_nether"'],
+    ['SpawnDimension', 'Alex has the following entity data: "minecraft:overworld"'],
+  ])('复活点 %s 回执 %s 不能证明目的维度', async (field, response) => {
+    const legacy = { 'respawn.pos': null, SpawnX: '0', SpawnY: '71', SpawnZ: '-88' };
+    const send = mockRconData(instance, field === 'SpawnDimension' ? legacy : {});
+    const read = send.getMockImplementation();
+    send.mockImplementation(async (cmd) => (cmd.endsWith(` ${field}`) ? response : read(cmd)));
+    expect(await instance.getPlayerRespawn('Steve')).toEqual({
+      respawnKnown: false,
+      respawnPoint: null,
+    });
+  });
+
+  it('复活点维度查询期间同名重连，丢弃旧会话的整组目的地', async () => {
+    const send = mockRconData(instance);
+    const read = send.getMockImplementation();
+    send.mockImplementation(async (cmd) => {
+      if (cmd.endsWith(' respawn.dimension')) instance.players.set('Steve', { joinTime: 42 });
+      return read(cmd);
+    });
+    expect(await instance.getPlayerRespawn('Steve')).toBeNull();
+  });
+
+  it.each([
+    ['"example:moon"', 'example:moon'],
+    ['"minecraft:the_end_islands"', 'minecraft:the_end_islands'],
+    ['No entity was found', null],
+  ])('维度 %s 只映射原版三界，自定义保留资源名', async (Dimension, expected) => {
+    mockRconData(instance, { Dimension });
+    expect((await instance.getPlayerDetails('Steve')).dimension).toBe(expected);
+  });
+
+  it('拒收其他玩家的实体详情和拼接的维度回执', async () => {
+    const send = mockRconData(instance);
+    const read = send.getMockImplementation();
+    send.mockImplementation(async (cmd) => {
+      const result = await read(cmd);
+      return cmd.endsWith(' Dimension')
+        ? `Alex has the following entity data: "example:moon"${result}`
+        : result?.replace(/^Steve /, 'Alex ');
+    });
+    const details = await instance.getPlayerDetails('Steve');
+    expect(details).toMatchObject({
+      health: null,
+      gameMode: null,
+      position: null,
+      dimension: null,
+      respawnPoint: null,
+      inventory: null,
+    });
+  });
+
+  it('同名重连中止在途详情，不把旧数据写入新会话', async () => {
+    const send = mockRconData(instance);
+    const pending = instance.getPlayerDetails('Steve');
+    const rejoined = { joinTime: instance.players.get('Steve').joinTime };
+    instance.players.set('Steve', rejoined);
+    expect(await pending).toBeNull();
+    expect(rejoined).not.toHaveProperty('_cachedDetails');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('先到的有效补读取 1 号读数，下一次详情不重复采样', async () => {
+    const send = mockRconData(instance);
+    const first = await instance.getPlayerDetails('Steve');
+    expect(first.statsVersion).toBe(1);
+    send.mockClear();
+    const second = await instance.getPlayerDetails('Steve');
+    expect(second).toMatchObject({ sessionId: first.sessionId, statsVersion: 1, health: 18.5 });
+    expect(send.mock.calls.some(([cmd]) => cmd.endsWith(' Dimension'))).toBe(false);
+  });
+
+  it('查证无复活点时只发两条实体命令，不把下线回执当未设置', async () => {
+    const send = mockRconData(instance);
+    send
+      .mockResolvedValueOnce('Found no elements matching respawn')
+      .mockResolvedValueOnce('Found no elements matching SpawnX');
+    expect(await instance.getPlayerRespawn('Steve')).toEqual({
+      respawnKnown: true,
+      respawnPoint: null,
+    });
+    expect(send.mock.calls.map(([cmd]) => cmd)).toEqual([
+      'data get entity Steve respawn.pos',
+      'data get entity Steve SpawnX',
+    ]);
+    send.mockResolvedValue('No entity was found');
+    expect(await instance.getPlayerRespawn('Steve')).toEqual({
+      respawnKnown: false,
+      respawnPoint: null,
+    });
+  });
+
+  it('切换实例运行轮次后停止背包后续查询，旧详情不再写缓存', async () => {
+    const send = mockRconData(instance);
+    const read = send.getMockImplementation();
+    send.mockImplementation(async (cmd) => {
+      if (cmd.endsWith(' Inventory')) instance.startTime = 12345;
+      return read(cmd);
+    });
+    expect(await instance.getPlayerDetails('Steve')).toBeNull();
+    expect(send.mock.calls.at(-1)[0]).toBe('data get entity Steve Inventory');
+    expect(instance.players.get('Steve')).not.toHaveProperty('_cachedDetails');
+  });
+
+  it('详情在途出现新采样：读数与版本一起更新，缓存不能被较早回执覆盖', async () => {
+    mockRconData(instance);
+    const player = instance.players.get('Steve');
+    const pending = instance.getPlayerDetails('Steve');
+    const snapshot = {
+      health: 3,
+      armor: 0,
+      position: null,
+      dimension: 'end',
+      gameMode: 'survival',
+    };
+    player.statsVersion = 1;
+    player._cachedDetails = { ...snapshot };
+    const details = await pending;
+    expect(details).toMatchObject({ ...snapshot, statsVersion: 1 });
+    expect(player._cachedDetails).toMatchObject(snapshot);
+    expect(player._cachedDetails).not.toHaveProperty('inventory');
+  });
+
+  it('两个详情交错时，先发后回的读数不能覆盖已完成的新读数', async () => {
+    const send = mockRconData(instance, { foodLevel: '6' });
+    const read = send.getMockImplementation();
+    const gate = Promise.withResolvers();
+    const reached = Promise.withResolvers();
+    let first = true;
+    send.mockImplementation(async (cmd) => {
+      if (first && cmd.endsWith(' Inventory')) {
+        first = false;
+        reached.resolve();
+        await gate.promise;
+      }
+      if (!first && cmd.endsWith(' foodLevel')) return 'Steve has the following entity data: 19';
+      if (!first && cmd.endsWith(' Dimension'))
+        return 'Steve has the following entity data: "minecraft:the_end"';
+      return read(cmd);
+    });
+    const pending = instance.getPlayerDetails('Steve');
+    await reached.promise;
+    const newest = await instance.getPlayerDetails('Steve');
+    gate.resolve();
+    await pending;
+    expect(newest).toMatchObject({ statsVersion: 2, dimension: 'end', hunger: 19 });
+    expect(instance.players.get('Steve')._cachedDetails).toMatchObject({
+      dimension: 'end',
+      hunger: 19,
+    });
+  });
 
   it.each([
     ['8s', '0', true, false],
@@ -257,6 +434,65 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     expect(d).not.toHaveProperty('isFrozen');
   });
 
+  it.each([
+    [null, null, true],
+    [new Error('timeout'), null, false],
+    [null, new Error('timeout'), false],
+    ['[I; 4, 5, 6', null, false],
+    [null, '4', false],
+  ])('复活点 %s、旧版 X=%s：未设置与未知不能混淆', async (pos, x, known) => {
+    mockRconData(instance, { 'respawn.pos': pos, SpawnX: x });
+    const details = await instance.getPlayerDetails('Steve');
+    expect(details).toMatchObject({ respawnPoint: null, respawnKnown: known });
+  });
+
+  it('详情复用已完成的采样，不重复查坐标、生命、护甲、模式和维度', async () => {
+    const send = mockRconData(instance);
+    const player = instance.players.get('Steve');
+    player.statsVersion = 3;
+    player._cachedDetails = {
+      health: 0,
+      armor: 0,
+      isSleeping: true,
+      position: { x: 1, y: 2, z: 3 },
+      gameMode: 'spectator',
+      dimension: 'example:moon',
+    };
+    const snapshot = structuredClone(player._cachedDetails);
+    const details = await instance.getPlayerDetails('Steve');
+    expect(details).toMatchObject({ ...snapshot, statsVersion: 3, respawnKnown: true });
+    const repeated = send.mock.calls.filter(([cmd]) =>
+      / (Pos|Health|Dimension|playerGameType)$|[.:]armor /.test(cmd),
+    );
+    expect(repeated).toEqual([]);
+    expect(player._cachedDetails).not.toHaveProperty('inventory');
+    instance._savePlayerData('Steve', player);
+    const saved = instance._loadPlayerData('Steve');
+    expect(saved).toMatchObject({ ...snapshot, respawnPoint: details.respawnPoint });
+    expect(saved).not.toHaveProperty('statsVersion');
+    expect(saved).not.toHaveProperty('sessionId');
+  });
+
+  it('离线详情保留本地快照与影子档案的最后读数，不标为在线会话', async () => {
+    const saved = {
+      gameMode: 'adventure',
+      health: 0,
+      dimension: 'example:cave',
+      respawnPoint: { x: 1, y: 2, z: 3 },
+    };
+    vi.spyOn(instance, '_loadPlayerData').mockReturnValue(saved);
+    const inventory = instance._buildInventoryResult([], [], 'snapshot');
+    vi.spyOn(instance, '_loadInventoryFromDat').mockReturnValue(inventory);
+    const details = await instance.getPlayerDetails('Steve');
+    expect(details).toMatchObject({
+      ...saved,
+      inventory,
+      sessionId: null,
+      statsVersion: 0,
+      respawnKnown: false,
+    });
+  });
+
   it('完整双空列表是实时空背包，可以替换有物品的快照', async () => {
     mockRconData(instance);
     const snapshot = instance._buildInventoryResult([{ id: 'stone', slot: 0 }], [], 'snapshot');
@@ -265,6 +501,24 @@ describe('MCServerInstance - getPlayerDetails RCON 链路与异常降级', () =>
     expect(d.inventory).toMatchObject({ source: 'realtime', partial: false });
     expect(d.inventory.quickbar[0]).toBeNull();
     expect(d).not.toHaveProperty('inventoryIssue');
+  });
+
+  it.each([
+    ['26.3', 'Found no elements matching equipment', true],
+    ['26.3', 'Found no elements matching equipment.x', false],
+    ['unknown', 'Found no elements matching equipment', false],
+  ])('独立装备区：%s 回执 %s 能否证明空装备：%s', async (version, response, empty) => {
+    instance.mcVersion = version;
+    const send = mockRconData(instance);
+    const read = send.getMockImplementation();
+    send.mockImplementation(async (cmd) => (cmd.endsWith(' equipment') ? response : read(cmd)));
+    const details = await instance.getPlayerDetails('Steve');
+    if (!empty) {
+      expect(details).toMatchObject({ inventory: null, inventoryIssue: 'incomplete' });
+      return;
+    }
+    expect(details.inventory).toEqual(instance._buildInventoryResult([], [], 'realtime'));
+    expect(details).not.toHaveProperty('inventoryIssue');
   });
 
   it.each([

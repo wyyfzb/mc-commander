@@ -18,7 +18,7 @@ import { WorldLandscape } from '@/components/mcs/world-landscape'
 import { formatRelativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { formatPlayTime, reading, vitality } from './detail-overview-format'
-import { DIMENSION_META } from './player-table-config'
+import { DIMENSION_META, isVanillaDimension } from './player-table-config'
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -140,7 +140,7 @@ function Metric({
 
 function Location({ player }: { player: Player }) {
   const { dimension, position } = player
-  const world = dimension && Object.hasOwn(DIMENSION_META, dimension) ? dimension : null
+  const world = isVanillaDimension(dimension) ? dimension : null
   const title = player.isOnline ? '当前位置' : '最后记录的位置'
   return (
     <div
@@ -157,7 +157,9 @@ function Location({ player }: { player: Player }) {
           <MapPin className="size-4" aria-hidden />
           {title}
         </span>
-        <strong className="text-mcs-xl">{world ? DIMENSION_META[world].label : '维度未知'}</strong>
+        <strong className="wrap-anywhere text-mcs-xl">
+          {world ? DIMENSION_META[world].label : (dimension ?? '维度未知')}
+        </strong>
         {position ? (
           <div className="flex w-fit flex-wrap gap-x-3 gap-y-1 rounded-mcs-xs bg-(--mcs-scene-shade) px-2 py-1 font-mono text-mcs-xs text-mcs-scene-ink tabular-nums @lg:text-mcs-sm">
             {(['x', 'y', 'z'] as const).map((axis) => {

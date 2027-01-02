@@ -28,7 +28,9 @@ function makeWorld(overrides: Partial<WorldInfo> = {}): WorldInfo {
     seed: '9876543210123456789',
     sizeGB: 3.2,
     difficulty: 'easy',
+    difficultySource: 'live',
     gameMode: 'survival',
+    gameModeSource: 'save',
     viewDistance: 10,
     simulationDistance: 10,
     onlinePlayers: 3,
@@ -153,7 +155,7 @@ describe('WorldInfoCard', () => {
       '存档大小',
       '游戏天数',
       '难度',
-      '游戏模式',
+      '游戏模式（存档）',
       '视野距离',
       '在线玩家',
     ]
@@ -171,6 +173,22 @@ describe('WorldInfoCard', () => {
     // 难度/模式 PillBadge 文本
     expect(screen.getByText('简单')).toBeInTheDocument()
     expect(screen.getByText('生存')).toBeInTheDocument()
+  })
+
+  it('设置缺测时不把配置和默认值说成正在生效的状态', () => {
+    render(
+      <WorldInfoCard
+        world={makeWorld({ difficultySource: 'config', gameModeSource: 'default' })}
+        isLoading={false}
+        onRefresh={() => {}}
+      />,
+    )
+    expect([
+      screen.queryByText('难度（配置）')?.textContent,
+      screen.queryByText('游戏模式（默认值）')?.textContent,
+      formatGameMode('unknown'),
+      formatDifficulty('unknown'),
+    ]).toEqual(['难度（配置）', '游戏模式（默认值）', '未知', '未知'])
   })
 
   it('种子以 font-mono 显示 + title 完整值', () => {

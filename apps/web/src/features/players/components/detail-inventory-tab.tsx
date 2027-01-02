@@ -11,6 +11,7 @@ import { NoticeBanner } from '@/components/mcs/notice-banner'
 
 export interface InventoryTabProps {
   player: Player
+  stale?: boolean
   onRetry?: () => void
 }
 
@@ -87,7 +88,7 @@ function isFirstOccupied(items: (InventoryItem | null)[], index: number) {
   return items.findIndex((it) => it != null) === index
 }
 
-export function InventoryTab({ player, onRetry }: InventoryTabProps) {
+export function InventoryTab({ player, onRetry, stale }: InventoryTabProps) {
   const [subTab, setSubTab] = useState<SubTab>('player')
   const inventory = player.inventory
 
@@ -130,7 +131,7 @@ export function InventoryTab({ player, onRetry }: InventoryTabProps) {
           </div>
         </NoticeBanner>
       )}
-      {inventory.source === 'realtime' && (
+      {inventory.source === 'realtime' && !stale && (
         <span className="text-mcs-xs text-mcs-text-muted">实时读取</span>
       )}
       {/* ── 子 Tab 切换器 ──

@@ -39,6 +39,29 @@ beforeEach(() => {
 })
 
 describe('传送命令模板（6 入口）', () => {
+  it.each(['minecraft:the_nether', 'minecraft:the_end', 'example:realm/cave-2'])(
+    '目标维度 %s 写入传送命令',
+    (dimension) => {
+      const point = { x: 13, y: 94, z: -17, dimension }
+      expect(buildTeleportToCoordsCommand('Steve', point)).toBe(
+        `execute in ${dimension} run tp Steve 13 94 -17`,
+      )
+    },
+  )
+
+  it.each([
+    'example:x y',
+    'minecraft:the_nether\n',
+    'nether',
+    'BAD:place',
+    'example:',
+    'example:zone$',
+  ])('拒绝无效维度 %j，不能降级成主世界', (dimension) => {
+    const point = { x: 1, y: 2, z: 3, dimension }
+    expect(resolveRespawnTarget(point, DEFAULT_WORLD_SPAWN)).toBeNull()
+    expect(() => buildTeleportToCoordsCommand('Steve', point)).toThrow()
+  })
+
   it('坐标传送（坐标取整，无前导 /）', () => {
     expect(buildTeleportToCoordsCommand('Steve', { x: 12.6, y: 64.2, z: -8.8 })).toBe(
       'tp Steve 13 64 -9',
@@ -69,18 +92,14 @@ describe('传送命令模板（6 入口）', () => {
 })
 
 describe('个人复活点回退链', () => {
-  it('respawnPoint 优先', () => {
-    expect(resolveRespawnTarget({ x: 1, y: 2, z: 3 }, { x: 4, y: 5, z: 6 })).toEqual({
-      x: 1,
-      y: 2,
-      z: 3,
-    })
+  it('个人点缺维度不冒充主世界，不回退世界出生点', () => {
+    expect(resolveRespawnTarget({ x: 1, y: 2, z: 3 }, DEFAULT_WORLD_SPAWN)).toBeNull()
   })
   it('无 respawnPoint 回退 spawnPoint', () => {
     expect(resolveRespawnTarget(null, { x: 4, y: 5, z: 6 })).toEqual({ x: 4, y: 5, z: 6 })
   })
-  it('均无回退世界出生点缺省 0,64,0', () => {
-    expect(resolveRespawnTarget(null, null)).toEqual(DEFAULT_WORLD_SPAWN)
+  it('已核验无个人点但世界点缺测时不猜原点', () => {
+    expect(resolveRespawnTarget(null, null)).toBeNull()
   })
 })
 

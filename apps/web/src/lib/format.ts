@@ -114,15 +114,35 @@ export function formatLogFileName(d = new Date()): string {
   )
 }
 
-/** 世界时间 tick（0-24000）→ 时段中文名 */
-export function worldTimePhase(worldTime: number | null | undefined): string {
-  if (worldTime == null) return '--'
-  const t = ((worldTime % 24000) + 24000) % 24000
-  if (t < 3000) return '白天'
-  if (t < 9000) return '正午'
-  if (t < 13000) return '黄昏'
-  if (t < 18000) return '夜晚'
-  return '午夜'
+export const WORLD_TIME_SEGMENT = 6000
+export const WORLD_TIME_PHASES = ['日出', '正午', '日落', '午夜'] as const
+export type WorldTimePhase = (typeof WORLD_TIME_PHASES)[number]
+
+export interface WorldTimeSegment {
+  tick: number
+  phase: WorldTimePhase
+  nextPhase: WorldTimePhase
+  progress: number
+  remainingTicks: number
+}
+
+/** 世界时间 tick（0-24000）→ 时段中文名；每 6000 tick 一段，与时间选项组一致 */
+export function worldTimePhase(worldTime: number | null | undefined): WorldTimePhase | '--' {
+  return worldTime == null ? '--' : worldTimeSegment(worldTime).phase
+}
+
+/** 当前 6000 tick 分段的时段、进度与距下一节点 tick 数 */
+export function worldTimeSegment(worldTime: number): WorldTimeSegment {
+  const tick = ((worldTime % 24000) + 24000) % 24000
+  const index = Math.floor(tick / WORLD_TIME_SEGMENT) % WORLD_TIME_PHASES.length
+  const elapsed = tick % WORLD_TIME_SEGMENT
+  return {
+    tick,
+    phase: WORLD_TIME_PHASES[index] ?? '日出',
+    nextPhase: WORLD_TIME_PHASES[(index + 1) % WORLD_TIME_PHASES.length] ?? '日出',
+    progress: elapsed / WORLD_TIME_SEGMENT,
+    remainingTicks: WORLD_TIME_SEGMENT - elapsed,
+  }
 }
 
 /**

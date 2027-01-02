@@ -1,4 +1,6 @@
 import { useEffect } from 'react'
+import { matchQuery, useQueryClient } from '@tanstack/react-query'
+import type { InstanceStatus } from '@/api/types'
 import { Outlet } from 'react-router'
 import { AppTopBar } from './app-topbar'
 import { AppSidebar } from './app-sidebar'
@@ -10,7 +12,7 @@ import { LastOutputDialog } from '@/components/mcs/last-output-dialog'
 import { PerfSheet } from '@/features/diagnostics/perf-sheet'
 import { useUiStore } from '@/stores/ui'
 import { useServerStore } from '@/stores/server'
-import { useInstances, useInstanceStatus } from '@/api/queries'
+import { queryKeys, useInstances, useInstanceStatus } from '@/api/queries'
 import { useNotificationToasts } from '@/hooks/use-notification-toasts'
 import { useServerSocket } from '@/hooks/use-server-socket'
 import { usePanelPreferencesHydrate } from '@/hooks/use-panel-preferences-hydrate'
@@ -18,11 +20,27 @@ import { usePanelPreferencesHydrate } from '@/hooks/use-panel-preferences-hydrat
 /** 全站共享详情基线；切页和 WS 局部更新不应触发缓存回写。 */
 export function InstanceStatusSync() {
   const instanceId = useServerStore((s) => s.instanceId)
-  const setStatus = useServerStore((s) => s.setStatus)
-  const { data } = useInstanceStatus(instanceId)
+  const client = useQueryClient()
+  useInstanceStatus(instanceId)
   useEffect(() => {
-    if (data) setStatus(data)
-  }, [data, setStatus])
+    if (!instanceId) return
+    const queryKey = queryKeys.instance(instanceId)
+    const { setStatus, beginStatusRead, status } = useServerStore.getState()
+    const cached = client.getQueryData<InstanceStatus>(queryKey)
+    if (cached && !status) setStatus(cached)
+    if (client.isFetching({ queryKey, exact: true })) beginStatusRead(instanceId)
+
+    // setQueryData 只合并名单等局部字段，不能当作完整详情。即使轮询与缓存同值，也要接受真实读数。
+    return client.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated' || !matchQuery({ queryKey, exact: true }, event.query)) return
+      const { action } = event
+      if (action.type === 'fetch') beginStatusRead(instanceId)
+      if (action.type === 'success' && !action.manual) {
+        const detail = client.getQueryData<InstanceStatus>(queryKey)
+        if (detail) setStatus(detail)
+      }
+    })
+  }, [client, instanceId])
   return null
 }
 

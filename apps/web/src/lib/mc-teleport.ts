@@ -4,14 +4,23 @@
  * 命令一律不带前导 `/`（控制台/RCON 不接受）。
  * 约束：tp 不支持离线玩家——单个模式离线时整 Tab 显示离线提示；批量模式过滤在线目标执行。
  */
-import type { PanelPreferences } from '@mc-commander/schemas'
+import {
+  playerDimensionSchema,
+  type PanelPreferences,
+  type SpawnPoint,
+} from '@mc-commander/schemas'
 import { writePreference } from '@/stores/panel-preferences'
 
-/** 坐标点 */
-export interface TeleportPoint {
-  x: number
-  y: number
-  z: number
+export type TeleportPoint = SpawnPoint
+
+export const OVERWORLD = 'minecraft:overworld'
+
+function validDimension(dimension: string) {
+  return (
+    typeof dimension === 'string' &&
+    dimension.includes(':') &&
+    playerDimensionSchema.safeParse(dimension).success
+  )
 }
 
 /** 世界出生点缺省值（0, 64, 0） */
@@ -32,7 +41,10 @@ export interface QuickTeleportSchema {
 
 /** 传送玩家到坐标（坐标取整） */
 export function buildTeleportToCoordsCommand(playerName: string, point: TeleportPoint): string {
-  return `tp ${playerName} ${Math.round(point.x)} ${Math.round(point.y)} ${Math.round(point.z)}`
+  const command = `tp ${playerName} ${Math.round(point.x)} ${Math.round(point.y)} ${Math.round(point.z)}`
+  if (point.dimension === undefined || point.dimension === OVERWORLD) return command
+  if (!validDimension(point.dimension)) throw new Error('目的维度无效')
+  return `execute in ${point.dimension} run ${command}`
 }
 
 /** 传送玩家到另一在线玩家 */
@@ -45,15 +57,15 @@ export function buildSetWorldSpawnCommand(point: TeleportPoint): string {
   return `setworldspawn ${Math.round(point.x)} ${Math.round(point.y)} ${Math.round(point.z)}`
 }
 
-/**
- * 解析个人复活点目标：respawnPoint → spawnPoint → 世界出生点缺省（0,64,0）。
- */
+/** 个人点必须携带维度。仅在已查证未设置时才用世界出生点，世界点无维度即原版主世界。 */
 export function resolveRespawnTarget(
-  respawnPoint: TeleportPoint | null | undefined,
-  spawnPoint: TeleportPoint | null | undefined,
-  worldSpawn: TeleportPoint = DEFAULT_WORLD_SPAWN,
-): TeleportPoint {
-  return respawnPoint ?? spawnPoint ?? worldSpawn
+  respawnPoint: TeleportPoint | null,
+  spawnPoint: TeleportPoint | null,
+): TeleportPoint | null {
+  const target = respawnPoint === null ? spawnPoint : respawnPoint
+  if (!target || ![target.x, target.y, target.z].every(Number.isFinite)) return null
+  if (target.dimension === undefined) return respawnPoint === null ? target : null
+  return validDimension(target.dimension) ? target : null
 }
 
 /** 从未配置过快捷传送点时的默认形态 */

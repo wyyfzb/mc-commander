@@ -15,7 +15,8 @@
  * 静态表只做可选装饰（中文名/描述/分类）：查得到就显示，查不到显示服务器自述的原始名，
  * 不影响该行是否出现、是否可编辑。
  */
-import { useCallback, useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, Plug, RefreshCw, X } from 'lucide-react'
 import type { GameruleEntry } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -31,6 +32,8 @@ import { toast } from 'sonner'
 import { ApiError } from '@/api/client'
 import { getFriendlyErrorMessage } from '@/api/errors'
 import { apiSetGamerule } from '@/api/world'
+import { queryKeys } from '@/api/queries'
+import { useAuthStore } from '@/stores/auth'
 import { useConnectionStore } from '@/stores/connection'
 import { useGamerules } from '../queries'
 import {
@@ -84,6 +87,8 @@ export function GamerulePanel({
   msmpAvailable,
 }: GamerulePanelProps) {
   const config = useConnectionStore()
+  const sessionToken = useAuthStore((state) => state.session?.token)
+  const client = useQueryClient()
   /** 两条通道任一可用即可读写：MSMP 覆盖结构化读写，RCON 是旧版兜底 */
   const canWrite = isRconConnected || msmpAvailable
 
@@ -99,33 +104,33 @@ export function GamerulePanel({
     canWrite,
   )
 
-  /** 保存成功后的乐观值：端点刷新落定前先显示刚提交的值（Map<名字, 值>） */
-  const [optimistic, setOptimistic] = useState<Map<string, string>>(new Map())
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('all')
   const [edit, setEdit] = useState<RowEdit | null>(null)
   const [savingName, setSavingName] = useState<string | null>(null)
+  const [confirmed, setConfirmed] = useState<{ rule: GameruleEntry; value: string } | null>(null)
+  const pendingSave = useRef<symbol | null>(null)
+
+  // 写入可能已经送达；离开后只作废后续读回与提示，切回同一实例也不再认领。
+  useLayoutEffect(
+    () => () => {
+      if (!pendingSave.current) return
+      pendingSave.current = null
+      const queryKey = queryKeys.gamerules(instanceId)
+      void client.cancelQueries({ queryKey, exact: true })
+      void client.invalidateQueries({ queryKey, exact: true, refetchType: 'none' })
+      setEdit(null)
+      setConfirmed(null)
+      setSavingName(null)
+    },
+    [client, instanceId, config.baseUrl, config.apiKey, config.status, sessionToken],
+  )
 
   const rules = useMemo(() => data?.rules ?? [], [data])
   const sourceNone = data?.source === 'none'
   /** 通道通、但名单这一问没答上来（rules 为空）——与「通道都不可用」是两件事 */
   const rosterFailed = data?.rosterFailed === true
   const loading = canWrite && isPending
-
-  /**
-   * 刷新：重取快照。
-   *
-   * 乐观值在**这一轮重取结束时无条件清掉**，不看成败：它没有 TTL，只活在「提交成功 →
-   * 服务端值回来」这段窗口里；重取失败时若把它留着，下一次能渲染出列表的时候（缓存里的
-   * 旧数据、或别处触发的重取）它就会顶替服务端值，成为一条没人验证过的事实。
-   */
-  const reload = useCallback(async () => {
-    try {
-      await refetch()
-    } finally {
-      setOptimistic(new Map())
-    }
-  }, [refetch])
 
   /** 行数据 + 文案：文案表里没有的规则显示原始名，分类落「其他」 */
   const rows = useMemo(
@@ -164,29 +169,52 @@ export function GamerulePanel({
     setEdit({ name, draft: next })
   }
 
-  /** 确认保存：服务端类型化写入 → 乐观写值 + toast → 重取一次当前值；失败回滚并给友好错误 */
+  // MSMP 的写回已核对值，仅在这一行没有收到新实况时临时展示。RCON 回执不能证明值已生效。
   const commitSave = async () => {
-    if (!edit) return
+    if (!edit || pendingSave.current) return
+    const operation = Symbol()
+    pendingSave.current = operation
     const { name, draft } = edit
     setSavingName(name)
     try {
       const saved = await apiSetGamerule(config, instanceId, name, draft)
-      setOptimistic((prev) => new Map(prev).set(name, saved.value))
+      if (pendingSave.current !== operation) return
       setEdit(null)
-      // 写通道与读通道可能不是同一条：MSMP 写失败退回 RCON 时必须说出来
+      const rule = rules.find((item) => item.name === name)
+      if (rule && saved.channel === 'msmp') setConfirmed({ rule, value: saved.value })
+      const result = await refetch()
+      if (pendingSave.current !== operation) return
+      const current = result.data?.rules.find((item) => item.name === name)
       const channelNote = saved.channel === 'rcon' ? '（经 RCON 写入）' : ''
-      toast.success(`已更新规则 ${name} = ${saved.value}${channelNote}`)
-      await reload()
+      if (
+        !result.isSuccess ||
+        result.isFetching ||
+        current?.status !== 'current' ||
+        current.value === null
+      ) {
+        toast.warning(`规则 ${name} 已提交${channelNote}，未能确认当前值，请刷新核对`)
+      } else if (current.value !== saved.value) {
+        toast.warning(
+          `规则 ${name} 当前值为 ${current.value}，与提交值 ${saved.value} 不同${channelNote}`,
+        )
+      } else {
+        toast.success(`已更新规则 ${name} = ${current.value}${channelNote}`)
+      }
     } catch (e) {
+      if (pendingSave.current !== operation) return
       setEdit(null)
       toast.error(`规则更新未确认：${friendlyError(e)}`)
     } finally {
-      setSavingName(null)
+      if (pendingSave.current === operation) {
+        pendingSave.current = null
+        setConfirmed(null)
+        setSavingName(null)
+      }
     }
   }
 
   const controlsDisabled = !canWrite || savingName !== null
-  // 通道断开时丢弃编辑态（推导而非在 effect 里 setState）：留着草稿等于让用户对着一条改不动的行输入
+  // 通道断开时隐藏编辑态，恢复后保留未提交的草稿。
   const activeEdit = canWrite ? edit : null
   const sourceLabel = data?.source === 'msmp' ? 'MSMP' : data?.source === 'rcon' ? 'RCON' : null
 
@@ -206,7 +234,7 @@ export function GamerulePanel({
           variant="ghost"
           size="sm"
           className="ml-auto"
-          onClick={() => void reload()}
+          onClick={() => void refetch()}
           disabled={loading || isFetching || !canWrite}
           aria-label="刷新规则"
         >
@@ -236,7 +264,7 @@ export function GamerulePanel({
                   ? `未能读取当前值：${friendlyError(error)}`
                   : '未能读取当前值：命令通道与推送通道都不可用'}
             </span>
-            <NoticeBannerAction onClick={() => void reload()} disabled={isFetching}>
+            <NoticeBannerAction onClick={() => void refetch()} disabled={isFetching}>
               <RefreshCw className="size-3" aria-hidden />
               重试
             </NoticeBannerAction>
@@ -293,7 +321,7 @@ export function GamerulePanel({
                 key={rule.name}
                 rule={rule}
                 def={def}
-                current={optimistic.get(rule.name) ?? rule.value}
+                current={confirmed?.rule === rule ? confirmed.value : rule.value}
                 isEditing={activeEdit?.name === rule.name}
                 draft={activeEdit?.name === rule.name ? activeEdit.draft : undefined}
                 saving={savingName === rule.name}

@@ -14,21 +14,26 @@
  *
  * 拆分模块：teleport/ 子组件与弹窗；use-teleport-execute / use-quick-teleports / use-coords-form hooks
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CloudOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { EmptyState } from '@/components/mcs/empty-state'
+import { Button } from '@/components/ui/button'
+import { apiPlayerRespawn } from '@/api/players'
+import { useConnectionStore } from '@/stores/connection'
+import { useServerStore } from '@/stores/server'
+import { knownRespawnTarget } from './teleport/teleport-utils'
 import {
   buildTeleportToCoordsCommand,
   buildTeleportToPlayerCommand,
-  DEFAULT_WORLD_SPAWN,
+  OVERWORLD,
   resolveRespawnTarget,
   type TeleportPoint,
 } from '@/lib/mc-teleport'
 import type { Player } from '@/api/types'
 import { usePlayers } from '../queries'
 import type { PlayerActionRequest } from '../mutations'
-import { useTeleportExecute } from '../use-teleport-execute'
+import { TeleportCheckError, useTeleportExecute } from '../use-teleport-execute'
 import { useQuickTeleports } from '../use-quick-teleports'
 import { useCoordsForm } from '../use-coords-form'
 import { CurrentLocationSection } from './teleport/current-location-section'
@@ -47,6 +52,7 @@ export interface TeleportTabProps {
   isBatchMode: boolean
   instanceId: string
   isRconConnected: boolean
+  onRetryDetails?: () => void
   onAction: (req: PlayerActionRequest) => Promise<void>
 }
 
@@ -56,6 +62,7 @@ export interface TeleportTabProps {
  */
 export function TeleportTab({
   player,
+  onRetryDetails,
   batchTargets,
   isBatchMode,
   instanceId,
@@ -76,6 +83,7 @@ export function TeleportTab({
   return (
     <TeleportTabContent
       player={player}
+      onRetryDetails={onRetryDetails}
       batchTargets={batchTargets}
       isBatchMode={isBatchMode}
       instanceId={instanceId}
@@ -87,6 +95,7 @@ export function TeleportTab({
 
 function TeleportTabContent({
   player,
+  onRetryDetails,
   batchTargets,
   isBatchMode,
   instanceId,
@@ -107,21 +116,58 @@ function TeleportTabContent({
 
   /** 展示基准玩家（单个=目标；批量=首个目标，仅用于世界出生点/表单初值等共享坐标） */
   const displayPlayer = player ?? batchTargets[0] ?? null
-  const worldSpawn: TeleportPoint = displayPlayer?.spawnPoint ?? DEFAULT_WORLD_SPAWN
+  const worldSpawn = resolveRespawnTarget(null, displayPlayer?.spawnPoint ?? null)
   const { coords, setCoord, parseCoords } = useCoordsForm(displayPlayer)
+  const respawn = knownRespawnTarget(player)
+  const blocked = running || !isRconConnected
 
-  /** 传送到个人复活点：单个用其复活点（无则回退世界出生点）；批量各目标各自复活点 */
+  // 核验期间换服或关闭面板后，即使原会话仍在线也不能再补发命令。
+  const active = useRef(false)
+  useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
+
   const handleRespawn = () => {
+    const config = useConnectionStore.getState()
+    const current = () =>
+      active.current &&
+      instanceId === useServerStore.getState().instanceId &&
+      config === useConnectionStore.getState()
     void execute(
       '传送到个人复活点',
-      (name) => {
+      async (name) => {
         const target = isBatchMode ? batchTargets.find((t) => t.name === name) : player
-        return buildTeleportToCoordsCommand(
-          name,
-          resolveRespawnTarget(target?.respawnPoint, target?.spawnPoint),
-        )
+        if (!current() || !target?.sessionId)
+          throw new TeleportCheckError('未传送，请重新核对服务器和玩家。')
+        const data = await apiPlayerRespawn(config, instanceId, name).catch(() => null)
+        const point = knownRespawnTarget(data)
+        if (!current()) throw new TeleportCheckError('未传送，请重新核对当前服务器。')
+        if (
+          !point ||
+          !data?.isOnline ||
+          data.name !== name ||
+          data.sessionId !== target.sessionId
+        ) {
+          if (!isBatchMode) onRetryDetails?.()
+          throw new TeleportCheckError('无法确认当前玩家或复活点，未传送，请重新核对。')
+        }
+        if (
+          !isBatchMode &&
+          (!respawn ||
+            point.x !== respawn.x ||
+            point.y !== respawn.y ||
+            point.z !== respawn.z ||
+            (point.dimension ?? OVERWORLD) !== (respawn.dimension ?? OVERWORLD))
+        ) {
+          onRetryDetails?.()
+          throw new TeleportCheckError('复活点已变更，未传送，请重新核对。')
+        }
+        return buildTeleportToCoordsCommand(name, point)
       },
-      '已传送到个人复活点',
+      '已发送复活点传送命令',
     )
   }
 
@@ -170,10 +216,10 @@ function TeleportTabContent({
 
       <QuickTeleportsSection
         worldSpawn={worldSpawn}
-        player={player}
+        respawn={respawn}
         isBatchMode={isBatchMode}
         quickSchema={quickSchema}
-        running={running}
+        running={blocked}
         onTeleport={execute}
         onRespawn={handleRespawn}
         onEditWorldSpawn={setWorldSpawnDraft}
@@ -184,12 +230,17 @@ function TeleportTabContent({
         }}
         onAddClick={() => setCustomDraft({ name: '', x: '0', y: '64', z: '0' })}
       />
+      {!isBatchMode && !respawn && onRetryDetails && (
+        <Button variant="outline" size="xs" className="self-start" onClick={onRetryDetails}>
+          重试读取复活点
+        </Button>
+      )}
 
       <CoordTeleportForm
         coords={coords}
         onCoordChange={setCoord}
         onTeleport={handleCoordTeleport}
-        running={running}
+        running={blocked}
       />
 
       {removalError && (
@@ -201,7 +252,7 @@ function TeleportTabContent({
       <TeleportToPlayersSection
         playersQuery={playersQuery}
         onlineOthers={onlineOthers}
-        running={running}
+        running={blocked}
         onTeleportTo={handleTeleportTo}
       />
 
@@ -220,6 +271,7 @@ function TeleportTabContent({
         onConfirmChange={setWorldSpawnConfirm}
         onSave={handleSaveWorldSpawn}
         running={running}
+        disabled={!isRconConnected || !worldSpawn}
       />
 
       {customDraft !== null && (
