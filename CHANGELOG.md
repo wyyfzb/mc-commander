@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.0](https://github.com/wyyfzb/mc-commander/compare/v0.20.0...v0.21.0) (2027-01-02)
+
+
+### Features
+
+* 支持仪表盘调时与天气控制，同步玩家维度、游戏规则和死亡统计 ([#770](https://github.com/wyyfzb/mc-commander/issues/770)) ([49e2f23](https://github.com/wyyfzb/mc-commander/commit/49e2f2396abee19c6c381259d7d3f250c26b427f))
+
+
+### Bug Fixes
+
+* 加强文件与连接配置保护，更新依赖并修复构建兼容性 ([#773](https://github.com/wyyfzb/mc-commander/issues/773)) ([35de470](https://github.com/wyyfzb/mc-commander/commit/35de4701301a04c3f378209a5edeeb112dcba946))
+
 ## [0.20.0](https://github.com/wyyfzb/mc-commander/compare/v0.19.1...v0.20.0) (2026-12-28)
 
 
