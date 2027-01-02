@@ -139,6 +139,28 @@ describe('事件落库与去重', () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it('采样差额和天气变化按订阅各入库一次，首次天气基线不播报', () => {
+    prefs = {
+      notificationPreferences: {
+        level: 'faults-only',
+        scope: 's1',
+        gameEvents: ['death', 'weatherChange'],
+      },
+    };
+    const sample = { instanceId: 's1', source: 'sample' };
+    manager.emit('instance:weatherUpdate', { ...sample, weather: 'rain', baseline: true });
+    manager.emit('instance:playerDeath', { ...sample, name: 'Steve', count: 2 });
+    manager.emit('instance:weatherUpdate', { ...sample, weather: 'clear' });
+    expect(rows().map((r) => [r.title, JSON.parse(r.game_event), r.remind])).toEqual([
+      [
+        'Steve 的在线统计新增 2 次死亡（具体时间未知）',
+        { type: 'death', source: 'sample', name: 'Steve', count: 2 },
+        1,
+      ],
+      ['天气变为晴天', { type: 'weatherChange', source: 'sample', weather: 'clear' }, 1],
+    ]);
+  });
+
   it('团灭事件逐人一条', () => {
     for (const name of ['Steve', 'Alex']) {
       manager.emit('instance:playerDeath', { instanceId: 's1', name });

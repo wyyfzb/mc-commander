@@ -297,6 +297,7 @@ function EventRow({ event }: { event: PlayerEvent }) {
         {message}
       </span>
       <span className="shrink-0 font-mono text-mcs-2xs text-mcs-text-muted">
+        {event.type === 'death' && event.count != null && '记录于 '}
         {formatFullDateTime(event.timestamp)}
       </span>
     </div>

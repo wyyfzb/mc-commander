@@ -391,6 +391,39 @@ describe('_reconcilePlayers 运行期纠偏', () => {
 });
 
 describe('_reconcilePlayers 与实例停止的竞态', () => {
+  it.each([{ names: ['Steve'] }, null])(
+    '旧轮次 MSMP 返回 %j 不写能力位或向新一轮重试',
+    async (stale) => {
+      const inst = makeInstance('restart-msmp');
+      inst._msmpFetchOnlinePlayers = vi.fn().mockResolvedValue(stale);
+      inst._msmpResolveEndpoint = () => ({});
+      const pending = inst._reconcilePlayers();
+      inst._stopRosterSync();
+      inst._msmpAvailable = !stale;
+      await pending;
+
+      expect.soft(inst._msmpAvailable).toBe(!stale);
+      expect.soft(inst._msmpFetchOnlinePlayers).toHaveBeenCalledTimes(1);
+      expect.soft(inst.sendCommandWithResponse).not.toHaveBeenCalled();
+    },
+  );
+
+  it('MSMP 重试跨轮次时不污染新能力或降级发令', async () => {
+    const inst = makeInstance('restart-retry');
+    inst._msmpResolveEndpoint = () => ({});
+    inst._msmpFetchOnlinePlayers = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async () => {
+        inst._stopRosterSync();
+        inst._msmpAvailable = true;
+        return null;
+      });
+    await inst._reconcilePlayers();
+    expect.soft(inst.sendCommandWithResponse).not.toHaveBeenCalled();
+    expect.soft(inst._msmpAvailable).toBe(true);
+  });
+
   it('名单在途时实例停止（退出路径清空在线表）→ 不写回幽灵在线玩家', async () => {
     const inst = makeInstance('stop-race');
     let release;
@@ -490,7 +523,7 @@ describe('对账调度链（串行化递归 setTimeout + 代际 epoch）', () =>
   it('续链按**当时**的推送状态取间隔：在线 300s、掉线回 60s（不是只在首轮判一次）', async () => {
     vi.useFakeTimers();
     const inst = makeInstance('paced');
-    inst._reconcilePlayers = vi.fn(async () => {});
+    inst._reconcilePlayers = vi.fn(async () => true);
     inst._msmpNotifConnected = true;
 
     inst._scheduleRosterReconcile(ROSTER_RECONCILE_INTERVAL_MS);
@@ -511,6 +544,71 @@ describe('对账调度链（串行化递归 setTimeout + 代际 epoch）', () =>
     expect(inst._reconcilePlayers).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(ROSTER_RECONCILE_INTERVAL_MS);
     expect(inst._reconcilePlayers).toHaveBeenCalledTimes(4);
+  });
+
+  it('推送掉线不等 300 秒；重连立刻补名单，后续只保留一条低频链', async () => {
+    vi.useFakeTimers();
+    const inst = makeInstance('reconnect');
+    inst._msmpFetchOnlinePlayers = vi
+      .fn()
+      .mockResolvedValueOnce({ names: [] })
+      .mockResolvedValueOnce({ names: ['Steve'] })
+      .mockResolvedValue({ names: ['Alex'] });
+    inst._msmpNotifConnected = true;
+    inst._startRosterSync();
+    await vi.advanceTimersByTimeAsync(ROSTER_FIRST_RECONCILE_MS);
+    inst._msmpNotifConnected = false;
+    inst._resyncRosterAfterPushChange();
+    await vi.advanceTimersByTimeAsync(ROSTER_RECONCILE_INTERVAL_MS);
+    expect.soft([...inst.players.keys()]).toEqual(['Steve']);
+    inst._msmpNotifConnected = true;
+    inst._resyncRosterAfterPushChange();
+    await vi.advanceTimersByTimeAsync(1);
+    expect.soft([...inst.players.keys()]).toEqual(['Alex']);
+    await vi.advanceTimersByTimeAsync(ROSTER_RECONCILE_PUSHED_INTERVAL_MS);
+    expect.soft(inst._msmpFetchOnlinePlayers).toHaveBeenCalledTimes(4);
+    expect.soft(vi.getTimerCount()).toBe(1);
+  });
+
+  it('重连时已有对账在途：丢弃旧快照，串行补读一次，关停不再排程', async () => {
+    vi.useFakeTimers();
+    const inst = makeInstance('reconnect-pending');
+    const stale = Promise.withResolvers();
+    const joins = [];
+    inst.on('playerJoin', ({ name }) => joins.push(name));
+    inst._msmpFetchOnlinePlayers = vi
+      .fn()
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ names: ['Alex'] });
+    inst._startRosterSync();
+    await vi.advanceTimersByTimeAsync(ROSTER_FIRST_RECONCILE_MS);
+    for (const connected of [true, false, true]) {
+      inst._msmpNotifConnected = connected;
+      inst._resyncRosterAfterPushChange();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(inst._msmpFetchOnlinePlayers).toHaveBeenCalledTimes(1);
+    stale.resolve({ names: ['Steve'] });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(joins).toEqual(['Alex']);
+    inst._stopRosterSync();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('MSMP 名单读失败时不因推送已连而将下次对账推迟五分钟', async () => {
+    vi.useFakeTimers();
+    const inst = makeInstance('reconcile-failed');
+    inst._msmpNotifConnected = true;
+    inst._msmpFetchOnlinePlayers = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ names: ['Steve'] });
+    inst.properties = {};
+    inst._startRosterSync();
+    await vi.advanceTimersByTimeAsync(ROSTER_FIRST_RECONCILE_MS + ROSTER_RECONCILE_INTERVAL_MS);
+    expect([...inst.players.keys()]).toEqual(['Steve']);
+    inst._stopRosterSync();
+    expect(inst._msmpAvailable).toBe(false);
   });
 
   it('对账抛错不中断链；代际推进后停链', async () => {

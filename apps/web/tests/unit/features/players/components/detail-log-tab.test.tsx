@@ -79,6 +79,9 @@ function makePlayer(overrides: Partial<Player>): Player {
     xpLevel: null,
     spawnPoint: null,
     respawnPoint: null,
+    respawnKnown: false,
+    sessionId: overrides.isOnline ? `session-${overrides.name ?? 'Steve'}` : null,
+    statsVersion: 0,
     position: null,
     gameMode: null,
     dimension: null,
@@ -272,6 +275,19 @@ describe('LogTab 7 类型事件行（语义色 + 图标 + 中文标签）', () =
     expect(screen.getByText('超越梦境')).toBeInTheDocument()
     expect(screen.getByText('完成挑战')).toBeInTheDocument()
     expect(screen.getByText('获得进度')).toBeInTheDocument()
+  })
+
+  it('仅补录死亡标出记录时刻，区别于死亡发生时刻', () => {
+    const events = [
+      ...EVENTS_1,
+      { type: 'death', count: 2, message: '补录两次，具体时间未知', timestamp: ms(T10_20) },
+    ]
+    render(<LogTab player={makePlayer({ sessions: [SESSION_1], events })} />)
+    fireEvent.click(screen.getByText(/登录日志1/))
+    expect(screen.getByText(/补录两次/).parentElement).toHaveTextContent(
+      /记录于.*\d{4}-\d{2}-\d{2}/,
+    )
+    expect(screen.getByText('Steve 掉入虚空').parentElement).not.toHaveTextContent('记录于')
   })
 
   it('事件行显示完整时间戳（YYYY-MM-DD HH:mm:ss，本地时区计算）', () => {

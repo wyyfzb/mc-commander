@@ -370,24 +370,30 @@ export function reloadProperties(instance) {
   } catch {}
 }
 
-// GET /instances/:id/properties 展示视图：重读文件 → 运行状态型属性覆盖
-// → 敏感键掩码。
-//
-// 运行状态型属性：游戏内 /difficulty、/defaultgamemode 只改 level.dat，
-// 不写回 server.properties，读取运行中真实值覆盖，否则客户端读到旧值（多端同步）。
-// difficulty 优先 RCON 实时查询、level.dat 兜底；gamemode 读 level.dat。
-// readDifficulty 服务层已捕获 RCON/level.dat 预期失败并回退文件值，此处再兜底
-// 意外异常：难度缺失不影响 properties 主体响应（Express 4 下未捕获 rejection
-// 会挂起请求并可能终止进程，见路由层 asyncHandler 注释）。
+// 26.1/26.3 执行 /defaultgamemode creative 后，存档 GameType 已为 1 时，
+// MSMP game_mode 仍可返回 survival。默认模式只读存档，不用配置冒充游戏状态。
+export async function readWorldSettings(instance) {
+  const current = instance.isRunning && instance._currentRunGuard?.();
+  let live = null;
+  try {
+    live = await instance.readDifficulty();
+  } catch {}
+  if (current && !current()) return { difficulty: null, gameMode: null };
+  const difficulty = live ?? instance._readDifficultyFromLevelDat?.() ?? null;
+  return {
+    difficulty,
+    difficultySource: live ? 'live' : 'save',
+    gameMode: instance._readGameTypeFromLevelDat() ?? null,
+  };
+}
+
 export async function getPropertiesView(instance) {
   reloadProperties(instance);
+  if (!instance.isRunning) return maskSensitiveProperties({ ...instance.properties });
+  const { difficulty, gameMode } = await readWorldSettings(instance);
   const props = { ...instance.properties };
-  try {
-    const difficulty = await instance.readDifficulty();
-    if (difficulty) props['difficulty'] = difficulty;
-  } catch {}
-  const gameMode = instance._readGameTypeFromLevelDat();
-  if (gameMode) props['gamemode'] = gameMode;
+  if (difficulty) props.difficulty = difficulty;
+  if (gameMode) props.gamemode = gameMode;
   return maskSensitiveProperties(props);
 }
 
@@ -443,8 +449,13 @@ export async function applyPropertyUpdates(instance, newProps) {
 
   instance.saveProperties(validated);
 
-  // 对比新旧属性，区分「可运行中生效」与「需重启服务器」
-  const changedKeys = Object.keys(validated).filter((k) => oldProps[k] !== validated[k]);
+  // GET 按游戏 / 存档值展示，显式改回文件值仍是一次运行期修改。
+  const current = instance._currentRunGuard?.();
+  const changedKeys = Object.keys(validated).filter(
+    (key) =>
+      oldProps[key] !== validated[key] ||
+      (instance.isRunning && (key === 'difficulty' || key === 'gamemode')),
+  );
   const runtimeChanged = changedKeys.filter((k) => SERVER_SETTING_KEYS.has(k));
 
   // 运行中逐键应用：成功与否由**实际生效**决定，不看「这张表里有没有它」——
@@ -452,8 +463,10 @@ export async function applyPropertyUpdates(instance, newProps) {
   const appliedKeys = new Set();
   if (instance.isRunning && instance.startupState !== 'starting') {
     for (const key of runtimeChanged) {
+      if (current && !current()) break;
       try {
         const via = await instance.applyServerSetting(key, validated[key]);
+        if (current && !current()) break;
         if (via === 'skipped') {
           logger.warn(`[PUT properties] ${key} 本次未在运行中生效（无可用通道），需重启`);
           continue;

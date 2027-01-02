@@ -92,6 +92,27 @@ describe('level-dat 模块 require 复用语义', () => {
 });
 
 describe('level-dat 纯解析函数', () => {
+  it('难度使用运行时 MSMP 的合法值，异常值降级到严格匹配的命令回执', async () => {
+    const inst = makeBareInstance(tmpBase);
+    inst.isRunning = true;
+    inst._msmpRequest = vi
+      .fn()
+      .mockResolvedValueOnce('hard')
+      .mockResolvedValueOnce('invalid')
+      .mockResolvedValueOnce(null);
+    vi.spyOn(inst, 'isRconConnected', 'get').mockReturnValue(true);
+    inst.sendCommandWithResponse = vi
+      .fn()
+      .mockResolvedValueOnce('The difficulty is Peaceful')
+      .mockResolvedValueOnce('Unknown difficulty is strange');
+    expect([
+      await inst.readDifficulty(),
+      await inst.readDifficulty(),
+      await inst.readDifficulty(),
+      inst._msmpRequest.mock.calls[0],
+    ]).toEqual(['hard', 'peaceful', null, ['minecraft:serversettings/difficulty', []]]);
+  });
+
   it('_makeSeedCache 构造含源文件 mtime/size 的缓存条目', () => {
     const p = path.join(tmpBase, 'seed-src.dat');
     fs.writeFileSync(p, 'fixture-seed-source');

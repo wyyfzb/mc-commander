@@ -45,6 +45,8 @@ function makeInstance(overrides = {}) {
   const inst = Object.create(MCServerInstance.prototype);
   inst.id = 'msmp-test';
   inst.isRunning = true;
+  inst.process = { pid: 4321 };
+  inst.startTime = Date.now() - 15_000;
   inst.logBuffer = [];
   inst.serverPath = fs.mkdtempSync(path.join(os.tmpdir(), 'msmp-client-'));
   inst.properties = {
@@ -87,6 +89,20 @@ function instFor(port) {
   return makeInstance({ 'management-server-port': String(port) });
 }
 
+const listen = (port, thread = 'ServerMain', host = '127.0.0.1') =>
+  `[01:12:42] [${thread}/INFO]: Json-RPC Management connection listening on ${host}:${port}`;
+
+function adoptedInstance(log) {
+  const inst = makeInstance();
+  inst.process = null;
+  inst.adopted = true;
+  inst.adoptedPid = 4321;
+  inst._procStartTimeMs = () => inst.startTime;
+  fs.mkdirSync(path.join(inst.serverPath, 'logs'));
+  fs.writeFileSync(inst._logTailPath(), log);
+  return inst;
+}
+
 describe('_msmpResolveEndpoint 端点解析', () => {
   it('未开启 MSMP → null（不产生任何网络开销）', () => {
     const inst = makeInstance({ 'management-server-enabled': 'false' });
@@ -112,9 +128,7 @@ describe('_msmpResolveEndpoint 端点解析', () => {
 
   it('port=0（默认随机）+ 日志里有播报行 → 取实际端口', () => {
     const inst = makeInstance();
-    inst.logBuffer = [
-      { text: '[01:12:41] [Server thread/INFO]: Starting json RPC server on localhost:25585' },
-    ];
+    inst._ingestLogText(listen(25585, 'Server thread'));
     expect(inst._msmpResolveEndpoint()).toMatchObject({ port: 25585 });
   });
 
@@ -124,20 +138,81 @@ describe('_msmpResolveEndpoint 端点解析', () => {
 });
 
 describe('_msmpPortFromLog 端口播报行', () => {
-  it('认两种播报行，且取最后一条（重启后端口可能变）', () => {
+  it('多行 stdout 里的绑定在日志滚出后仍可用，重启后旧进程的端口立即失效', () => {
     const inst = makeInstance();
-    inst.logBuffer = [
-      { text: 'Starting json RPC server on localhost:11111' },
-      { text: 'Json-RPC Management connection listening on localhost:22222' },
-    ];
-    expect(inst._msmpPortFromLog()).toBe(22222);
+    inst._ingestLogText(
+      `[01:12:41] [ServerMain/INFO]: Starting json RPC server on 127.0.0.1:0\n${listen(22222)}\n`,
+    );
+    for (let i = 0; i < 1000; i++) inst._ingestLogText('[01:15:34] [Server thread/INFO]: Tick');
+    expect.soft(inst._msmpResolveEndpoint()?.port).toBe(22222);
+    inst.process = { pid: 5432 };
+    expect.soft(inst._msmpResolveEndpoint()).toBeNull();
+    inst._ingestLogText(listen(33333));
+    expect.soft(inst._msmpResolveEndpoint()?.port).toBe(33333);
   });
 
   it('绑到 0.0.0.0 同样能取到端口', () => {
-    const inst = makeInstance();
-    inst.logBuffer = [{ text: 'Starting json RPC server on 0.0.0.0:8080' }];
+    const inst = makeInstance({ 'management-server-host': '0.0.0.0' });
+    inst._ingestLogText(listen(8080, 'Server thread', '0.0.0.0'));
     expect(inst._msmpPortFromLog()).toBe(8080);
   });
+
+  it.each([
+    '[01:12:41] [ServerMain/INFO]: Starting json RPC server on 127.0.0.1:12345',
+    `[01:12:41] [Server thread/INFO]: <Steve> ${listen(25585)}`,
+    `[01:12:41] [Server thread/INFO]: [Rcon: ${listen(25585)}]`,
+    JSON.stringify({ thr: 'Server thread', lvl: 'INFO', msg: `<Steve> hello\n${listen(25585)}` }),
+    listen(25585, 'Async Chat Thread'),
+    listen(25585, 'ServerMain', 'other.invalid'),
+    listen(65536),
+    listen(0),
+    `${listen(4000)} text`,
+  ])('未确认监听的文本不提供端口：%s', (text) => {
+    const inst = makeInstance();
+    inst._ingestLogText(text);
+    expect(inst._msmpResolveEndpoint()).toBeNull();
+  });
+
+  it('命令和 stderr 不参与管理端口识别', () => {
+    const inst = makeInstance();
+    inst._ingestLogText(listen(32123), 'stderr');
+    inst._ingestLogText(listen(42123), 'command');
+    expect(inst._msmpPortFromLog()).toBeNull();
+  });
+
+  it('接管只从本轮最新日志头部补读端口，不重放玩家事件或依赖终端尾部', () => {
+    const header = '[01:12:41] [ServerMain/INFO]: Starting json RPC server on 127.0.0.1:0';
+    const tail = '[01:22:00] [Server thread/INFO]: Steve joined the game\n'.repeat(42000);
+    const inst = adoptedInstance(`${header}\r\n${listen(23456)}\r\n${tail}`);
+    inst._loadLogBufferFromLatestLog();
+    inst._parseOutput = vi.fn();
+    const read = vi.spyOn(fs, 'readSync');
+    try {
+      expect.soft(inst._msmpResolveEndpoint()?.port).toBe(23456);
+      expect.soft(inst._msmpResolveEndpoint()?.port).toBe(23456);
+      expect.soft(read).toHaveBeenCalledTimes(1);
+      expect.soft(read.mock.calls[0]?.[3] ?? Infinity).toBeLessThanOrEqual(128 * 1024);
+      expect.soft(inst._parseOutput).not.toHaveBeenCalled();
+      inst.adoptedPid++;
+      inst._procStartTimeMs = () => null;
+      expect.soft(inst._msmpResolveEndpoint()).toBeNull();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it.each(['无进程时间', '早于本轮', '仅有尾部', '半行', '不在读取上限内'])(
+    '接管丢弃未证实的绑定：%s',
+    (kind) => {
+      const prefix = kind === '不在读取上限内' ? 'x'.repeat(128 * 1024) + '\n' : '';
+      const line = kind === '仅有尾部' ? '' : listen(22222);
+      const inst = adoptedInstance(prefix + line + (kind === '半行' ? '' : '\n'));
+      if (kind === '无进程时间') inst._procStartTimeMs = () => null;
+      if (kind === '早于本轮') inst.startTime = fs.statSync(inst._logTailPath()).birthtimeMs + 1;
+      inst.logBuffer = [{ type: 'stdout', text: listen(22222) }];
+      expect(inst._msmpResolveEndpointResult()).toEqual({ endpoint: null, reason: 'no-port' });
+    },
+  );
 
   it('无播报行 → null', () => {
     const inst = makeInstance();

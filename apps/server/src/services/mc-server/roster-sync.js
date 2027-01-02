@@ -48,12 +48,17 @@ const ROSTER_QUERY_TIMEOUT_MS = 5000;
  */
 export async function _fetchOnlineRoster() {
   if (!this.isRunning) return null;
+  const epoch = this._rosterEpoch;
+  const current = () =>
+    this.isRunning && epoch === this._rosterEpoch && !this._rosterRefreshPending;
   let viaMsmp = await this._msmpFetchOnlinePlayers();
+  if (!current()) return null;
   // 单次失败不足以判定通道不可用：服务端保存世界时会短暂占住管理连接，一次抖动就把
   // 能力标记打成 false，会让界面与轮询策略来回抖。配置着 MSMP 时再给一次机会
   // （`_msmpResolveEndpoint` 为 null 说明本来就没配，重试没有意义）
   if (!viaMsmp && this._msmpResolveEndpoint()) {
     viaMsmp = await this._msmpFetchOnlinePlayers();
+    if (!current()) return null;
   }
   this._msmpAvailable = !!viaMsmp;
   if (viaMsmp) return viaMsmp;
@@ -85,8 +90,8 @@ export async function _reconcilePlayers() {
   const epoch = this._rosterEpoch;
   const baseline = new Map(this.players);
   const roster = await this._fetchOnlineRoster();
-  if (!this.isRunning || epoch !== this._rosterEpoch) return;
-  if (!roster) return;
+  if (!roster || !this.isRunning || epoch !== this._rosterEpoch || this._rosterRefreshPending)
+    return false;
   const online = new Set(roster.names);
   for (const [name, player] of baseline) {
     if (!online.has(name) && this.players.get(name) === player)
@@ -97,6 +102,7 @@ export async function _reconcilePlayers() {
     // 来源 IP 未知（那行登录日志已错过）：留给界面按未知呈现，不拿上一次会话的旧值顶替
     this._registerPlayerJoin(name, 'sample');
   }
+  return true;
 }
 
 /** 启动对账链（随采集矩阵生命周期，见 stats-collector 的 _startStatsCollection）。 */
@@ -105,33 +111,48 @@ export function _startRosterSync() {
   this._scheduleRosterReconcile(ROSTER_FIRST_RECONCILE_MS);
 }
 
+// 掉线缩短已排好的低频等待；连上后补读缺口。在途查询先收尾，多次切换只续一次。
+export function _resyncRosterAfterPushChange() {
+  if (!this.isRunning) return;
+  if (!this._rosterTimer) {
+    if (this._msmpNotifConnected) this._rosterRefreshPending = true;
+    return;
+  }
+  const delay = this._msmpNotifConnected ? 0 : ROSTER_RECONCILE_INTERVAL_MS;
+  if (this._rosterDueAt <= Date.now() + delay) return;
+  clearTimeout(this._rosterTimer);
+  this._scheduleRosterReconcile(delay);
+}
+
 /** 对账调度（串行化递归 setTimeout）：上一轮完成后才排下一轮，防 RCON 卡顿时重叠。
  *  代际 epoch 防双链：stop 时自增使在途回调恢复后不再续链（同 stats-collector）。 */
 export function _scheduleRosterReconcile(delayMs = ROSTER_RECONCILE_INTERVAL_MS) {
   const epoch = this._rosterEpoch;
+  this._rosterDueAt = Date.now() + delayMs;
   this._rosterTimer = setTimeout(async () => {
     this._rosterTimer = null;
+    this._rosterRefreshPending = false;
+    let reconciled = false;
     try {
-      await this._reconcilePlayers();
+      reconciled = await this._reconcilePlayers();
     } catch (e) {
       // 监听器抛错（playerJoin/playerLeave 广播失败）等异常不得中断链
       logger.warn(`[${this.id}] 在线名单对账失败:`, e.message);
     }
-    if (epoch === this._rosterEpoch) {
-      // 续链时按**当时**的推送状态取值：写死或只在首轮判断，会让推送掉线后
-      // 名单一直等下 300s 才发现
-      this._scheduleRosterReconcile(
-        this._msmpNotifConnected
-          ? ROSTER_RECONCILE_PUSHED_INTERVAL_MS
-          : ROSTER_RECONCILE_INTERVAL_MS,
-      );
-    }
+    if (epoch !== this._rosterEpoch) return;
+    const next =
+      reconciled && this._msmpNotifConnected
+        ? ROSTER_RECONCILE_PUSHED_INTERVAL_MS
+        : ROSTER_RECONCILE_INTERVAL_MS;
+    this._scheduleRosterReconcile(this._rosterRefreshPending ? 0 : next);
   }, delayMs);
   // 不阻塞面板进程退出
   this._rosterTimer.unref?.();
 }
 
 export function _stopRosterSync() {
+  this._rosterRefreshPending = false;
+  this._msmpAvailable = false;
   if (this._rosterTimer) {
     clearTimeout(this._rosterTimer);
     this._rosterTimer = null;

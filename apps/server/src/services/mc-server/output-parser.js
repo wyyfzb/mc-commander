@@ -102,16 +102,63 @@ const TIME_MARKERS = new Map([
   ['midnight', 18000],
 ]);
 
-// RCON 回执和控制台回声可能同时到达，也可能只收到其中一种。
-export function _applyWorldFeedback(feedback) {
+// 仅配对当前进程中面板发出的命令和 Rcon 回声，不能吞掉玩家在游戏内的独立设置。
+export function _beginWorldCommand(command) {
+  const match = command.match(/^(?:minecraft:)?(weather|time set)\s+(\S+)/i);
+  if (!match) return null;
+  const field = match[1].toLowerCase() === 'weather' ? '_weatherRevision' : '_timeRevision';
+  const arg = match[2].toLowerCase();
+  const target =
+    field === '_weatherRevision' ? arg : (TIME_MARKERS.get(arg) ?? Number(arg) % 24000);
+  const request = { field, target, order: this._nextWorldOrder(), echoed: false };
+  (this._worldWrites ??= new Set()).add(request);
+  return request;
+}
+
+function acceptFeedback(mc, field, value, request, echo) {
+  const queue = (mc._worldEchoes ??= []);
+  const now = Date.now();
+  while (queue.length && now - queue[0].at > 30000) queue.shift();
+  let order = request?.order;
+  if (echo) {
+    const index = queue.findIndex((item) => item.field === field && item.value === value);
+    if (index >= 0) {
+      queue.splice(index, 1);
+      return false;
+    }
+    // 日志先到时使用发送顺序，不能越过已排队的后续命令。
+    for (const write of mc._worldWrites ?? []) {
+      if (write.echoed || write.field !== field || write.target !== value) continue;
+      write.echoed = true;
+      order = write.order;
+      break;
+    }
+  } else if (request && !request.echoed) {
+    if (queue.length === 32) queue.shift();
+    queue.push({ field, value, at: now });
+  }
+  if (order != null && order <= (mc[field] ?? 0)) return false;
+  mc[field] = order ?? mc._nextWorldOrder();
+  return true;
+}
+
+export function _nextWorldOrder() {
+  this._worldOrder = (this._worldOrder ?? 0) + 1;
+  return this._worldOrder;
+}
+
+export function _applyWorldFeedback(feedback, { request, echo } = {}) {
   const time =
     feedback.match(/^Set the time to (\d+)$/i) ??
     feedback.match(/^Set minecraft:overworld to (\d+) tick\(s\)$/i);
   const marker = feedback.match(/^Set minecraft:overworld to time marker minecraft:(\w+)$/);
   const tick = time ? Number(time[1]) % 24000 : TIME_MARKERS.get(marker?.[1]);
-  if (tick != null && tick !== this._worldTime) {
-    this._worldTime = tick;
-    this._emitPerformance();
+  if (tick != null) {
+    if (acceptFeedback(this, '_timeRevision', tick, request, echo) && tick !== this._worldTime) {
+      this._worldTime = tick;
+      this._emitPerformance();
+    }
+    return;
   }
 
   const weather = feedback.match(
@@ -120,7 +167,21 @@ export function _applyWorldFeedback(feedback) {
   if (!weather) return;
   const value = (weather[1] ?? weather[2]).toLowerCase();
   const next = value.includes('thunder') ? 'thunder' : value.startsWith('rain') ? 'rain' : 'clear';
-  this._savedWeather ??= this._weather;
+  if (!acceptFeedback(this, '_weatherRevision', next, request, echo)) return;
+  // 记住设置时的磁盘版本；即便尚未采到首轮，也不能把这份旧档当作新证据。
+  this._savedWeather = this._readWeatherSnapshot() ?? this._savedWeather;
+  this._weatherKnown = true;
+  const transition = { start: null };
+  this._weatherTransition = transition;
+  if (this.isRconConnected) {
+    const current = this._currentRunGuard();
+    this._queryGameTime()
+      .then((ticks) => {
+        if (current() && this._weatherTransition === transition && transition.start == null)
+          transition.start = ticks;
+      })
+      .catch(() => {});
+  }
   if (next === this._weather) return;
   this._weather = next;
   this.emit('weatherUpdate', { weather: next });
@@ -148,7 +209,8 @@ export function _parseOutput(text) {
     }
 
     const joinMatch = body.match(/^([^\s\]<>[]+) joined the game/);
-    if (joinMatch) {
+    // 推送在线时名单只由 MSMP 驱动，尾读到的旧离线行可能属于同名的前一会话。
+    if (joinMatch && !this._msmpNotifConnected) {
       this._registerPlayerJoin(joinMatch[1]);
     }
 
@@ -165,7 +227,7 @@ export function _parseOutput(text) {
     }
 
     const leaveMatch = body.match(/^([^\s\]<>[]+) left the game/);
-    if (leaveMatch) {
+    if (leaveMatch && !this._msmpNotifConnected) {
       this._handlePlayerLeave(leaveMatch[1]);
     }
 
@@ -173,7 +235,7 @@ export function _parseOutput(text) {
     // 不输出 "left the game"，也应视为"离开服务器"事件。仅在玩家仍在线时处理，避免重复记录。
     const passiveLeaveMatch =
       body.match(/^([^\s\]<>[]+) lost connection: /) || body.match(/^([^\s\]<>[]+) was kicked /);
-    if (passiveLeaveMatch) {
+    if (passiveLeaveMatch && !this._msmpNotifConnected) {
       this._handlePlayerLeave(passiveLeaveMatch[1]);
     }
 
@@ -262,7 +324,7 @@ export function _parseOutput(text) {
       }
     }
 
-    this._applyWorldFeedback(feedback);
+    this._applyWorldFeedback(feedback, { echo: /^\[Rcon: /i.test(body) });
 
     if (/^Done \(\d+(?:\.\d+)?s\)! For help, type "help"(?: or "\?")?$/.test(body.trim())) {
       // 接管续读可能从轮转文件头补读，不能用文件里的 Done 证明当前进程就绪。
@@ -380,7 +442,7 @@ export function _handlePlayerLeave(playerName, source = 'log') {
   this.emit('playerLeave', { name: playerName, source });
 }
 
-export function _addPlayerEvent(playerName, type, message) {
+export function _addPlayerEvent(playerName, type, message, count) {
   if (!this.playerEvents.has(playerName)) {
     this.playerEvents.set(playerName, []);
   }
@@ -388,6 +450,7 @@ export function _addPlayerEvent(playerName, type, message) {
   events.unshift({
     type,
     message,
+    ...(Number.isSafeInteger(count) && count > 0 ? { count } : {}),
     timestamp: Date.now(),
   });
   if (events.length > 50) {

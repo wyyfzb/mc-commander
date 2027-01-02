@@ -138,11 +138,25 @@ describe('单条读值回包解析：三式文案与三态', () => {
     expect(parseGameruleReply(reply)).toEqual({ status: 'current', type, value });
   });
 
-  it('回包里的名字带命名空间也照样取到值（服务端会剥前缀，名字不参与判定）', () => {
-    expect(parseGameruleReply('Gamerule minecraft:pvp is currently set to: true')).toEqual({
+  it('回包里的名字允许 minecraft: 前缀', () => {
+    expect(parseGameruleReply('Gamerule minecraft:pvp is currently set to: true', 'pvp')).toEqual({
       status: 'current',
       type: 'boolean',
       value: 'true',
+    });
+  });
+
+  it.each([
+    'Game rule other:show_death_messages is currently set to false',
+    'Gamerule pvp is currently set to: false',
+    'Gamerule show_death_messages is currently set to: false (stale)',
+    'NoiseGame rule show_death_messages is currently set to false',
+  ])('查询死亡播报不能采信串包或其它规则：%s', async (reply) => {
+    const instance = makeInstance({ sendCommandWithResponse: vi.fn(async () => reply) });
+    await expect(instance._readGameruleEntry('show_death_messages')).resolves.toMatchObject({
+      status: 'unreadable',
+      type: null,
+      value: null,
     });
   });
 
@@ -424,6 +438,25 @@ describe('MSMP 优先：一次拿全，不碰 RCON', () => {
     });
   });
 
+  it('自述类型与值冲突时不把数字当开关，也不把布尔或小数当整数', async () => {
+    const instance = makeInstance({
+      _msmpRequest: vi.fn(async () => [
+        { key: 'minecraft:pvp', type: 'boolean', value: 1 },
+        { key: 'randomTickSpeed', type: 'integer', value: true },
+        { key: 'minecraft:spawn_radius', type: 'integer', value: 2.5 },
+      ]),
+    });
+    const { rules } = await instance._readGamerules();
+    expect(rules).toEqual(
+      ['pvp', 'randomTickSpeed', 'spawn_radius'].map((name) => ({
+        name,
+        type: null,
+        value: null,
+        status: 'unreadable',
+      })),
+    );
+  });
+
   it('MSMP 返回 null → 转 RCON（不重试，_msmpRequest 只调一次）', async () => {
     const instance = makeInstance({
       _rconClient: makeFakeRcon((cmd, id) => [
@@ -454,7 +487,7 @@ describe('RCON 兜底：逐条串行、单条失败只影响那一条', () => {
   it('三态在同一次快照里并存：有值 / 本版本没有 / 读取失败', async () => {
     const instance = withRoster(async (cmd) => {
       if (cmd === 'gamerule randomTickSpeed') return REPLY_1219;
-      if (cmd === 'gamerule pvp') return REPLY_12111;
+      if (cmd === 'gamerule pvp') return 'Gamerule pvp is currently set to: false';
       return REPLY_MISSING;
     });
 
@@ -463,7 +496,7 @@ describe('RCON 兜底：逐条串行、单条失败只影响那一条', () => {
     expect(snapshot.source).toBe('rcon');
     expect(snapshot.rules).toEqual([
       { name: 'randomTickSpeed', status: 'current', type: 'integer', value: '2147483647' },
-      { name: 'pvp', status: 'current', type: 'integer', value: '3' },
+      { name: 'pvp', status: 'current', type: 'boolean', value: 'false' },
       { name: 'doDaylightCycle', status: 'missing', type: null, value: null },
     ]);
   });
@@ -471,6 +504,8 @@ describe('RCON 兜底：逐条串行、单条失败只影响那一条', () => {
   it('单条抛错/超时 → unreadable，其余条目照常读到', async () => {
     const instance = withRoster(async (cmd) => {
       if (cmd === 'gamerule pvp') throw new Error('Command timeout');
+      if (cmd === 'gamerule doDaylightCycle')
+        return 'Gamerule doDaylightCycle is currently set to: true';
       return 'Gamerule randomTickSpeed is currently set to: 3';
     });
 

@@ -12,13 +12,14 @@ import { formatCoords } from './teleport-utils'
 export type WorldSpawnDraft = { x: string; y: string; z: string }
 
 export interface WorldSpawnDialogsProps {
-  worldSpawn: TeleportPoint
+  worldSpawn: TeleportPoint | null
   draft: WorldSpawnDraft | null
   onDraftChange: Dispatch<SetStateAction<WorldSpawnDraft | null>>
   confirm: TeleportPoint | null
   onConfirmChange: Dispatch<SetStateAction<TeleportPoint | null>>
   onSave: (point: TeleportPoint) => void
   running: boolean
+  disabled: boolean
 }
 
 export function WorldSpawnDialogs({
@@ -29,6 +30,7 @@ export function WorldSpawnDialogs({
   onConfirmChange,
   onSave,
   running,
+  disabled,
 }: WorldSpawnDialogsProps) {
   /** 第一步保存：校验坐标合法后进入二次确认 */
   const handleDraftConfirm = () => {
@@ -56,6 +58,7 @@ export function WorldSpawnDialogs({
         description={`当前世界出生点：(${formatCoords(worldSpawn)})`}
         confirmText="保存"
         loading={running}
+        confirmDisabled={disabled}
         onConfirm={handleDraftConfirm}
       >
         <div className="grid grid-cols-3 gap-2">
@@ -91,6 +94,7 @@ export function WorldSpawnDialogs({
         }
         confirmText="确认修改"
         loading={running}
+        confirmDisabled={disabled}
         onConfirm={() => {
           if (confirm) onSave(confirm)
         }}

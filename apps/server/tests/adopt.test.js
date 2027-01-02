@@ -1,13 +1,11 @@
 /**
  * 孤儿进程接管域测试（根修）
  * - pid 文件写/读/删（spawn 后落盘、exit 清理的线索文件）
- * - adoptFromPidFile：活 pid 接管（运行态恢复 + started 广播）/ 死 pid 清残留
+ * - adoptFromPidFile：活 pid 接管（运行态恢复 + 当前状态快照）/ 死 pid 清残留
  * - 看门狗：接管进程死亡后的状态收敛（_manualStop 区分 stopped/crash）
  * - 接管实例命令通道语义：无 RCON 时 sendCommand 如实拒绝
- * 活体用测试进程自身 pid（_isPidAlive 的 cmdline 校验按 jarFile 基名匹配 node），
- * 死体用系统必然未占用的 pid；数据全部为虚构占位。
  */
-import { describe, it, expect, vi, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterAll, afterEach, beforeEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -85,6 +83,11 @@ function makeInstance(name) {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.spyOn(MCServerInstance.prototype, '_detectPublicIp').mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 afterAll(() => {
@@ -156,7 +159,40 @@ describe('pid 文件与启动参数注入', () => {
 // /proc 扫描的耗时由内核调度决定，不随机器变好而消失。其中带 linuxOnly 的两条
 // 在 Windows 上从不执行，本地看不到它们是否逼近全局 5s 上限。
 describe('adoptFromPidFile 接管', { timeout: 30_000 }, () => {
-  it('pid 文件指向本实例进程 → 接管：运行态恢复、接管标记、日志续读、started 广播（终端不注入提示行）', () => {
+  it('接管以后只使用本轮启动确认的世界，缺少证据时不借配置目录补死亡差额', () => {
+    vi.useFakeTimers();
+    const read = (known) => {
+      const inst = makeInstance(known ? 'level-witness' : 'level-unknown');
+      inst._readPidFile = () => 4567;
+      inst._isPidAlive = () => true;
+      inst._procStartTimeMs = () => (known ? Date.now() - 60_000 : null);
+      inst.properties = { 'level-name': 'future' };
+      inst._pendingIps = new Map();
+      inst.playerEvents = new Map();
+      inst._startStatsCollection = vi.fn();
+      inst._msmpNotifStart = vi.fn();
+      inst._loadPlayerData = () => ({});
+      inst._getPlayerUuid = () => '00000000-0000-4000-8000-000000000001';
+      inst._loadPlayerRealStats = vi.fn(() => ({ deaths: 3 }));
+      fs.mkdirSync(path.join(inst.serverPath, 'logs'));
+      fs.writeFileSync(
+        inst._logTailPath(),
+        '[01:12:42] [Server thread/INFO]: Preparing level "active"\n',
+      );
+      inst.adoptFromPidFile();
+      inst._registerPlayerJoin('Steve', 'msmp');
+      inst._stopAdoptedLogTail();
+      inst._stopAdoptWatchdog();
+      clearInterval(inst._saveTimer);
+      return [inst._getSafeLevelName(), inst._loadPlayerRealStats.mock.calls.length];
+    };
+    expect([read(true), read(false)]).toEqual([
+      ['active', 1],
+      ['future', 0],
+    ]);
+  });
+
+  it('pid 文件指向本实例进程 → 恢复运行态和日志续读，只广播快照，不宣告开服', () => {
     const inst = makeInstance('adopt-alive');
     const pid = spawnFakeServer(inst.serverPath);
     fs.writeFileSync(path.join(inst.serverPath, PID_FILE_NAME), String(pid));
@@ -179,11 +215,62 @@ describe('adoptFromPidFile 接管', { timeout: 30_000 }, () => {
     expect(inst.startupState).toBe('unknown');
     inst._ingestLogText('[12:00:00] [Server thread/INFO]: Done (2.345s)! For help, type "help"');
     expect(inst.startupState).toBe('unknown');
-    expect(events).toContainEqual({ event: 'started', startupState: 'unknown' });
-    expect(events.some((e) => e.event === 'ready')).toBe(false);
+    expect(events).toEqual([
+      {
+        status: 'running',
+        isRunning: true,
+        startupState: 'unknown',
+        players: [],
+        tps: null,
+        msmpPush: false,
+      },
+    ]);
     inst._stopAdoptWatchdog();
     inst._stopAdoptedLogTail();
     inst._stopStatsCollection();
+  });
+
+  it('接管恢复世界基线、MSMP 与定时档案；看门狗确认退出后不再采集或重连', async () => {
+    vi.useFakeTimers();
+    const inst = new MCServerInstance({
+      id: 'adopt-observers',
+      name: 'adopt-observers',
+      serverPath: path.join(tmpBase, 'adopt-observers'),
+    });
+    const since = Date.now() - 120_000;
+    const bound = { text: 'Json-RPC Management connection listening on localhost:25585' };
+    inst.logBuffer = [bound];
+    inst._readPidFile = () => 12345;
+    inst._isPidAlive = vi.fn(() => true);
+    inst._procStartTimeMs = () => since;
+    inst._readWeatherFromLevelDat = () => 'rain';
+    inst._worldTime = 12000;
+    inst._worldDay = 5;
+    inst._weather = 'clear';
+    inst._collectStats = vi.fn();
+    inst._collectWorldState = vi.fn(async () => {});
+    inst._collectPlayerStats = vi.fn(async () => {});
+    inst._collectMspt = vi.fn(async () => {});
+    inst._reconcilePlayers = vi.fn(async () => {});
+    inst._savePlayerData = vi.fn();
+    inst._msmpNotifConnect = vi.fn(() => inst._msmpNotifScheduleReconnect());
+    const steve = { name: 'Steve' };
+
+    inst.adoptFromPidFile();
+    inst.adoptFromPidFile();
+    inst.players.set(steve.name, steve);
+    expect.soft(inst.startTime).toBe(since);
+    expect.soft(inst.logBuffer).toEqual([bound]);
+    expect.soft([inst._worldTime, inst._worldDay, inst._weather]).toEqual([null, null, 'rain']);
+    expect.soft(inst._msmpNotifConnect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect.soft(inst._savePlayerData.mock.calls).toEqual([['Steve', steve]]);
+    expect.soft(inst._msmpNotifConnect.mock.calls.length).toBeGreaterThan(1);
+
+    inst._isPidAlive.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(inst.players.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   // 下面三条验证的是 /proc 身份核对：_isPidAlive 在 win32 上直接 return true

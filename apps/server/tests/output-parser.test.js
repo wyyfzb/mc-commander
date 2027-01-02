@@ -48,6 +48,7 @@ function makeBareInstance() {
   inst.process = {};
   inst.id = 'fixture';
   inst.serverPath = fs.mkdtempSync(path.join(tmpBase, 'inst-'));
+  inst.properties = {};
   inst.players = new Map();
   inst.playerEvents = new Map();
   inst._pendingIps = new Map();

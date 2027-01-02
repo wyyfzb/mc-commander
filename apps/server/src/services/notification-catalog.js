@@ -347,6 +347,8 @@ export function gameTitle(game) {
     case 'leave':
       return `${name} ${game.source === 'sample' ? '已不在在线名单中' : '离开了游戏'}`;
     case 'death':
+      if (game.source === 'sample')
+        return `${name} 的在线统计新增 ${game.count} 次死亡（具体时间未知）`;
       return game.source === 'save'
         ? `${name} 的存档补录了 ${game.count} 次死亡（具体时间未知）`
         : `${name} ${game.cause || '死亡'}`;
@@ -362,8 +364,13 @@ export function gameTitle(game) {
       return `${name} 的维度变化：${dimensionName(game.from)} → ${dimensionName(game.to)}`;
     case 'nameList':
       return `${LISTS[game.list]}${game.action === 'added' ? '新增' : '移除'}${game.target ? '：' + game.target : '一项'}`;
-    case 'gamerule':
-      return `游戏规则「${RULES[game.key.replace(/^minecraft:/, '')] ?? game.key}」设为${game.value === true ? '开启' : game.value === false ? '关闭' : game.value}`;
+    case 'gamerule': {
+      const key = game.key
+        .replace(/^minecraft:/, '')
+        .replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+      const label = Object.hasOwn(RULES, key) ? RULES[key] : game.key;
+      return `游戏规则「${label}」设为${game.value === true ? '开启' : game.value === false ? '关闭' : game.value}`;
+    }
     case 'weatherChange':
       return `天气变为${WEATHER_ZH[game.weather]}`;
     default:

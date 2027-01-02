@@ -21,6 +21,7 @@ import { useConnectionStore } from '@/stores/connection'
 import { useServerStore } from '@/stores/server'
 import { useUiStore } from '@/stores/ui'
 import { CommandPalette } from '@/layouts/command-palette'
+import { queryKeys } from '@/api/queries'
 
 const server = setupServer(...handlers)
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
@@ -30,8 +31,7 @@ afterEach(() => {
 })
 afterAll(() => server.close())
 
-function renderPalette() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderPalette(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const router = createMemoryRouter(
     [
       {
@@ -286,6 +286,19 @@ describe('CommandPalette 操作辅助', () => {
       lastStatusEvent: null,
       phase: {},
     })
+  })
+
+  it('关闭时不订阅当前服名单，打开才查询，关闭后不因聊天而重取', async () => {
+    const qc = new QueryClient()
+    const user = userEvent.setup()
+    renderPalette(qc)
+    const roster = { queryKey: queryKeys.players('demo'), exact: true }
+    expect(qc.isFetching(roster)).toBe(0)
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByRole('option', { name: 'Alex' })).toBeVisible()
+    await user.keyboard('{Escape}')
+    await act(() => qc.invalidateQueries(roster))
+    expect(qc.getQueryState(roster.queryKey)?.isInvalidated).toBe(true)
   })
 
   it('Ctrl+K 只展示 50 名玩家，搜索覆盖全名单，回车打开同前缀中的精确匹配', async () => {

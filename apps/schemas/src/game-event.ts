@@ -35,7 +35,7 @@ export const gameEventSchema = z.discriminatedUnion('type', [
     }),
     z.object({
       type: z.literal('death'),
-      source: z.literal('save'),
+      source: z.enum(['save', 'sample']),
       ...player,
       count: z.number().int().positive(),
     }),

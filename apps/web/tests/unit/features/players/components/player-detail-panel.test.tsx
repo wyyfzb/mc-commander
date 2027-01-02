@@ -1,18 +1,7 @@
-/**
- * PlayerDetailPanel 回退详情端点的失败态（回归锁）。
- *
- * 缺口由来：面板头部只有「批量 / 有 effectivePlayer / 加载中…」三分支，
- * 而「回退详情请求失败」与「还在加载」共用同一条路径 ⇒ 端点持续故障时用户看到的是
- * 永久「加载中…」，且所有 Tab 因 effectivePlayer 为 null 而静默不渲染。
- * 断言重点是**三态可分**：失败给错误态 + 重试，加载给骨架文案，成功给玩家信息。
- *
- * 用 MSW 造真实错误响应（而非 mock 掉 usePlayerDetails）：被测的正是
- * 「查询失败如何映射到相位」这条链路，把查询本身替换掉就等于把被测对象换成桩。
- * 数据全部虚构。
- */
+/** 名单承担身份与批量操作；单人的完整详情独立加载、失败与恢复。 */
 import type { ComponentProps } from 'react'
 import { describe, expect, it, beforeAll, afterAll, afterEach, beforeEach, vi } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { setupServer } from 'msw/node'
@@ -21,12 +10,23 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { PlayerDetailPanel } from '@/features/players/components/player-detail-panel'
 import { usePlayersUiStore } from '@/features/players/store'
 import { useConnectionStore } from '@/stores/connection'
+import { useServerStore } from '@/stores/server'
 import type { Player } from '@/api/types'
 import { queryKeys } from '@/api/queries'
 
-const server = setupServer()
-
 const DETAIL_URL = '*/api/v1/instances/*/players/:name/details'
+function ok(data: unknown) {
+  return HttpResponse.json({
+    status: 'ok',
+    code: 0,
+    message: 'Success',
+    data,
+    timestamp: new Date().toISOString(),
+  })
+}
+
+let rosterPlayer: Player | null
+const server = setupServer(http.get(DETAIL_URL, () => ok(rosterPlayer)))
 
 /** 虚构玩家（无真实服务器信息） */
 function makePlayer(overrides: Partial<Player> = {}): Player {
@@ -52,6 +52,9 @@ function makePlayer(overrides: Partial<Player> = {}): Player {
     xpLevel: null,
     spawnPoint: null,
     respawnPoint: null,
+    respawnKnown: false,
+    sessionId: overrides.isOnline ? `session-${overrides.name ?? 'Steve'}` : null,
+    statsVersion: 0,
     position: null,
     gameMode: null,
     dimension: null,
@@ -87,7 +90,7 @@ function renderPanel(
   overrides: Partial<ComponentProps<typeof PlayerDetailPanel>> = {},
 ) {
   const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 0, gcTime: 0 } },
+    defaultOptions: { queries: { retry: false, staleTime: 0, gcTime: Infinity } },
   })
   // 徽章等同步用例会立即卸载面板，封禁记录使用已就绪的空清单，避免无关请求跨用例取消。
   qc.setQueryDefaults([...queryKeys.players('e2e-demo'), 'bans'], {
@@ -114,8 +117,17 @@ function renderPanel(
       </TooltipProvider>
     </QueryClientProvider>
   )
+  rosterPlayer = player
+  if (player) qc.setQueryData(queryKeys.players('e2e-demo'), [player])
   const view = render(makePanel(player))
-  return { qc, rerender: (target: Player) => view.rerender(makePanel(target)) }
+  return {
+    qc,
+    rerender: (target: Player) => {
+      rosterPlayer = target
+      qc.setQueryData(queryKeys.players('e2e-demo'), [target])
+      view.rerender(makePanel(target))
+    },
+  }
 }
 
 beforeAll(() => server.listen({ onUnhandledFrame: 'bypass' }))
@@ -133,6 +145,128 @@ beforeEach(() => {
 })
 
 describe('PlayerDetailPanel 身份与操作路径', () => {
+  it('名单命中也按目标取详情：保留身份、加载与失败可分，重试只查该玩家的离线快照', async () => {
+    const user = userEvent.setup()
+    const player = makePlayer()
+    const names: string[] = []
+    const retryList = vi.fn()
+    let resolve!: () => void
+    const gate = new Promise<void>((done) => {
+      resolve = done
+    })
+    server.use(
+      http.get(DETAIL_URL, async ({ params }) => {
+        names.push(String(params.name))
+        await gate
+        if (names.length === 1) return HttpResponse.error()
+        return ok({
+          ...player,
+          inventory: {
+            source: 'snapshot',
+            partial: false,
+            quickbar: [],
+            main: [],
+            enderChest: [],
+            equipment: {
+              helmet: null,
+              chestplate: null,
+              leggings: null,
+              boots: null,
+              offhand: null,
+            },
+          },
+        })
+      }),
+    )
+    usePlayersUiStore.getState().setDetailTab('inventory')
+    renderPanel(player, { onRetryPlayers: retryList })
+    expect(screen.getByText('Steve')).toBeVisible()
+    expect(screen.getByText('加载中…')).toBeVisible()
+    resolve()
+    await user.click(await screen.findByRole('button', { name: '重试玩家详情' }))
+    expect(await screen.findByText(/数据来自上次存档快照/)).toBeVisible()
+    expect(names).toEqual(['Steve', 'Steve'])
+    expect(retryList).not.toHaveBeenCalled()
+  })
+
+  it('同名重连立即隔离旧背包，错误会话响应不可当作新详情', async () => {
+    const old = { ...makePlayer({ isOnline: true }), sessionId: 'a' }
+    const current = { ...old, sessionId: 'b' }
+    let response = old
+    server.use(http.get(DETAIL_URL, () => ok({ ...response, inventoryIssue: 'truncated' })))
+    usePlayersUiStore.getState().setDetailTab('inventory')
+    const { rerender } = renderPanel(old)
+    expect(await screen.findByText('物品栏响应被截断')).toBeVisible()
+    rerender(current)
+    expect(screen.queryByText('物品栏响应被截断')).not.toBeInTheDocument()
+    const retry = await screen.findByRole('button', { name: '重试玩家详情' })
+    response = current
+    await userEvent.setup().click(retry)
+    expect(await screen.findByText('物品栏响应被截断')).toBeVisible()
+  })
+
+  it('名单与详情发生会话冲突时重新核验名单，不把身份变化误报为网络故障', async () => {
+    const current = makePlayer({ isOnline: true, sessionId: 'current' })
+    server.use(http.get(DETAIL_URL, () => ok({ ...current, sessionId: 'next' })))
+    const { qc } = renderPanel(current)
+    expect(await screen.findByText(/玩家在线状态已变化/)).toBeVisible()
+    expect(qc.getQueryState(queryKeys.players('e2e-demo'))?.isInvalidated).toBe(true)
+  })
+
+  it('单人的在线背包刷新失败时不再标记为实时读取，可重试恢复', async () => {
+    const player = makePlayer({
+      isOnline: true,
+      inventory: {
+        source: 'realtime',
+        partial: false,
+        quickbar: [],
+        main: [],
+        enderChest: [],
+        equipment: { helmet: null, chestplate: null, leggings: null, boots: null, offhand: null },
+      },
+    })
+    usePlayersUiStore.getState().setDetailTab('inventory')
+    const { qc } = renderPanel(player)
+    await screen.findByText('实时读取')
+    server.use(http.get(DETAIL_URL, () => HttpResponse.error(), { once: true }))
+    await act(() =>
+      qc.invalidateQueries({ queryKey: [...queryKeys.players('e2e-demo'), 'details'] }),
+    )
+    const retry = await screen.findByRole('button', { name: '重试玩家详情' })
+    expect(screen.queryByText('实时读取')).not.toBeInTheDocument()
+    await userEvent.setup().click(retry)
+    expect(await screen.findByText('实时读取')).toBeInTheDocument()
+  })
+
+  it('单人复活点查询失败只重读详情，查明后按实际坐标传送', async () => {
+    const user = userEvent.setup()
+    const onAction = vi.fn().mockResolvedValue(undefined)
+    useServerStore.setState({ instanceId: 'e2e-demo' })
+    const player = makePlayer({ isOnline: true, spawnPoint: { x: 20, y: 65, z: 4 } })
+    let attempts = 0
+    server.use(
+      http.get(DETAIL_URL, () =>
+        ok(
+          ++attempts === 1
+            ? player
+            : {
+                ...player,
+                respawnKnown: true,
+                respawnPoint: { x: 82, y: 67, z: 13, dimension: 'minecraft:overworld' },
+              },
+        ),
+      ),
+      http.get('*/api/v1/instances/:id/players', () => ok([player])),
+    )
+    usePlayersUiStore.getState().openPlayerDetail('Steve', 'teleport')
+    renderPanel(player, { onAction, isRconConnected: true, commandWriteDisabledReason: undefined })
+    await user.click(await screen.findByRole('button', { name: '重试读取复活点' }))
+    await user.click(await screen.findByRole('button', { name: /个人复活点.*82, 67, 13/ }))
+    await waitFor(() =>
+      expect(onAction.mock.calls).toEqual([[{ kind: 'command', command: 'tp Steve 82 67 13' }]]),
+    )
+  })
+
   it('身份、服名、模式常显，完整 UUID 按需核对', async () => {
     const user = userEvent.setup()
     const player = makePlayer({ isOnline: true, gameMode: 'survival' })
@@ -294,10 +428,7 @@ describe('PlayerDetailPanel 回退详情端点失败', () => {
     expect(screen.queryByText(/加载失败：/)).not.toBeInTheDocument()
   })
 
-  it('列表已给出玩家时，详情端点故障不得遮住内容（回退查询此时根本不启用）', async () => {
-    // 列表命中时 player prop 非 null ⇒ 回退查询 enabled=false（playerName 为 null）。
-    // 未取过的 disabled query 相位是 loading 而非 failed，所以错误态不该出现——
-    // 若把它判成 failed，列表已提供玩家的正常场景会被整块错误态盖住
+  it('名单命中时详情故障保留身份，给出单独重试入口', async () => {
     server.use(
       http.get(DETAIL_URL, () =>
         HttpResponse.json(
@@ -314,6 +445,7 @@ describe('PlayerDetailPanel 回退详情端点失败', () => {
     renderPanel(makePlayer({ name: 'Steve' }))
 
     expect(await screen.findByText('Steve')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '重试玩家详情' })).toBeEnabled()
     expect(screen.queryByText(/加载失败：/)).not.toBeInTheDocument()
     expect(screen.queryByText('详情加载失败')).not.toBeInTheDocument()
   })

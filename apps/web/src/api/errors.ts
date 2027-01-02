@@ -52,6 +52,7 @@ export const ErrorCode = {
   INSTANCE_NOT_FOUND: 40401,
   INSTANCE_NOT_RUNNING: 40002,
   INSTANCE_STARTING: 40922,
+  PLAYER_SESSION_CHANGED: 40927,
   INSTANCE_STOP_UNCONFIRMED: 40923,
   INSTANCE_RUNNING: 40003,
   /** 上一代存档回退：level.dat_old 不存在（服务端至少保存过两次后才会留下） */
@@ -171,6 +172,7 @@ const LOCALIZED_MESSAGES: Partial<Record<ErrorCodeValue, string>> = {
   [ErrorCode.INSTANCE_NOT_FOUND]: '服务器不存在',
   [ErrorCode.INSTANCE_NOT_RUNNING]: '服务器未在运行',
   [ErrorCode.INSTANCE_STARTING]: '服务器正在启动，请等待就绪',
+  [ErrorCode.PLAYER_SESSION_CHANGED]: '玩家在线状态已变化，请刷新后重试',
   [ErrorCode.INSTANCE_STOP_UNCONFIRMED]: '未确认进程已退出，请检查服务器日志',
   [ErrorCode.INSTANCE_RUNNING]: '服务器正在运行',
   [ErrorCode.WORLD_LEVEL_DAT_OLD_MISSING]: '没有可回退的上一代存档（level.dat_old 不存在）',

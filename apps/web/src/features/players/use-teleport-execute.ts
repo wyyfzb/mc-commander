@@ -8,10 +8,18 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { getFriendlyErrorText } from '@/api/errors'
 import { buildSetWorldSpawnCommand, type TeleportPoint } from '@/lib/mc-teleport'
-import { formatBatchSummary, formatFailureDetails, runBatchForTargets } from '@/lib/mc-batch'
+import {
+  batchToastVariant,
+  formatBatchSummary,
+  formatFailureDetails,
+  runBatchForTargets,
+} from '@/lib/mc-batch'
 import { copyText } from '@/lib/clipboard'
 import type { Player } from '@/api/types'
 import type { PlayerActionRequest } from './mutations'
+
+/** 本地核验未通过时命令尚未下发，不能归类为服务端或网络回执。 */
+export class TeleportCheckError extends Error {}
 
 interface UseTeleportExecuteParams {
   /** 单个模式目标玩家；批量模式为 null */
@@ -37,31 +45,31 @@ export function useTeleportExecute({
    */
   const execute = async (
     label: string,
-    buildCommand: (name: string) => string,
+    buildCommand: (name: string) => string | Promise<string>,
     successText?: string,
   ) => {
     setRunning(true)
     try {
       if (!isBatchMode && player !== null) {
-        await onAction({ kind: 'command', command: buildCommand(player.name) })
+        await onAction({ kind: 'command', command: await buildCommand(player.name) })
         toast.success(successText ?? `${label}完成`)
       } else {
         const result = await runBatchForTargets({
           targets: batchTargets.map((t) => ({ name: t.name, isOnline: t.isOnline })),
           requireOnline: true,
           execute: async (t) => {
-            await onAction({ kind: 'command', command: buildCommand(t.name) })
+            await onAction({ kind: 'command', command: await buildCommand(t.name) })
           },
         })
         const summary = formatBatchSummary(label, result)
         // 逐名失败原因不能只报计数（与批量条同口径）：无失败时返回 undefined，成功态不多出节点
         const description = formatFailureDetails(result)
-        if (result.allOffline) toast.warning(summary)
-        else if (description) toast.success(summary, { description })
-        else toast.success(summary)
+        toast[batchToastVariant(result)](summary, description ? { description } : undefined)
       }
     } catch (e) {
-      toast.error(`传送失败：${getFriendlyErrorText(e)}`)
+      toast.error(
+        e instanceof TeleportCheckError ? e.message : `传送失败：${getFriendlyErrorText(e)}`,
+      )
     } finally {
       setRunning(false)
     }

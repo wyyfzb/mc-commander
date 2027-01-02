@@ -23,6 +23,7 @@ export const ErrorCodes = {
   INSTANCE_NOT_FOUND: { code: 40401, message: 'Instance not found', status: 404 },
   INSTANCE_NOT_RUNNING: { code: 40002, message: 'Instance is not running', status: 400 },
   INSTANCE_STARTING: { code: 40922, message: '服务器正在启动，请等待就绪', status: 409 },
+  PLAYER_SESSION_CHANGED: { code: 40927, message: '玩家在线状态已变化，请刷新后重试', status: 409 },
   INSTANCE_STOP_UNCONFIRMED: {
     code: 40923,
     message: '未确认进程已退出，请检查实例日志',

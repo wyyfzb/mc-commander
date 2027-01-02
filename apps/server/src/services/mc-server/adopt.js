@@ -163,8 +163,7 @@ export function _findInstancePidByProc() {
 }
 
 /**
- * 尝试接管孤儿进程。成功：恢复运行态（isRunning/startTime/统计/日志续读/看门狗）并广播
- * started；找不到活进程：清理残留返回 false。
+ * 接管只证实进程存活，广播状态快照，不推断启动或就绪事件。
  * 不改变 autoStart 数据——接管实例 autoStart 标记保持原值。
  */
 export function adoptFromPidFile() {
@@ -181,18 +180,14 @@ export function adoptFromPidFile() {
   this.adopted = true;
   this.adoptedPid = pid;
   this.process = null;
-  this._startupReady = false;
-  this.isRunning = true;
-  // 启动时刻取进程自己的（不是接管时刻）：uptime 才与真实运行时长一致
-  this.startTime = this._procStartTimeMs(pid) || Date.now();
   this._manualStop = false;
+  this._initializeRuntimeState(this._procStartTimeMs(pid) ?? Date.now());
   // 日志续读：stdout 管道不可重连，改读 latest.log 尾部（构造期已回填当次运行
   // 日志，故续读从文件末尾起），接管对用户无感——终端不注入任何提示行
   this._startAdoptedLogTail();
-  this._startStatsCollection();
   this._startAdoptWatchdog();
   logger.info(`[${this.id}] Adopted orphan server process (pid ${pid})`);
-  this.emit('status', { event: 'started', startupState: 'unknown' });
+  this._emitPushChannelState();
   return true;
 }
 
@@ -210,6 +205,7 @@ export function _startAdoptWatchdog(intervalMs = ADOPT_WATCHDOG_INTERVAL_MS) {
     if (this._isPidAlive(this.adoptedPid)) return;
 
     this._stopAdoptWatchdog();
+    this._pollAdoptedLogTail();
     const uptimeSeconds = this.startTime ? Math.floor((Date.now() - this.startTime) / 1000) : null;
     this.isRunning = false;
     this.adopted = false;
@@ -222,6 +218,7 @@ export function _startAdoptWatchdog(intervalMs = ADOPT_WATCHDOG_INTERVAL_MS) {
     this._worldSizeDirty = true;
     for (const name of [...this.players.keys()]) this._handlePlayerLeave(name);
     this.players.clear();
+    this._runLevelName = null;
     if (uptimeSeconds != null) {
       try {
         InstanceModel.addUptime(this.id, uptimeSeconds);

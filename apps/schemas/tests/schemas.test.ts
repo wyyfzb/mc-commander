@@ -111,6 +111,9 @@ describe('schemas 基础校验', () => {
       name: 'Steve',
       uuid: '00000000-0000-0000-0000-000000000001',
       isOnline: true,
+      sessionId: 'visit-steve',
+      statsVersion: 1,
+      respawnKnown: true,
       ip: '1.2.3.4',
       joinTime: 1704067200000,
       onlineTime: 3600,
@@ -181,6 +184,9 @@ describe('schemas 基础校验', () => {
       name: 'Alex',
       uuid: '00000000-0000-0000-0000-000000000002',
       isOnline: false,
+      sessionId: null,
+      statsVersion: 0,
+      respawnKnown: false,
       ip: '',
       joinTime: null,
       onlineTime: 0,
@@ -284,6 +290,53 @@ describe('schemas 基础校验', () => {
     }
     const pong = wsMessageSchema.parse({ type: 'pong' })
     expect(pong.type).toBe('pong')
+  })
+
+  it('规则是可读回的增量状态，保留游戏原键、布尔值和整数', () => {
+    const rule = WS_PAYLOAD_SCHEMAS.gameruleChanged
+    const values = [
+      { key: 'doWeatherCycle', value: false },
+      { key: 'minecraft:random_tick_speed', value: 0 },
+      { key: 'minecraft:pvp', value: 'true' },
+      { key: 'bad key', value: 1 },
+    ]
+    expect([
+      WS_EVENT_KINDS.gameruleChanged,
+      WS_STATE_RECOVERY.gameruleChanged,
+      values.map((v) => rule?.safeParse(v).data),
+    ]).toEqual(['state', 'readback', [values[0], values[1], undefined, undefined]])
+  })
+
+  it('断线补齐帧保留重放标记，在线核验的死亡差额只有正整数次数', () => {
+    const msg = { type: 'statusEvent', replayed: true }
+    const sample = { name: 'Steve', source: 'sample', count: 2 }
+    const schema = WS_PAYLOAD_SCHEMAS.playerDeath
+    expect([
+      wsMessageSchema.parse(msg),
+      schema.safeParse(sample).data,
+      schema.safeParse({ ...sample, count: 0 }).success,
+    ]).toEqual([msg, sample, false])
+  })
+
+  it('玩家读数必须带会话与采样版本，缺测维度与模式不能被丢弃', () => {
+    const player = {
+      name: 'Steve',
+      sessionId: 'visit-a',
+      statsVersion: 1,
+      dimension: null,
+      gameMode: null,
+      health: 20,
+      armor: 0,
+      position: null,
+      isSleeping: false,
+    }
+    const parse = (data: unknown) =>
+      WS_PAYLOAD_SCHEMAS.playerStatsUpdate.safeParse({ players: [data] }).data
+    expect([
+      parse(player),
+      parse({ ...player, sessionId: '' }),
+      parse({ ...player, statsVersion: -1 }),
+    ]).toEqual([{ players: [player] }, undefined, undefined])
   })
 
   it('游戏订阅允许空选和全选，拒绝重复项与未知事件', () => {
@@ -423,6 +476,8 @@ describe('schemas 基础校验', () => {
       onlineMode: true,
       lastSave: '2026-01-01T00:00:00.000Z',
       gameDays: 42,
+      difficultySource: 'live',
+      gameModeSource: 'save',
       dimensions: [],
     })
     expect(w.seed).toBe('12345')

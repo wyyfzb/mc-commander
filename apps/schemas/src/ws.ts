@@ -3,6 +3,12 @@ import { deployProgressSchema, upgradeStageSchema } from './deploy'
 import { systemStatsSchema } from './system'
 import { scheduledTaskTypeSchema } from './task'
 import { instanceStartupStateSchema } from './instance'
+import {
+  playerDimensionSchema,
+  playerGameModeSchema,
+  playerPositionSchema,
+  weatherTypeSchema,
+} from './player'
 import { wsNotificationsChangedPayloadSchema } from './notification'
 
 export const WS_EVENT_TYPES = [
@@ -11,6 +17,7 @@ export const WS_EVENT_TYPES = [
   'statusEvent',
   'performanceUpdate',
   'weatherUpdate',
+  'gameruleChanged',
   'worldUpgrade',
   'playerStatsUpdate',
   // MSMP 推送的官方名单变化（白名单/管理员/封禁/IP 封禁）：面板外的 /op、/whitelist、/ban
@@ -61,6 +68,7 @@ export const wsMessageSchema = z.object({
   type: z.union([wsEventTypeSchema, z.literal('pong'), z.literal('auth')]),
   ok: z.boolean().optional(),
   eventId: z.number().optional(),
+  replayed: z.literal(true).optional(),
   instanceId: z.string().optional(),
   data: z.unknown().optional(),
   timestamp: z.number().optional(),
@@ -155,9 +163,13 @@ export const wsNameListChangedPayloadSchema = z.object({
   target: z.string(),
 })
 
-/** 死亡公告按人即时转发；存档差额只有次数，不包含推测的死因。 */
+/** 在线计数与存档只能证明差额，死因来自公告。 */
 export const wsPlayerDeathPayloadSchema = z.union([
-  z.object({ name: z.string(), source: z.literal('save'), count: z.number().int().positive() }),
+  z.object({
+    name: z.string(),
+    source: z.enum(['save', 'sample']),
+    count: z.number().int().positive(),
+  }),
   z.object({
     name: z.string(),
     source: z.literal('log').optional(),
@@ -205,7 +217,12 @@ export const wsAchievementPayloadSchema = z.object({
 })
 
 export const wsWeatherPayloadSchema = z.object({
-  weather: z.enum(['clear', 'rain', 'thunder']),
+  weather: weatherTypeSchema,
+})
+
+export const wsGameruleChangedPayloadSchema = z.object({
+  key: z.string().regex(/^(?:[A-Za-z_][A-Za-z_0-9]*|[a-z0-9_.-]+:[a-z0-9_./-]+)$/),
+  value: z.union([z.boolean(), z.number().int()]),
 })
 
 /**
@@ -290,17 +307,18 @@ export const wsErrorPayloadSchema = z.object({
   message: z.string(),
 })
 
-/**
- * 在线玩家实时读数（`playerStatsUpdate`）：RCON 每 5s 采集一次血量/护甲/坐标/入睡状态。
- * 四项都可能取不到（单条 RCON 查询失败按 null 保留，不让整批丢失）。
- */
+/** 版本只在同一在线会话内可比；单字段缺测不丢整批。 */
 export const wsPlayerStatsPayloadSchema = z.object({
   players: z.array(
     z.object({
       name: z.string(),
+      sessionId: z.string().min(1),
+      statsVersion: z.number().int().positive(),
+      dimension: playerDimensionSchema.nullable(),
+      gameMode: playerGameModeSchema.nullable(),
       health: z.number().nullable(),
       armor: z.number().nullable(),
-      position: z.object({ x: z.number(), y: z.number(), z: z.number() }).nullable(),
+      position: playerPositionSchema.nullable(),
       isSleeping: z.boolean().nullable(),
     }),
   ),
@@ -403,11 +421,12 @@ export type WsEventKind = 'state' | 'event'
  * `state` 类事件的自愈路径（判据：晚订阅者在有限时间内能拿到当前值）：
  * - `snapshot`：服务端保留在途值，订阅/登记时补发
  * - `poll`：前端按 REST 轮询权威状态
+ * - `readback`：首次订阅或断线恢复时按需读回，在线只应用增量
  * - `cadence`：该通道由周期性采集驱动，等一个周期即自愈
  * - `none`：**已知缺口**——读代码确认没有上述任一路径。列在这里是为了让缺口可见，
  *   而不是留在「以为它会自己好」的状态
  */
-export type WsStateRecovery = 'snapshot' | 'poll' | 'cadence' | 'none'
+export type WsStateRecovery = 'snapshot' | 'poll' | 'readback' | 'cadence' | 'none'
 
 export const WS_EVENT_KINDS: Readonly<Record<WsEventType, WsEventKind>> = {
   // ── state：此刻的状态 ──
@@ -417,6 +436,7 @@ export const WS_EVENT_KINDS: Readonly<Record<WsEventType, WsEventKind>> = {
   statusEvent: 'event',
   performanceUpdate: 'state',
   weatherUpdate: 'state',
+  gameruleChanged: 'state',
   worldUpgrade: 'state',
   playerStatsUpdate: 'state',
   backupProgress: 'state',
@@ -469,6 +489,7 @@ export const WS_STATE_RECOVERY: Readonly<Partial<Record<WsEventType, WsStateReco
   backupProgress: 'poll',
   restoreProgress: 'poll',
   systemStatsUpdate: 'cadence',
+  gameruleChanged: 'readback',
   // 以下三条按 `snapshot` 补一份当前值：它们只在**值变化时**推送，值长时间不变时晚订阅者
   // 拿不到当前值。实测这些值本就在实例上缓存着（CPU/内存/世界时间/天气/最近一次玩家读数），
   // 故订阅即补 —— 不额外采集、不落库。
@@ -493,6 +514,7 @@ export const WS_PAYLOAD_SCHEMAS: Readonly<Record<WsEventType, z.ZodTypeAny>> = {
   statusEvent: wsStatusEventPayloadSchema,
   performanceUpdate: wsPerformancePayloadSchema,
   weatherUpdate: wsWeatherPayloadSchema,
+  gameruleChanged: wsGameruleChangedPayloadSchema,
   playerStatsUpdate: wsPlayerStatsPayloadSchema,
   nameListChanged: wsNameListChangedPayloadSchema,
   log: wsLogPayloadSchema,
@@ -560,6 +582,7 @@ export type WsPlayerChatPayload = z.infer<typeof wsPlayerChatPayloadSchema>
 export type WsPlayerSleepPayload = z.infer<typeof wsPlayerSleepPayloadSchema>
 export type WsAchievementPayload = z.infer<typeof wsAchievementPayloadSchema>
 export type WsWeatherPayload = z.infer<typeof wsWeatherPayloadSchema>
+export type WsGameruleChangedPayload = z.infer<typeof wsGameruleChangedPayloadSchema>
 export type WsWorldUpgradePayload = z.infer<typeof wsWorldUpgradePayloadSchema>
 export type WsBackupLifecyclePayload = z.infer<typeof wsBackupLifecyclePayloadSchema>
 export type WsBackupProgressPayload = z.infer<typeof wsBackupProgressPayloadSchema>

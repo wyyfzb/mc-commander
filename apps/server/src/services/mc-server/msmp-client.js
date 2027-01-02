@@ -16,6 +16,7 @@
  */
 
 import { WebSocket } from 'ws';
+import { parseStructuredLogLine, renderStructuredLogLine } from './output-parser.js';
 import { logger } from '../../utils/logger.js';
 
 /** 探测超时：握手 + 一次 `server/status`，回环链路上远快于此 */
@@ -23,13 +24,21 @@ const MSMP_PROBE_TIMEOUT_MS = 2000;
 /** 取数据超时：比探测宽松，避免服务端忙于保存世界时误判不可用 */
 const MSMP_QUERY_TIMEOUT_MS = 3000;
 
-/**
- * 服务端自己播报的绑定行。`management-server-port` 默认 0＝启动时随机分配，
- * 此时面板无从预知端口，只能取服务端播报的实际值。
- * 实测原文：`Starting json RPC server on localhost:25585`。
- */
-const MSMP_BIND_LINE_RE =
-  /(?:Starting json RPC server|Json-RPC Management connection listening) on .*:(\d+)/;
+// 只认主线程给出的完整监听结果；启动意图、聊天、命令文本都不是已绑定端点。
+const BIND_LINE =
+  /^\[\d{2}:\d{2}:\d{2}\] \[(?:main|ServerMain|Server thread)\/INFO\]: Json-RPC Management connection listening on ([^\s]+):(\d+)$/;
+
+export function _observeMsmpBinding(text) {
+  if (!this.isRunning || !text.includes('Json-RPC Management connection listening on ')) return;
+  for (const raw of text.split(/\r?\n/)) {
+    const structured = parseStructuredLogLine(raw);
+    const match = BIND_LINE.exec(structured ? renderStructuredLogLine(structured) : raw);
+    if (!match) continue;
+    const port = Number(match[2]);
+    if (port > 0 && port <= 65535)
+      this._msmpBinding = { host: match[1], port, current: this._currentRunGuard() };
+  }
+}
 
 /**
  * 解析 MSMP 端点，并回报**为什么没有端点**。
@@ -41,8 +50,7 @@ const MSMP_BIND_LINE_RE =
  * 游戏内命令与面板代开流程改写，构造时缓存的那份可能已经过期。端口则**默认是 0**
  * （实测 26.3：`management-server-port=0` 时服务端打印 `Starting json RPC server on
  * localhost:0`，真实端口只出现在紧接着的 `Json-RPC Management connection listening on
- * localhost:41997`，且**不会写回文件**）⇒ 端口只能从播报行取，也**不缓存**（不钉住），
- * 每次按当时的事实重新解析。
+ * localhost:41997`，且**不会写回文件**）。只在同一运行轮次及主机名下复用该端口。
  *
  * @returns {{endpoint: {host: string, port: number, secret: string, tls: boolean} | null,
  *   reason: 'disabled' | 'no-secret' | 'no-port' | null}}
@@ -76,14 +84,16 @@ export function _msmpResolveEndpoint() {
   return this._msmpResolveEndpointResult().endpoint;
 }
 
-/** 从已摄取日志里取 MSMP 实际绑定的端口（仅 `port=0` 随机分配时需要）。 */
+// 终端只保留最后 1000 行；随机端口的有效期取决于进程，而不是日志滚动窗口。
 export function _msmpPortFromLog() {
-  const buffer = this.logBuffer || [];
-  for (let i = buffer.length - 1; i >= 0; i--) {
-    const match = MSMP_BIND_LINE_RE.exec(buffer[i].text);
-    if (match) return Number.parseInt(match[1], 10);
+  if (!this.isRunning) return null;
+  if (!this._msmpBinding?.current() && this.adopted) {
+    const header = this._readAdoptedStartup();
+    if (header) this._observeMsmpBinding(header);
   }
-  return null;
+  const binding = this._msmpBinding;
+  const host = this.properties?.['management-server-host'] || 'localhost';
+  return binding?.current() && binding.host === host ? binding.port : null;
 }
 
 /**

@@ -53,7 +53,7 @@ import {
   _collectMspt,
   _collectWorldState,
   _queryWorldTime,
-  _queryWorldDay,
+  _queryGameTime,
   _collectPlayerStats,
 } from '../src/services/mc-server/stats-collector.js';
 import { MCServerInstance } from '../src/services/mc_server.js';
@@ -155,7 +155,7 @@ describe('采集域模块 require 复用语义', () => {
       '_collectMspt',
       '_collectWorldState',
       '_queryWorldTime',
-      '_queryWorldDay',
+      '_queryGameTime',
       '_collectPlayerStats',
     ]) {
       expect(typeof inst[m]).toBe('function');
@@ -752,7 +752,7 @@ describe('_collectMspt：tick query 主路径与 TPS 回退（真实 isRconConne
   });
 });
 
-describe('_queryWorldTime / _queryWorldDay：昼夜时刻与世界年龄分别取数', () => {
+describe('_queryWorldTime / _queryGameTime：昼夜时刻与世界年龄分别取数', () => {
   it('MC 26.2+ timeline 命中：minecraft:day 提供时间 + gametime 推算天数', async () => {
     const inst = makeBareInstance();
     stubRconSend(inst, (cmd) => {
@@ -760,7 +760,7 @@ describe('_queryWorldTime / _queryWorldDay：昼夜时刻与世界年龄分别�
       if (cmd === 'time query gametime') return 'Time query gametime is at 130000 tick(s)';
       return 'unexpected';
     });
-    await expect(inst._queryWorldTime()).resolves.toEqual({ time: 13000, day: 5 });
+    await expect(inst._queryWorldTime()).resolves.toEqual({ time: 13000, gameTime: 130000 });
     expect(inst._rconSend).toHaveBeenCalledTimes(2);
   });
 
@@ -772,13 +772,13 @@ describe('_queryWorldTime / _queryWorldDay：昼夜时刻与世界年龄分别�
       if (cmd === 'time query gametime') return 'garbage response';
       return 'unexpected';
     });
-    await expect(inst._queryWorldTime()).resolves.toEqual({ time: 6500, day: null });
+    await expect(inst._queryWorldTime()).resolves.toEqual({ time: 6500, gameTime: null });
   });
 
   it('命令错误中的位置数字不是世界天数', async () => {
     const inst = makeBareInstance();
     stubRconSend(inst, () => 'Unknown or incomplete command, see below for error at position 5');
-    await expect(inst._queryWorldDay()).resolves.toBeNull();
+    await expect(inst._queryGameTime()).resolves.toBeNull();
   });
 
   it('昼夜时间未知时，gametime 只能提供世界天数', async () => {
@@ -787,29 +787,246 @@ describe('_queryWorldTime / _queryWorldDay：昼夜时刻与世界年龄分别�
       if (cmd === 'time query gametime') return 'Time query gametime is at 55000 tick(s)';
       return 'no match';
     });
-    await expect(inst._queryWorldTime()).resolves.toEqual({ time: null, day: 2 });
+    await expect(inst._queryWorldTime()).resolves.toEqual({ time: null, gameTime: 55000 });
   });
 
-  it('两个读数均缺失时返回 null；_queryWorldDay 独立调用解析 gametime 天数', async () => {
+  it('两个读数均缺失时返回 null；_queryGameTime 独立调用解析 gametime 原始刻数', async () => {
     const inst = makeBareInstance();
     stubRconSend(inst, () => 'nothing matches');
     await expect(inst._queryWorldTime()).resolves.toBeNull();
-    await expect(inst._queryWorldDay()).resolves.toBeNull();
+    await expect(inst._queryGameTime()).resolves.toBeNull();
     const inst2 = makeBareInstance();
     stubRconSend(inst2, (cmd) => {
       if (cmd === 'time query gametime') return 'The time is 24000';
       return 'no';
     });
-    await expect(inst2._queryWorldDay()).resolves.toBe(1);
+    await expect(inst2._queryGameTime()).resolves.toBe(24000);
     const inst3 = makeBareInstance();
     stubRconSend(inst3, async () => {
       throw new Error('rcon down');
     });
-    await expect(inst3._queryWorldDay()).resolves.toBeNull();
+    await expect(inst3._queryGameTime()).resolves.toBeNull();
   });
 });
 
 describe('_collectWorldState：时间/天气聚合与事件广播', () => {
+  it('level-name 待重启时天气和死亡仍属于本轮启动的世界', () => {
+    const inst = makeBareInstance();
+    inst._startStatsCollection = vi.fn();
+    inst._msmpNotifStart = vi.fn();
+    inst.properties = { 'level-name': 'world' };
+    writeWeatherDat(inst, 1, 0);
+    const pathA = path.join(inst.serverPath, 'world', 'stats');
+    fs.mkdirSync(pathA, { recursive: true });
+    fs.writeFileSync(
+      path.join(pathA, 'demo.json'),
+      JSON.stringify({ stats: { 'minecraft:custom': { 'minecraft:deaths': 4 } } }),
+    );
+    inst._initializeRuntimeState();
+    inst.properties = { 'level-name': 'pending' };
+    const results = [
+      inst._readWeatherFromLevelDat(),
+      inst._loadPlayerRealStats('Steve', 'demo')?.deaths,
+    ];
+    inst.isRunning = false;
+    clearInterval(inst._saveTimer);
+    inst._initializeRuntimeState();
+    clearInterval(inst._saveTimer);
+    expect([...results, inst._getSafeLevelName()]).toEqual(['rain', 4, 'pending']);
+  });
+
+  it.each([
+    [0, 0, 'clear'],
+    [0, 1, 'clear'],
+    [1, 0, 'rain'],
+    [1, 1, 'thunder'],
+    [2, 1, null],
+    [1, -1, null],
+  ])('降雨 %i、雷暴 %i：只有两标志有效且同时开启才是雷暴', (rain, thunder, value) => {
+    const inst = makeBareInstance();
+    writeWeatherDat(inst, rain, thunder);
+    expect(inst._readWeatherFromLevelDat()).toBe(value);
+  });
+
+  it('即使两份存档都是晴，新的那份也能校正回执；同一份旧档和损坏的专用档不能覆盖回执', async () => {
+    const inst = makeBareInstance();
+    writeWeatherDat(inst, 0, 0);
+    await inst._collectWorldState();
+    inst._parseOutput('Set the weather to thunder');
+    await inst._collectWorldState();
+    const before = inst._weather;
+    const file = path.join(inst.serverPath, 'world', 'data', 'minecraft', 'weather.dat');
+    const stamp = fs.statSync(file).mtimeMs / 1000;
+    fs.utimesSync(file, stamp + 5, stamp + 5);
+    await inst._collectWorldState();
+    const after = inst._weather;
+    inst._parseOutput('Set the weather to rain');
+    fs.copyFileSync(file, path.join(inst.serverPath, 'world', 'level.dat'));
+    fs.writeFileSync(file, 'incomplete');
+    await inst._collectWorldState();
+    expect([before, after, inst._weather]).toEqual(['thunder', 'clear', 'rain']);
+  });
+
+  function worldProbe(version = '26.3') {
+    const inst = makeBareInstance();
+    inst._startupReady = true;
+    vi.spyOn(inst, 'isRconConnected', 'get').mockReturnValue(true);
+    inst._getMcVersion = () => version;
+    const game = { age: 23995, rain: 'Test failed', thunder: 'Test failed' };
+    const events = [];
+    inst.on('weatherUpdate', (e) => events.push(e));
+    stubRconSend(inst, (cmd) => {
+      if (cmd === 'time query gametime') return `The game time is ${game.age} tick(s)`;
+      if (cmd === 'time query minecraft:day') return 'Timeline minecraft:day is at 13000 tick(s)';
+      if (cmd.startsWith('weather ')) return `Set the weather to ${cmd.split(' ')[1]}`;
+      if (cmd.includes('raining:true')) return game.rain;
+      if (cmd.includes('thundering:true')) return game.thunder;
+      return '';
+    });
+    return { inst, game, events };
+  }
+
+  it.each([
+    ['1.21.4', 'condition'],
+    ['26.1', 'condition'],
+    ['26.3', 'type'],
+  ])('%s 直接查主世界，转晴不查雷暴；首次不通知，稳定变化只报一次', async (version, key) => {
+    const { inst, game, events } = worldProbe(version);
+    game.rain = game.thunder = 'Test passed';
+    await inst._collectWorldState();
+    game.rain = 'Test failed';
+    await inst._collectWorldState();
+    await inst._collectWorldState();
+    const commands = inst._rconSend.mock.calls
+      .map(([cmd]) => cmd)
+      .filter((cmd) => cmd.startsWith('execute'));
+    const pred = (flag) =>
+      `execute in minecraft:overworld if predicate {${key}:"minecraft:weather_check",${flag}:true}`;
+    expect([commands, events]).toEqual([
+      [pred('raining'), pred('thundering'), pred('raining'), pred('raining')],
+      [
+        { weather: 'thunder', source: 'sample', baseline: true },
+        { weather: 'clear', source: 'sample', baseline: false },
+      ],
+    ]);
+  });
+
+  it('空串、带前后缀、超时和第二次查询失败都不能证实天气，旧档不能回灌', async () => {
+    const { inst, game } = worldProbe();
+    writeWeatherDat(inst, 0, 0);
+    game.rain = game.thunder = 'Test passed';
+    await inst._collectWorldState();
+    const seen = [];
+    for (const reply of [
+      '',
+      'Test failed!',
+      'error: Test failed',
+      async () => {
+        throw new Error('timeout');
+      },
+    ]) {
+      game.rain = reply;
+      await inst._collectWorldState();
+      seen.push(inst._weather);
+    }
+    game.rain = 'Test passed';
+    game.thunder = '';
+    await inst._collectWorldState();
+    expect([...seen, inst._weather]).toEqual(Array(5).fill('thunder'));
+  });
+
+  it('按设置后的游戏刻保护渐变，暂停或跨天不靠墙钟；重复回声不续期', async () => {
+    const { inst, game, events } = worldProbe();
+    await inst._collectWorldState();
+    await inst.sendCommand('weather thunder');
+    await vi.advanceTimersByTimeAsync(10000);
+    await inst._collectWorldState();
+    const seen = [inst._weather];
+    game.age += 98;
+    game.rain = 'Test passed';
+    await inst._collectWorldState();
+    seen.push(inst._weather);
+    inst._parseOutput('[Rcon: Set the weather to thunder]');
+    game.age += 2;
+    game.rain = 'Test failed';
+    await inst._collectWorldState();
+    expect([seen, inst._weather, events.map((e) => e.weather)]).toEqual([
+      ['thunder', 'thunder'],
+      'clear',
+      ['thunder', 'clear'],
+    ]);
+  });
+
+  it('两条并发命令的第一条日志先到，不能吞掉后一条回执或误配外部设置', async () => {
+    const { inst, events } = worldProbe();
+    const a = Promise.withResolvers(),
+      b = Promise.withResolvers();
+    const read = inst._rconSend.getMockImplementation();
+    inst._rconSend.mockImplementation((cmd) =>
+      cmd === 'weather rain' ? a.promise : cmd === 'weather thunder' ? b.promise : read(cmd),
+    );
+    const rain = inst.sendCommand('weather rain');
+    const thunder = inst.sendCommand('weather thunder');
+    inst._parseOutput('[Rcon: Set the weather to rain]');
+    a.resolve('Set the weather to rain');
+    await rain;
+    b.resolve('Set the weather to thunder');
+    await thunder;
+    inst._parseOutput('[Rcon: Set the weather to thunder]');
+    inst._parseOutput('[Rcon: Set the weather to rain]');
+    expect(events.map((e) => e.weather)).toEqual(['rain', 'thunder', 'rain']);
+  });
+
+  it('连续设置后迟到的 RCON 日志和旧谓词不覆盖最后一次回执', async () => {
+    const { inst, game, events } = worldProbe();
+    const delayed = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    game.rain = () => {
+      started.resolve();
+      return delayed.promise;
+    };
+    const pending = inst._collectWorldState();
+    await Promise.race([started.promise, pending]);
+    await inst.sendCommand('weather rain');
+    await inst.sendCommand('weather thunder');
+    inst._parseOutput('[Rcon: Set the weather to rain]');
+    delayed.resolve('Test failed');
+    await pending;
+    expect([inst._weather, events.map((e) => e.weather)]).toEqual(['thunder', ['rain', 'thunder']]);
+  });
+
+  it('RCON 的旧回执不能覆盖在途时更新的控制台设置，同值调时也作废查询', async () => {
+    const { inst, game } = worldProbe();
+    inst._worldTime = 1000;
+    game.rain = () => {
+      inst._parseOutput('Set the time to 1000');
+      return 'Test failed';
+    };
+    const read = inst._rconSend.getMockImplementation();
+    inst._rconSend.mockImplementation(async (cmd) => {
+      if (cmd === 'time query minecraft:day') inst._parseOutput('Set the time to 1000');
+      if (cmd === 'weather rain') {
+        inst._parseOutput('Set the weather to thunder');
+        return 'Set the weather to rain';
+      }
+      return read(cmd);
+    });
+    await inst._collectWorldState();
+    await inst.sendCommand('weather rain');
+    expect([inst._worldTime, inst._weather]).toEqual([1000, 'thunder']);
+  });
+
+  it.each(['进程', '代际'])('%s 更换后不接纳旧查询', async (change) => {
+    const { inst, game, events } = worldProbe();
+    game.rain = () => {
+      if (change === '进程') inst.process = {};
+      else inst._worldStateEpoch++;
+      return 'Test passed';
+    };
+    await inst._collectWorldState();
+    expect([inst._weather, inst._worldTime, events]).toEqual(['clear', null, []]);
+  });
+
   it('门控：无进程或未运行直接返回', async () => {
     const inst = makeBareInstance();
     inst.process = null;
@@ -861,10 +1078,10 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
     inst._worldDay = 2;
     const perf = collectPerf(inst);
     vi.spyOn(inst, '_queryWorldTime')
-      .mockResolvedValueOnce({ time: null, day: 2 })
+      .mockResolvedValueOnce({ time: null, gameTime: 55000 })
       .mockImplementationOnce(async () => {
         inst._parseOutput('Set the time to 12000');
-        return { time: 5999, day: 2 };
+        return { time: 5999, gameTime: 55000 };
       });
     await inst._collectWorldState();
     expect(perf.at(-1)?.worldTime).toBeNull();
@@ -892,11 +1109,12 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
       throw new Error('rcon down');
     });
     writeWeatherDat(inst2, 0, 1);
+    inst2._weather = 'rain';
     const weather = [];
     inst2.on('weatherUpdate', (e) => weather.push(e));
     await expect(inst2._collectWorldState()).resolves.toBeUndefined();
     expect(inst2._worldTime).toBeNull();
-    expect(weather).toEqual([{ weather: 'thunder', source: 'save', baseline: true }]);
+    expect(weather).toEqual([{ weather: 'clear', source: 'save', baseline: true }]);
   });
 
   it('RCON 未启用跳过时间查询但仍轮询天气；天气 fixture 缺失不发事件', async () => {
@@ -917,6 +1135,29 @@ describe('_collectWorldState：时间/天气聚合与事件广播', () => {
 });
 
 describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
+  it.each(['1.21.4', '26.1', '26.3'])(
+    '%s 优先发送适用的属性名；拒收别人的读数和拼接结果',
+    async (version) => {
+      const inst = makeBareInstance();
+      inst._getMcVersion = () => version;
+      const read = vi.fn();
+      const get = () =>
+        inst._queryAttribute(read, 'Steve', 'minecraft:generic.armor', 'minecraft:armor');
+      const prefix = version === '1.21.4' ? 'Value' : 'The value';
+      read.mockResolvedValue(`${prefix} of attribute Armor for entity Steve is 2.0`);
+      const first = await get();
+      read.mockResolvedValue(`${prefix} of attribute Armor for entity Alex is 12.0`);
+      const other = await get();
+      read.mockResolvedValue(`${prefix} of attribute Armor for entity Steve is 2.0Test passed`);
+      expect([first, read.mock.calls[0], other, await get()]).toEqual([
+        2,
+        ['attribute Steve minecraft:armor get'],
+        null,
+        null,
+      ]);
+    },
+  );
+
   function makePlayer(name) {
     return { name, ip: '1.2.3.4', totalPlayTime: 0, sessions: [] };
   }
@@ -937,6 +1178,9 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
         return overrides.pos ?? 'Steve has the following entity data: [1.5d, 64.0d, 2.5d]';
       if (cmd.includes(' SleepTimer'))
         return overrides.sleep ?? 'Steve has the following entity data: 100';
+      if (cmd.endsWith(' Dimension'))
+        return overrides.dimension ?? 'Steve has the following entity data: "minecraft:the_nether"';
+      if (cmd.endsWith(' playerGameType')) return 'Steve has the following entity data: 1';
       return 'unexpected query';
     });
     inst._queryAttribute = vi.fn(async () =>
@@ -974,12 +1218,92 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
     expect(rcon2).not.toHaveBeenCalled(); // 连接失败路径不触达 RCON
   });
 
+  it('玩家在位置读取与回包之间切换维度，不能配对两个世界的读数', async () => {
+    const player = makePlayer('Steve');
+    const inst = fullRconInstance(new Map([['Steve', player]]));
+    let id = 'overworld';
+    stubPlayerQueries(inst, {
+      dimension: () => `Steve has the following entity data: "minecraft:${id}"`,
+      pos: () => {
+        id = 'the_nether';
+        return 'Steve has the following entity data: [200d, 64d, 302d]';
+      },
+    });
+    await inst._collectPlayerStats();
+    expect([player._cachedDetails, inst._playerStatsSnapshot().players[0]]).toMatchObject([
+      { dimension: 'nether', position: null },
+      { dimension: 'nether', position: null },
+    ]);
+  });
+  it('RCON 中断后推送一份缺测，恢复前不反复伪造新版本', async () => {
+    const player = makePlayer('Steve');
+    const inst = fullRconInstance(new Map([['Steve', player]]));
+    const frames = [];
+    inst.on('playerStatsUpdate', ({ players }) => frames.push(players[0]));
+    stubPlayerQueries(inst);
+    await inst._collectPlayerStats();
+    inst._rconEnsureConnected.mockRejectedValue(new Error('disconnected'));
+    await inst._collectPlayerStats();
+    await inst._collectPlayerStats();
+    const unknown = { dimension: null, gameMode: null, position: null, health: null, armor: null };
+    expect([frames.length, frames.at(-1), player._cachedDetails]).toMatchObject([
+      2,
+      { ...unknown, statsVersion: 2 },
+      unknown,
+    ]);
+  });
+
+  it('采样在途时更晚发起的详情先返回，不得用旧坐标与维度回写', async () => {
+    const player = makePlayer('Steve');
+    const inst = fullRconInstance(new Map([['Steve', player]]));
+    stubPlayerQueries(inst, {
+      pos: () => {
+        player.statsVersion = 2;
+        player._cachedDetails = { dimension: 'end' };
+        return 'Steve has the following entity data: [1d, 2d, 3d]';
+      },
+    });
+    await inst._collectPlayerStats();
+    expect([player.statsVersion, player._cachedDetails, inst._playerStatsSnapshot()]).toEqual([
+      2,
+      { dimension: 'end' },
+      { players: [] },
+    ]);
+  });
+
   it('同名重连不补发上一会话的血量、位置和入睡状态', async () => {
     const inst = fullRconInstance(new Map([['Steve', makePlayer('Steve')]]));
     stubPlayerQueries(inst);
     await inst._collectPlayerStats();
     inst.players.set('Steve', makePlayer('Steve'));
     expect(inst._playerStatsSnapshot()).toEqual({ players: [] });
+  });
+
+  it('不开详情时会话采样、推送和订阅快照同源，错名读数不能写入新维度', async () => {
+    const player = makePlayer('Steve');
+    const inst = fullRconInstance(new Map([['Steve', player]]));
+    const frames = [];
+    inst.on('playerStatsUpdate', ({ players }) => frames.push(players[0]));
+    stubPlayerQueries(inst);
+    await inst._collectPlayerStats();
+    stubPlayerQueries(inst, {
+      dimension: 'Alex has the following entity data: "minecraft:overworld"',
+      pos: 'Alex has the following entity data: [0d, 1d, 2d]',
+    });
+    await inst._collectPlayerStats();
+    expect([frames, inst._playerStatsSnapshot().players[0], player._cachedDetails]).toMatchObject([
+      [
+        {
+          sessionId: expect.any(String),
+          statsVersion: 1,
+          dimension: 'nether',
+          gameMode: 'creative',
+        },
+        { sessionId: frames[0].sessionId, statsVersion: 2, dimension: null, position: null },
+      ],
+      frames[1],
+      { dimension: null, position: null },
+    ]);
   });
 
   it('全链路采集：血量/坐标/护甲/入睡解析、缓存更新、入睡事件与计数广播', async () => {
@@ -991,16 +1315,19 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
     const sleeps = [];
     inst.on('playerSleep', (e) => sleeps.push(e));
     await inst._collectPlayerStats();
-    // RCON 查询顺序：Health/Pos/SleepTimer 串行 + attribute 护甲
     expect(inst._rconSend.mock.calls.map((c) => c[0])).toEqual([
       'data get entity Steve Health',
-      'data get entity Steve Pos',
-      'data get entity Steve SleepTimer',
       'data get entity Steve Dimension',
+      'data get entity Steve Pos',
+      'data get entity Steve Dimension',
+      'data get entity Steve SleepTimer',
+      'data get entity Steve playerGameType',
     ]);
     expect(inst._queryAttribute).toHaveBeenCalledTimes(1);
     const player = inst.players.get('Steve');
     expect(player._cachedDetails).toEqual({
+      dimension: 'nether',
+      gameMode: 'creative',
       health: 20.5,
       armor: 12.5,
       position: { x: 1.5, y: 64, z: 2.5 },
@@ -1028,7 +1355,7 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
     expect(perf).toHaveLength(perfLen);
   });
 
-  it('单字段查询失败逐项隔离：坐标缺失不写缓存、入睡沿用缓存计数', async () => {
+  it('单字段查询失败逐项隔离：坐标缺失清除缓存、入睡沿用缓存计数', async () => {
     const inst = fullRconInstance(new Map([['Steve', makePlayer('Steve')]]));
     const perf = collectPerf(inst);
     stubPlayerQueries(inst, {
@@ -1039,18 +1366,21 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
         throw new Error('query timeout');
       },
     });
-    inst.players.get('Steve')._cachedDetails = { isSleeping: true, position: { x: 9, y: 9, z: 9 } };
+    inst.players.get('Steve')._cachedDetails = {
+      dimension: 'nether',
+      isSleeping: true,
+      position: { x: 9, y: 9, z: 9 },
+    };
     await inst._collectPlayerStats();
     const details = inst.players.get('Steve')._cachedDetails;
-    // Health/armor 正常解析；Pos/SleepTimer 失败保留旧值
     expect(details.health).toBe(20.5);
     expect(details.armor).toBe(12.5);
-    expect(details.position).toEqual({ x: 9, y: 9, z: 9 });
+    expect(details.position).toBeNull();
     expect(details.isSleeping).toBe(true); // 查询失败 ≠ 起床
     expect(perf[perf.length - 1].sleepingPlayers).toBe(1); // 沿用缓存计入入睡
   });
 
-  it('响应不匹配解析为 null 不覆盖缓存；未知实体 ghost 行跳过缓存写入', async () => {
+  it('响应不匹配时缓存与推送同为未知，离场玩家跳过缓存写入', async () => {
     const inst = fullRconInstance(new Map([['Steve', makePlayer('Steve')]]));
     stubPlayerQueries(inst, {
       health: 'no entity data here',
@@ -1059,6 +1389,7 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
       sleep: 'Steve has the following entity data: 0',
     });
     inst.players.get('Steve')._cachedDetails = {
+      dimension: 'nether',
       health: 18,
       armor: 5,
       position: { x: 1, y: 2, z: 3 },
@@ -1067,10 +1398,7 @@ describe('_collectPlayerStats：玩家状态采集与错误隔离', () => {
     inst.on('playerStatsUpdate', (e) => stats.push(e));
     await inst._collectPlayerStats();
     const details = inst.players.get('Steve')._cachedDetails;
-    // 解析失败/null 值不覆盖既有缓存
-    expect(details.health).toBe(18);
-    expect(details.armor).toBe(5);
-    expect(details.position).toEqual({ x: 1, y: 2, z: 3 });
+    expect(details).toMatchObject({ health: null, armor: null, position: null });
     expect(stats).toHaveLength(1);
     expect(stats[0].players[0].health).toBeNull();
     expect(stats[0].players[0].armor).toBeNull();

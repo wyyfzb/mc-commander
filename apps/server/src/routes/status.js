@@ -49,8 +49,10 @@ import { validateBody, validateQuery, validatedSuccess } from '../middleware/val
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { logger, readErrorLog } from '../utils/logger.js';
 import { getServerVersion } from '../utils/version.js';
+import { parseGameTime, worldDays } from '../services/mc-server/perf-parse.js';
 import {
   getPropertiesView,
+  readWorldSettings,
   applyPropertyUpdates,
 } from '../services/instance-properties.service.js';
 import { listInstanceSnapshotDirs } from '../services/backup-snapshot.service.js';
@@ -1011,58 +1013,37 @@ export function createStatusRoutes(serverManager) {
         return res.status(404).json(error(ErrorCodes.INSTANCE_NOT_FOUND));
       }
 
-      const props = instance.properties;
-
-      // 通过 RCON 查询游戏天数（time query gametime 返回总 tick，24000 tick = 1 天）
-      // 查询失败时返回 null 而非静默 0，前端可据此展示「不可用」而非误导数据
+      const current = instance.isRunning && instance._currentRunGuard?.();
       let gameDays = null;
       if (instance.isRunning && instance.isRconConnected) {
         try {
-          const result = await instance.sendCommandWithResponse('time query gametime', {
+          const reply = await instance.sendCommandWithResponse('time query gametime', {
             timeout: 3000,
           });
-          // 兼容多种 MC 版本的输出格式：
-          // - MC 26.x: "The game time is 324576 tick(s)"
-          // - MC 26.1 早期: "Timeline minecraft:gametime is at 123456 tick(s)"
-          // - 旧版: "The time is 123456"
-          const gameMatch = result.match(/game time is\s+(\d+)/i);
-          const timelineMatch = result.match(/at\s+(\d+)\s+tick/);
-          const oldMatch = result.match(/is\s+(\d+)/);
-          const match = gameMatch || timelineMatch || oldMatch;
-          if (match) {
-            gameDays = Math.floor(parseInt(match[1], 10) / 24000);
-          }
-        } catch {
-          // RCON 查询失败（超时/断连/解析失败）：保持 null，不回退 0
-        }
+          gameDays = worldDays(parseGameTime(reply));
+        } catch {}
       }
-
-      // 统计各维度在线玩家数（从缓存的玩家详情中读取维度）
+      const { difficulty, difficultySource, gameMode } = await readWorldSettings(instance);
+      const props = instance.properties;
+      if (current && !current()) gameDays = null;
+      // 自定义维度和缺测仍计入在线总数，不归入原版三界。
       const dimCounts = { overworld: 0, nether: 0, end: 0 };
-      for (const [name] of instance.players) {
-        const cached = name && instance.players.get(name)?._cachedDetails;
-        const dim = cached?.dimension || 'overworld';
-        if (dim === 'nether') dimCounts.nether++;
-        else if (dim === 'end') dimCounts.end++;
-        else dimCounts.overworld++;
+      for (const player of instance.players.values()) {
+        const dimension = player?._cachedDetails?.dimension;
+        if (Object.hasOwn(dimCounts, dimension)) dimCounts[dimension]++;
       }
-
-      // 运行时难度优先；readDifficulty 意外异常时保留文件值/默认值，不影响
-      // world 信息主体响应（与 properties 路由同一兜底策略）。
-      let difficulty = props['difficulty'] || 'easy'; // 与 vanilla server.properties 的默认难度一致
-      try {
-        difficulty = (await instance.readDifficulty()) || difficulty;
-      } catch {}
 
       const worldInfo = {
-        name: props['level-name'] || 'world',
+        name: instance._runLevelName || props['level-name'] || 'world',
         type: props['level-type'] || 'minecraft:normal',
         // server.properties 的 level-seed 在世界创建后通常为空，
         // 从 level.dat NBT 读取真实种子（兼容 1.16+ 与旧版结构）
         seed: instance._readSeedFromLevelDat() ?? props['level-seed'] ?? '',
         sizeGB: instance._getWorldSize(),
-        difficulty,
-        gameMode: instance._readGameTypeFromLevelDat() || props['gamemode'] || 'survival',
+        difficulty: difficulty ?? props.difficulty ?? 'easy',
+        difficultySource: difficulty ? difficultySource : props.difficulty ? 'config' : 'default',
+        gameMode: gameMode ?? props.gamemode ?? 'survival',
+        gameModeSource: gameMode ? 'save' : props.gamemode ? 'config' : 'default',
         viewDistance: parseInt(props['view-distance'] || '10', 10),
         simulationDistance: parseInt(props['simulation-distance'] || '10', 10),
         onlinePlayers: instance.players.size,

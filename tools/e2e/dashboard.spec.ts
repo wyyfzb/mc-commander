@@ -27,6 +27,24 @@ async function setupConnection(page: Page) {
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': 'dashboard' })
 }
 
+// route 出现时可能还没完成首帧鉴权。在目标服订阅快照之后注入，保证消息顺序与游戏一致。
+async function watchDashboardSubscription(page: Page) {
+  let subscribed: WebSocketRoute | undefined
+  await page.routeWebSocket('/ws', (route) => {
+    const server = route.connectToServer()
+    server.onMessage((raw) => {
+      route.send(raw)
+      const frame = JSON.parse(String(raw))
+      if (frame.type === 'statusSnapshot' && frame.instanceId === 'e2e-demo') subscribed = route
+    })
+  })
+  return async () => {
+    await expect.poll(() => Boolean(subscribed)).toBe(true)
+    if (!subscribed) throw new Error('仪表盘尚未订阅当前服务器')
+    return subscribed
+  }
+}
+
 /** 收件箱桩：抽屉/徽标的数据源是 REST，页面级用例用自己的事实集，不依赖 mock 全局态 */
 async function mockInbox(page: Page, items: Array<Record<string, unknown>>) {
   await page.route('**/api/v1/notifications**', async (route) => {
@@ -417,11 +435,7 @@ test.describe('仪表盘', () => {
 
   test('日志达到 2000 条后继续推送，终端和读屏同步更新，清屏后仅保留新日志', async ({ page }) => {
     await setupConnection(page)
-    let socket: WebSocketRoute | undefined
-    await page.routeWebSocket('/ws', (route) => {
-      route.connectToServer()
-      socket = route
-    })
+    const subscription = await watchDashboardSubscription(page)
     // 一次预装满缓冲，避免每轮测试都通过浏览器协议逐条发送两千帧。
     await page.route('**/api/v1/instances/e2e-demo/logs?*', async (route) => {
       const response = await route.fetch()
@@ -436,8 +450,8 @@ test.describe('仪表盘', () => {
     const rows = page.getByTestId('xterm-container').locator('.xterm-rows')
     const mirror = page.getByTestId('sr-live-mirror')
     await expect(rows).toContainText('日志-2000')
+    const socket = await subscription()
     const push = (text: string) => {
-      if (!socket) throw new Error('未捕获仪表盘的实时连接')
       socket.send(
         JSON.stringify({ type: 'log', instanceId: 'e2e-demo', data: { type: 'stdout', text } }),
       )
@@ -584,17 +598,12 @@ test.describe('仪表盘', () => {
 
   test('MC 时钟：天气和时间推送不被随后到达的在线名单快照回滚', async ({ page }) => {
     await setupConnection(page)
-    let socket: WebSocketRoute | undefined
-    await page.routeWebSocket('/ws', (route) => {
-      route.connectToServer()
-      socket = route
-    })
+    const subscription = await watchDashboardSubscription(page)
     await page.goto('/dashboard')
     const card = page.getByRole('region', { name: 'MC 时钟' })
     await expect(card.getByText('6000 tick', { exact: true })).toBeVisible()
-    await expect.poll(() => !!socket).toBe(true)
+    const socket = await subscription()
     const push = (type: string, data: object) => {
-      if (!socket) throw new Error('未捕获仪表盘的实时连接')
       socket.send(JSON.stringify({ type, instanceId: 'e2e-demo', data }))
     }
     push('weatherUpdate', { weather: 'thunder' })

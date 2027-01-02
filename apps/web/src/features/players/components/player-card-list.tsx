@@ -13,14 +13,8 @@ import {
   PlayerVitals,
 } from './player-badges'
 import { PlayerRowMenu } from './player-row-menu'
-import {
-  DIMENSION_META,
-  GAME_MODE_LABELS,
-  SELECTED_ROW,
-  CARD_HEIGHT,
-  features,
-} from './player-table-config'
-import { formatCoords } from './teleport/teleport-utils'
+import { GAME_MODE_LABELS, SELECTED_ROW, CARD_HEIGHT, features } from './player-table-config'
+import { dimensionLabel, formatCoords } from './teleport/teleport-utils'
 
 interface PlayerCardListProps {
   rows: Row<typeof features, Player>[]
@@ -86,7 +80,7 @@ function PlayerCard({
   selected: boolean
 } & Pick<PlayerCardListProps, 'toggleSelect' | 'onOpenDetail' | 'onOpenBan'>) {
   const p = row.original
-  const dimension = p.dimension ? DIMENSION_META[p.dimension].label : '未知维度'
+  const dimension = dimensionLabel(p.dimension)
   const coords = p.position ? formatCoords(p.position) : null
 
   return (
@@ -109,7 +103,7 @@ function PlayerCard({
           <PlayerPresence online={p.isOnline} />
         </div>
         <div className="flex min-w-0 items-center justify-between gap-1.5">
-          <span className="shrink-0" title={coords ? `${dimension} · ${coords}` : dimension}>
+          <span className="truncate" title={coords ? `${dimension} · ${coords}` : dimension}>
             {dimension}
           </span>
           {p.isOnline ? <PlayerVitals player={p} /> : <PlayerConnection player={p} />}

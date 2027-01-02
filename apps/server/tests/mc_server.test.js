@@ -59,6 +59,7 @@ vi.mock('../src/config.js', async () => {
 
 import config from '../src/config.js';
 import { MCServerManager } from '../src/services/mc_server.js';
+import { readWorldSettings } from '../src/services/instance-properties.service.js';
 
 // 构造 gzip 压缩的 NBT 存档文件
 function writeNbtFile(filePath, nbtData) {
@@ -800,7 +801,7 @@ describe('MCServerManager', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    it('readDifficulty 在 RCON 不可用时回退到 level.dat', async () => {
+    it('运行时难度不可用时标明 level.dat 存档来源', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-diff-'));
       writeNbtFile(path.join(tmpDir, 'world', 'level.dat'), {
         type: 'compound',
@@ -827,7 +828,10 @@ describe('MCServerManager', () => {
       });
       instance.properties = { 'level-name': 'world' };
       // 未运行/RCON 未开 → 跳过 RCON 查询 → 读 level.dat
-      expect(await instance.readDifficulty()).toBe('easy');
+      expect(await readWorldSettings(instance)).toMatchObject({
+        difficulty: 'easy',
+        difficultySource: 'save',
+      });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
@@ -961,7 +965,7 @@ describe('MCServerManager', () => {
                 type: 'compound',
                 value: {
                   pos: { type: 'list', value: { type: 'int', value: [5, 70, 30] } },
-                  dimension: { type: 'string', value: 'minecraft:overworld' },
+                  dimension: { type: 'string', value: 'example:moon' },
                 },
               },
             },
@@ -976,7 +980,7 @@ describe('MCServerManager', () => {
       });
       instance.properties = { 'level-name': 'world' };
       instance._readWorldSpawnFromLevelDat();
-      expect(instance._worldSpawn).toEqual({ x: 5, y: 70, z: 30 });
+      expect(instance._worldSpawn).toEqual({ x: 5, y: 70, z: 30, dimension: 'example:moon' });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
@@ -1277,7 +1281,7 @@ describe('MCServerManager', () => {
         .mockResolvedValueOnce('The game time is 360000 tick(s)'); // gametime → day = 15
 
       const result = await instance._queryWorldTime();
-      expect(result).toEqual({ time: 13000, day: 15 });
+      expect(result).toEqual({ time: 13000, gameTime: 360000 });
       expect(rconMock).toHaveBeenNthCalledWith(1, 'time query minecraft:day');
       expect(rconMock).toHaveBeenNthCalledWith(2, 'time query gametime');
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1299,7 +1303,7 @@ describe('MCServerManager', () => {
         .mockResolvedValueOnce('The time is 60000');
 
       const result = await instance._queryWorldTime();
-      expect(result).toEqual({ time: 5000, day: 2 });
+      expect(result).toEqual({ time: 5000, gameTime: 60000 });
       expect(rconMock).toHaveBeenNthCalledWith(2, 'time query daytime');
       expect(rconMock).toHaveBeenNthCalledWith(3, 'time query gametime');
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1321,7 +1325,7 @@ describe('MCServerManager', () => {
         .mockResolvedValueOnce('The game time is 50000 tick(s)');
 
       const result = await instance._queryWorldTime();
-      expect(result).toEqual({ time: null, day: 2 });
+      expect(result).toEqual({ time: null, gameTime: 50000 });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
@@ -1696,6 +1700,7 @@ describe('MCServerManager', () => {
       const events = [
         { type: 'join', timestamp: now - 200000 },
         { type: 'death', timestamp: now - 180000 },
+        { type: 'death', count: 3, timestamp: now - 175000 },
         { type: 'achievement', timestamp: now - 170000 },
         { type: 'achievement', timestamp: now - 160000 },
         { type: 'sleep', timestamp: now - 150000 },
@@ -1707,9 +1712,56 @@ describe('MCServerManager', () => {
       expect(stats.totalOnline).toBe(100 + 50); // 100 + (now - (now-50000))/1000
       expect(stats.loginCount).toBe(2);
       expect(stats.offlineSince).toBe(0); // 在线
-      expect(stats.deathCount).toBe(1);
+      expect(stats.deathCount).toBe(4);
       expect(stats.achievementCount).toBe(2);
       expect(stats.sleepCount).toBe(1);
+    });
+
+    it('非法统计不提供死亡基线，只有合法缺项可视为零次', () => {
+      const serverPath = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-death-base-'));
+      const instance = manager.createInstance({
+        id: 'death-base',
+        name: 'Steve',
+        jarFile: 'server.jar',
+        serverPath,
+      });
+      const dir = path.join(serverPath, 'world', 'stats');
+      fs.mkdirSync(dir, { recursive: true });
+      try {
+        const values = [[], { 'minecraft:deaths': null }, { 'minecraft:deaths': -1 }, {}].map(
+          (custom) => {
+            fs.writeFileSync(
+              path.join(dir, 'test-uuid.json'),
+              JSON.stringify({ stats: { 'minecraft:custom': custom } }),
+            );
+            return instance._loadPlayerRealStats('Steve', 'test-uuid')?.deaths;
+          },
+        );
+        expect(values).toEqual([undefined, undefined, undefined, 0]);
+      } finally {
+        fs.rmSync(serverPath, { recursive: true, force: true });
+      }
+    });
+
+    it('接管会话只有 UUID、没有统计文件时仍按日志计数与计算时长', () => {
+      const serverPath = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-no-stats-'));
+      try {
+        const inst = manager.createInstance({
+          id: 'no-stats',
+          serverPath,
+          name: 'Demo',
+          jarFile: 'server.jar',
+        });
+        const stats = inst._computePlayerStats(
+          [{ start: 0, end: 75000 }],
+          [{ type: 'death', count: 2 }],
+          { uuid: 'demo-uuid' },
+          'Steve',
+        );
+        expect([stats.deathCount, stats.totalOnline]).toEqual([2, 75]);
+      } finally {
+        fs.rmSync(serverPath, { recursive: true, force: true });
+      }
     });
 
     it('_computePlayerStats 优先读取 MC 官方真实统计（players/stats）', () => {
@@ -1829,6 +1881,8 @@ describe('MCServerManager', () => {
 
     // 非复活点命令的基础 RCON 响应
     const baseHandler = async (cmd) => {
+      if (cmd.endsWith(' respawn.dimension') || cmd.endsWith(' SpawnDimension'))
+        return 'Steve has the following entity data: "minecraft:the_nether"';
       if (cmd.includes('respawn.pos')) return 'Found no elements matching respawn.pos';
       if (cmd.includes('SpawnX')) return 'Steve has the following entity data: 100';
       if (cmd.includes('SpawnY')) return 'Steve has the following entity data: 70';
@@ -1850,7 +1904,12 @@ describe('MCServerManager', () => {
         return baseHandler(cmd);
       });
       const details = await instance.getPlayerDetails('Steve');
-      expect(details.respawnPoint).toEqual({ x: 100, y: 70, z: -50 });
+      expect(details.respawnPoint).toEqual({
+        x: 100,
+        y: 70,
+        z: -50,
+        dimension: 'minecraft:the_nether',
+      });
       // 新版走 respawn.pos 查询，不回退到 SpawnX
       const calls = instance.sendCommandWithResponse.mock.calls.map((c) => c[0]);
       expect(calls.some((c) => c.includes('respawn.pos'))).toBe(true);
@@ -1860,7 +1919,12 @@ describe('MCServerManager', () => {
     it('旧版（<1.21.2）：respawn.pos 不存在时回退到顶层 SpawnX/SpawnY/SpawnZ', async () => {
       const instance = setupRconInstance('rp-legacy', async (cmd) => baseHandler(cmd));
       const details = await instance.getPlayerDetails('Steve');
-      expect(details.respawnPoint).toEqual({ x: 100, y: 70, z: -50 });
+      expect(details.respawnPoint).toEqual({
+        x: 100,
+        y: 70,
+        z: -50,
+        dimension: 'minecraft:the_nether',
+      });
     });
 
     it('无复活点时 respawnPoint 为 null', async () => {

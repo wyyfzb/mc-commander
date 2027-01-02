@@ -203,3 +203,132 @@ export function playerNameRejectionReason(name) {
 export function isSafePlayerName(name) {
   return playerNameRejectionReason(name) === null;
 }
+
+// 同名玩家可在同一毫秒重连；对象身份只在这次在线期间有效，不随影子档案落盘。
+const sessionIds = new WeakMap();
+export function playerSessionId(player) {
+  if (!sessionIds.has(player)) sessionIds.set(player, crypto.randomUUID());
+  return sessionIds.get(player);
+}
+
+// 版本按查询发起顺序分配，提交时才更新 player.statsVersion。
+const requestedVersions = new WeakMap();
+export function nextPlayerStatsVersion(player) {
+  const next = Math.max(requestedVersions.get(player) ?? 0, player.statsVersion ?? 0) + 1;
+  requestedVersions.set(player, next);
+  return next;
+}
+
+export function playerEntityData(text, name) {
+  if (typeof text !== 'string') return null;
+  const prefix = `${name} has the following entity data:`;
+  return text.startsWith(prefix) ? text.slice(prefix.length).trim() : null;
+}
+
+const DIMENSIONS = {
+  'minecraft:overworld': 'overworld',
+  'minecraft:the_nether': 'nether',
+  'minecraft:the_end': 'end',
+};
+
+// 事件保存原始资源名，面板只对原版三界使用短名。
+export function parsePlayerDimension(text, name, { raw = false } = {}) {
+  const id = playerEntityData(text, name)?.match(/^(["']?)([a-z0-9_.-]+:[a-z0-9_./-]+)\1$/)?.[2];
+  if (!id) return null;
+  return raw ? id : (DIMENSIONS[id] ?? id);
+}
+
+export function parsePlayerGameMode(text, name) {
+  const id = playerEntityData(text, name);
+  if (!/^[0-3]$/.test(id)) return null;
+  return ['survival', 'creative', 'adventure', 'spectator'][id];
+}
+
+export function parsePlayerPosition(text, name) {
+  const values = playerEntityData(text, name)
+    ?.match(/^\[([^\]]+)\]$/)?.[1]
+    .split(/,\s*/);
+  if (values?.length !== 3) return null;
+  const coords = values.map((value) =>
+    Number(value.match(/^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[dD]?$/)?.[1]),
+  );
+  if (!coords.every(Number.isFinite)) return null;
+  const [x, y, z] = coords;
+  return { x, y, z };
+}
+
+// 位置和维度没有原子读接口。夹读期间切换了世界，只保留最后确认的维度。
+export async function readPlayerLocation(read, name) {
+  const before = parsePlayerDimension(await read('Dimension'), name);
+  const position = parsePlayerPosition(await read('Pos'), name);
+  const rawDimension = await read('Dimension');
+  const dimension = parsePlayerDimension(rawDimension, name);
+  return { rawDimension, dimension, position: dimension && before === dimension ? position : null };
+}
+
+// 血量、护甲等可以是零。在线玩家只读本次会话，离线玩家读取最后落盘状态。
+export function playerReadings(cache) {
+  return {
+    health: cache?.health ?? null,
+    armor: cache?.armor ?? null,
+    position: cache?.position ?? null,
+    dimension: cache?.dimension ?? null,
+    gameMode: cache?.gameMode ?? null,
+    isSleeping: cache?.isSleeping === true,
+  };
+}
+
+export function playerSnapshot(mc, name, uuid, saved, worldSpawn) {
+  const player = mc.players.get(name);
+  const readings = player ? player._cachedDetails : saved;
+  const now = Date.now();
+  const onlineTime = player ? Math.floor((now - player.joinTime) / 1000) : null;
+  const history = player?.sessions ?? saved?.sessions;
+  const sessions = Array.isArray(history) ? history : [];
+  const events = mc._mergePlayerEvents(
+    Array.isArray(saved?.events) ? saved.events : [],
+    mc.playerEvents?.get(name) ?? [],
+  );
+  const statsPlayTime = getTotalPlayTime({
+    serverPath: mc.serverPath,
+    uuid,
+    playerName: name,
+    levelName: mc._runLevelName ?? mc.properties?.['level-name'],
+  });
+  // 官方统计可能已经包含本次游戏时长，只给面板累计值加本次会话。
+  const trackedTime = (player?.totalPlayTime ?? saved?.totalPlayTime ?? 0) + (onlineTime ?? 0);
+  return {
+    name,
+    uuid,
+    isOnline: Boolean(player),
+    sessionId: player ? playerSessionId(player) : null,
+    statsVersion: player?.statsVersion ?? 0,
+    ip: (player ? player.ip : saved?.ip) ?? '',
+    joinTime: player?.joinTime ?? null,
+    onlineTime,
+    totalPlayTime: Math.max(trackedTime, statsPlayTime),
+    lastSeen: player
+      ? new Date(now).toISOString()
+      : saved?.lastSeen
+        ? new Date(saved.lastSeen).toISOString()
+        : null,
+    ...playerReadings(readings),
+    isSleeping: Boolean(player && readings?.isSleeping),
+    maxHealth: readings?.maxHealth ?? null,
+    hunger: readings?.hunger ?? null,
+    xpLevel: readings?.xpLevel ?? null,
+    xpProgress: null,
+    ping: null,
+    isAfk: false,
+    isFlying: false,
+    isSneaking: false,
+    isSprinting: false,
+    spawnPoint: worldSpawn ?? (player ? null : (saved?.spawnPoint ?? null)),
+    respawnPoint: player ? null : (saved?.respawnPoint ?? null),
+    respawnKnown: false,
+    inventory: null,
+    events,
+    sessions,
+    stats: mc._computePlayerStats(sessions, events, player ?? null, name),
+  };
+}

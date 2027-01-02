@@ -3,15 +3,14 @@
  *
  * 数据走 `GET /instances/:id/gamerules`（名单与当前值都由服务器自述），保存走
  * `PUT /instances/:id/gamerules/:name`（服务端按 MSMP 类型写入，不可用时退 RCON），
- * 故这里真跑 react-query + msw，不 mock api 层：一次挂载发几次请求、保存后是否刷新，
- * 只有走真链路才断言得到。
+ * 请求计数走 react-query + msw；跨服用例单独控制 API 完成顺序，分开验证写回与读回。
  *
  * 夹具覆盖三态（current / missing / unreadable）与一条**文案表里没有**的规则：
  * 后者用来钉住「查不到中文名只影响文案，不影响该行是否出现、是否可编辑」。
  * 规则名与取值均为公开的游戏数据，不含真实服务器信息。
  */
 import { StrictMode } from 'react'
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -20,6 +19,10 @@ import { setupServer } from 'msw/node'
 import { Toaster, toast as sonnerToast } from 'sonner'
 import { GamerulePanel } from '@/features/world/components/gamerule-panel'
 import { useConnectionStore } from '@/stores/connection'
+import { useAuthStore } from '@/stores/auth'
+import { queryKeys } from '@/api/queries'
+import * as worldApi from '@/api/world'
+import { applyGameruleChange } from '@/features/world/queries'
 import type { GamerulesResponse } from '@/api/types'
 
 function ok<T>(data: T) {
@@ -48,6 +51,7 @@ let gameruleHits = 0
 let snapshot: GamerulesResponse = SNAPSHOT
 let writes: Array<{ name: string; value: string }> = []
 let saveStatus = 200
+let writeChannel: 'rcon' | 'msmp' = 'msmp'
 let snapshotStatus = 200
 
 const server = setupServer(
@@ -77,7 +81,7 @@ const server = setupServer(
     const body = (await request.json()) as { value?: string }
     const name = String(params.name)
     writes.push({ name, value: body.value ?? '' })
-    return ok({ name, value: body.value, channel: 'msmp' })
+    return ok({ name, value: body.value, channel: writeChannel })
   }),
 )
 
@@ -93,6 +97,7 @@ beforeEach(() => {
   snapshot = SNAPSHOT
   writes = []
   saveStatus = 200
+  writeChannel = 'msmp'
   snapshotStatus = 200
 })
 
@@ -102,20 +107,22 @@ function renderPanel(opts: { connected?: boolean; msmp?: boolean; mcVersion?: st
   })
   // StrictMode：main.tsx 挂在它下面，开发期 effect 会双执行。不套它，测试里的「一次挂载」
   // 与真实浏览器就不是同一件事，请求次数断言会在真机上失守
-  render(
+  const panel = (id: string) => (
     <StrictMode>
       <QueryClientProvider client={qc}>
         <GamerulePanel
-          instanceId="inst-1"
+          key={id}
+          instanceId={id}
           mcVersion={opts.mcVersion ?? '1.21.4'}
           isRconConnected={opts.connected ?? true}
           msmpAvailable={opts.msmp ?? false}
         />
         <Toaster />
       </QueryClientProvider>
-    </StrictMode>,
+    </StrictMode>
   )
-  return { qc }
+  const view = render(panel('inst-1'))
+  return { qc, switchTo: (id: string) => view.rerender(panel(id)) }
 }
 
 /** 取某一行的容器（行根节点带 data-testid，未读取态没有值控件可当锚点） */
@@ -167,14 +174,17 @@ describe('GamerulePanel 三态渲染', () => {
   })
 })
 
-it('保存走类型化端点：PUT 携带规则名与草稿值，成功后用端点回写值渲染并重取一次', async () => {
+it('RCON 已受理但读回不符：展示实际值并提示差异，不把回执当生效', async () => {
+  writeChannel = 'rcon'
   const user = userEvent.setup()
   renderPanel()
   await screen.findByText('keepInventory')
   await user.click(within(row('keepInventory')).getByRole('switch'))
   await user.click(screen.getByRole('button', { name: '保存' }))
 
-  expect(await screen.findByText('已更新规则 keepInventory = true')).toBeInTheDocument()
+  expect(await screen.findByText(/keepInventory.*当前值为 false.*提交值 true/)).toBeInTheDocument()
+  expect(screen.queryByText(/已更新规则 keepInventory/)).not.toBeInTheDocument()
+  expect(within(row('keepInventory')).getByRole('switch')).not.toBeChecked()
   expect(writes).toEqual([{ name: 'keepInventory', value: 'true' }])
   // 挂载 1 次 + 保存后重取 1 次
   await waitFor(() => expect(gameruleHits).toBe(2))
@@ -355,8 +365,184 @@ describe('GamerulePanel 请求次数', () => {
   })
 })
 
+describe('GamerulePanel 保存归属', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    useAuthStore.setState({ session: null })
+  })
+
+  async function saving(waitAt: 'write' | 'read' | 'error') {
+    const user = userEvent.setup()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const read = vi.spyOn(worldApi, 'apiGetGamerules').mockResolvedValue(SNAPSHOT)
+    const write = vi.spyOn(worldApi, 'apiSetGamerule').mockImplementation(async () => {
+      if (waitAt !== 'read') await gate
+      if (waitAt === 'error') throw new Error('未收到回执')
+      return { name: 'keepInventory', value: 'true', channel: 'msmp' as const }
+    })
+    const toasts = [
+      vi.spyOn(sonnerToast, 'success'),
+      vi.spyOn(sonnerToast, 'warning'),
+      vi.spyOn(sonnerToast, 'error'),
+    ]
+    const view = renderPanel()
+    await user.click(await screen.findByRole('switch', { name: 'keepInventory 开关' }))
+    if (waitAt === 'read')
+      read.mockImplementationOnce(async () => {
+        await gate
+        return SNAPSHOT
+      })
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    expect(write).toHaveBeenCalledTimes(1)
+    if (waitAt === 'read') expect(read).toHaveBeenCalledTimes(2)
+    return {
+      ...view,
+      read,
+      write,
+      release: async () => {
+        await act(async () => {
+          release()
+          await gate
+        })
+        for (const toast of toasts) expect.soft(toast).not.toHaveBeenCalled()
+      },
+    }
+  }
+
+  it.each(['write', 'read', 'error'] as const)(
+    '切服后不播旧服回执、不追加读取或让旧缓存变新鲜：%s',
+    async (stage) => {
+      const { qc, switchTo, release, read } = await saving(stage)
+      const key = queryKeys.gamerules('inst-1')
+      switchTo('inst-2')
+      await act(async () => {
+        await qc.invalidateQueries({ queryKey: key, refetchType: 'none' })
+      })
+      const calls = read.mock.calls.length
+      await release()
+      expect.soft(read).toHaveBeenCalledTimes(calls)
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true)
+    },
+  )
+
+  it('切回同名服务器不能复活前一次保存', async () => {
+    const { switchTo, release, read } = await saving('write')
+    switchTo('inst-2')
+    switchTo('inst-1')
+    const input = await screen.findByLabelText('randomTickSpeed 值')
+    const user = userEvent.setup()
+    await user.clear(input)
+    await user.type(input, '17')
+    const calls = read.mock.calls.length
+    await release()
+    expect(read).toHaveBeenCalledTimes(calls)
+    expect(input).toHaveValue('17')
+  })
+
+  it('更换连接后旧写入结束不能解除新保存的在途状态', async () => {
+    const { release, write, qc } = await saving('write')
+    act(() => useConnectionStore.setState({ apiKey: 'new-example' }))
+    expect(qc.getQueryState(queryKeys.gamerules('inst-1'))?.isInvalidated).toBe(true)
+    const user = userEvent.setup()
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    write.mockImplementationOnce(async () => {
+      await gate
+      return { name: 'keepInventory', value: 'true', channel: 'msmp' as const }
+    })
+    const field = screen.getByRole('switch', { name: 'keepInventory 开关' })
+    await user.click(field)
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    try {
+      await release()
+      expect(field).toBeDisabled()
+    } finally {
+      await act(async () => finish())
+    }
+    await waitFor(() => expect(field).toBeEnabled())
+  })
+
+  it.each(['地址', '密钥', '会话'])(
+    '同名实例更换%s后可继续编辑，旧保存不再读回或提示',
+    async (kind) => {
+      const { release, read } = await saving('write')
+      act(() => {
+        if (kind === '地址') useConnectionStore.setState({ baseUrl: 'https://other.invalid' })
+        if (kind === '密钥') useConnectionStore.setState({ apiKey: 'example-new-key' })
+        if (kind === '会话')
+          useAuthStore.setState({
+            session: { token: 'demo-new', sessionId: 'demo-2', expiresAt: '2030-01-01T00:00:00Z' },
+          })
+      })
+      const calls = read.mock.calls.length
+      await release()
+      expect(read).toHaveBeenCalledTimes(calls)
+      expect(screen.getByRole('switch', { name: 'keepInventory 开关' })).toBeEnabled()
+    },
+  )
+})
+
 describe('GamerulePanel 行级编辑', () => {
-  it('bool：点开关 → 保存/取消出现 → 保存走 PUT + 乐观写值 + 保存后刷新一次', async () => {
+  it('外部变更不盖编辑稿，取消按最新值恢复，不发写入或重读', async () => {
+    const user = userEvent.setup()
+    const { qc } = renderPanel()
+    const input = await screen.findByLabelText('randomTickSpeed 值')
+    await user.clear(input)
+    await user.type(input, '11')
+    await act(async () => {
+      applyGameruleChange(qc, 'inst-1', { key: 'randomTickSpeed', value: 8 })
+      applyGameruleChange(qc, 'inst-1', { key: 'keepInventory', value: true })
+    })
+    await waitFor(() => expect(within(row('keepInventory')).getByRole('switch')).toBeChecked())
+    expect(input).toHaveValue('11')
+    await user.click(screen.getByRole('button', { name: '取消' }))
+    expect(input).toHaveValue('8')
+    expect(writes).toEqual([])
+    expect(gameruleHits).toBe(1)
+  })
+
+  it('保存后的读回尚未返回时，控件不以提交值盖住新推送', async () => {
+    const user = userEvent.setup()
+    const { qc } = renderPanel()
+    const input = await screen.findByLabelText('randomTickSpeed 值')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get(
+        '*/api/v1/instances/inst-1/gamerules',
+        async () => {
+          gameruleHits++
+          await gate
+          return ok(SNAPSHOT)
+        },
+        { once: true },
+      ),
+    )
+    try {
+      await user.clear(input)
+      await user.type(input, '11')
+      await user.click(screen.getByRole('button', { name: '保存' }))
+      await waitFor(() => expect(gameruleHits).toBe(2))
+      await waitFor(() => expect(input).toHaveValue('11'))
+      await act(async () => {
+        applyGameruleChange(qc, 'inst-1', { key: 'randomTickSpeed', value: 8 })
+      })
+      await waitFor(() => expect(input).toHaveValue('8'))
+    } finally {
+      release()
+    }
+    expect(await screen.findByText(/randomTickSpeed.*当前值为 8.*提交值 11/)).toBeInTheDocument()
+    expect(input).toHaveValue('8')
+  })
+
+  it('bool：点开关 → 保存/取消出现 → 保存后刷新一次并确认当前值', async () => {
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('keepInventory')
@@ -365,7 +551,6 @@ describe('GamerulePanel 行级编辑', () => {
       within(row('keepInventory')).getByRole('switch', { name: 'keepInventory 开关' }),
     )
     expect(screen.getByRole('button', { name: '保存' })).toBeInTheDocument()
-    // 刷新后服务端也认这条改动：保存后的重取要与乐观值一致
     snapshot = {
       source: 'rcon',
       rules: SNAPSHOT.rules.map((r) => (r.name === 'keepInventory' ? { ...r, value: 'true' } : r)),
@@ -384,10 +569,8 @@ describe('GamerulePanel 行级编辑', () => {
     expect(screen.queryByRole('button', { name: '保存' })).not.toBeInTheDocument()
   })
 
-  /* 验收口径（重试成功后看到服务端值）单列一条。它**不承重**：重试走的就是 reload()，
-     新写法（无条件清）与旧写法（仅成功时清）在这一条上都清——重试本身成功了。
-     真正能区分实现的路径是「重取失败后，由别处触发的成功取数」，见下一条。 */
-  it('保存成功但重取失败：点重试取到后显示服务端值', async () => {
+  it('保存后读取失败：不宣称生效，点重试取到后显示服务端值', async () => {
+    writeChannel = 'rcon'
     const user = userEvent.setup()
     renderPanel()
     await screen.findByText('keepInventory')
@@ -398,6 +581,8 @@ describe('GamerulePanel 行级编辑', () => {
     snapshotStatus = 503
     await user.click(screen.getByRole('button', { name: '保存' }))
     expect(await screen.findByText(/未能读取当前值/)).toBeInTheDocument()
+    expect(await screen.findByText(/keepInventory.*未能确认当前值/)).toBeInTheDocument()
+    expect(screen.queryByText(/已更新规则 keepInventory/)).not.toBeInTheDocument()
 
     snapshotStatus = 200
     snapshot = SNAPSHOT
@@ -410,11 +595,7 @@ describe('GamerulePanel 行级编辑', () => {
     )
   })
 
-  /* 乐观值没有 TTL：它只该活在「提交成功 → 这一轮重取结束」之间。下面这条走的是
-     「重取失败之后、由别处触发的成功取数」——那条路径不经过 reload()，乐观值若没在失败
-     那一轮清掉，就会在这里顶替服务端值。用 invalidateQueries 触发正是为了绕开 reload()，
-     否则两种写法都会被 reload 顺手清掉，用例区分不了实现。 */
-  it('保存成功但重取失败：乐观值不残留（后续成功取数显示服务端值）', async () => {
+  it('保存后读取失败：其它途径触发的重新取数以实况为准', async () => {
     const user = userEvent.setup()
     const { qc } = renderPanel()
     await screen.findByText('keepInventory')

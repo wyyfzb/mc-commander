@@ -26,6 +26,33 @@ export function _logTailPath() {
   return path.join(this.serverPath, 'logs', 'latest.log');
 }
 
+// latest.log 文件头只用于核实当前进程的启动信息，不重放其中的游戏事件。
+export function _readAdoptedStartup() {
+  if (!this.adopted || !this.isRunning || !this.adoptedPid) return null;
+  if (this._adoptedHeader?.current()) return this._adoptedHeader.text;
+  const start = this._procStartTimeMs(this.adoptedPid);
+  if (start == null || start !== this.startTime) return null;
+  try {
+    const file = this._logTailPath();
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.birthtimeMs < start) return null;
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(Math.min(stat.size, 128 * 1024));
+      const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
+      const end = buf.lastIndexOf(10, bytes - 1);
+      if (end < 0) return null;
+      const text = buf.toString('utf8', 0, end + 1);
+      this._adoptedHeader = { text, current: this._currentRunGuard() };
+      return text;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
 /** 接管成功后启动续读（接管实例专用）。首次轮询只记录文件末尾位置——
  *  构造期的 _loadLogBufferFromLatestLog 已回填尾部内容，从末尾起读避免重复。 */
 export function _startAdoptedLogTail() {
@@ -36,6 +63,8 @@ export function _startAdoptedLogTail() {
     remainder: '',
     decoder: new StringDecoder('utf8'),
   };
+  // 立即记录文件末尾偏移，避免漏掉首次定时续读前写入的行。
+  this._pollAdoptedLogTail();
   this._logTailTimer = setInterval(() => this._pollAdoptedLogTail(), LOG_TAIL_INTERVAL_MS);
   // 不阻塞面板进程退出
   this._logTailTimer.unref?.();

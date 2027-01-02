@@ -178,6 +178,9 @@ function mockPlayer(overrides: Partial<Player>): Player {
     xpLevel: 12,
     spawnPoint: { x: 0, y: 64, z: 0 },
     respawnPoint: null,
+    respawnKnown: false,
+    sessionId: overrides.isOnline === false ? null : `session-${overrides.name ?? 'Steve'}`,
+    statsVersion: 0,
     position: { x: 123.5, y: 64, z: -456.2 },
     gameMode: 'survival',
     dimension: 'overworld',
@@ -279,6 +282,8 @@ export const mockWorldInfo: WorldInfo = {
   onlineMode: true,
   lastSave: new Date(Date.now() - 5 * 60_000).toISOString(),
   gameDays: 42,
+  difficultySource: 'live',
+  gameModeSource: 'save',
   dimensions: [
     { name: '主世界', icon: '🌍', playerCount: 2 },
     { name: '下界', icon: '🔥', playerCount: 1 },

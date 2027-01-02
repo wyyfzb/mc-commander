@@ -15,7 +15,14 @@ import { localDateKey } from '../utils/local-date.js';
 // offline uuid / stats 时长读取全仓公共实现（与 routes/players.js 共用 player-utils.js）
 import {
   offlineUuid as computeOfflineUuid,
-  getTotalPlayTime,
+  isSafePlayerName,
+  nextPlayerStatsVersion,
+  parsePlayerDimension,
+  parsePlayerGameMode,
+  readPlayerLocation,
+  playerEntityData,
+  playerReadings,
+  playerSnapshot,
   readUuidFromUsercache,
   readShadowProfile,
   resolveShadowProfilePath,
@@ -48,12 +55,14 @@ import * as msmpNotifications from './mc-server/msmp-notifications.js';
 import * as msmpMethods from './mc-server/msmp-methods.js';
 import * as crashArtifacts from './mc-server/crash-artifacts.js';
 import * as gameruleReader from './mc-server/gamerule-reader.js';
+import { accountedDeaths, readHealth } from './mc-server/game-events.js';
 import * as threadDump from './mc-server/thread-dump.js';
 import * as worldRollback from './mc-server/world-rollback.js';
 import * as logArchive from './mc-server/log-archive.js';
 import * as structuredLogConfig from './mc-server/structured-log-config.js';
 import { logger } from '../utils/logger.js';
 
+const latestDetails = new WeakMap();
 const EQUIPMENT_SLOTS = { head: 103, chest: 102, legs: 101, feet: 100, offhand: -106 };
 
 // 只拆最外层的字段。组件内的物品、引号和嵌套列表都不应改变外层槽位或完整性判断。
@@ -1135,7 +1144,7 @@ export class MCServerInstance extends EventEmitter {
     this._initializeRuntimeState();
     this._attachOutputStreamListeners();
     this._attachExitListener();
-    this._finalizeStartup();
+    this.emit('status', { event: 'started' });
   }
 
   async _rconEnsureConnected() {
@@ -1273,19 +1282,24 @@ export class MCServerInstance extends EventEmitter {
   /// @returns {number|null}
   async _queryAttribute(rconFn, name, oldId, newId, useBase = false) {
     const suffix = useBase ? ' base get' : ' get';
-    // 旧版 (≤1.21.1): minecraft:generic.<attr>
-    let result = await rconFn(`attribute ${name} ${oldId}${suffix}`).catch(() => null);
-    if (result) {
-      // /attribute get 输出: "Total value for attribute ... is 8.0"
-      // /attribute base get 输出: "Base value of attribute ... is 20.0"
-      const m = result.match(/is\s+([\d.]+)/);
-      if (m) return parseFloat(m[1]);
-    }
-    // 新版 (1.21.2+ / 26.x): minecraft:<attr>（移除 generic. 前缀）
-    result = await rconFn(`attribute ${name} ${newId}${suffix}`).catch(() => null);
-    if (result) {
-      const m = result.match(/is\s+([\d.]+)/);
-      if (m) return parseFloat(m[1]);
+    // 1.21.2 起移除 generic. 前缀。优先查当前版本，不让每个玩家每轮先失败一次。
+    const ids =
+      (compareVersions(this._getMcVersion(), '1.21.2') ?? -1) >= 0
+        ? [newId, oldId]
+        : [oldId, newId];
+    for (const id of ids) {
+      const text = await rconFn(`attribute ${name} ${id}${suffix}`).catch(() => null);
+      if (typeof text !== 'string') continue;
+      const match = text
+        .trim()
+        .match(
+          /^(?:The )?(?:Total |Base )?value (?:of|for) attribute (.+?)(?: for (?:entity )?(\S+))? is (\d+(?:\.\d+)?)$/i,
+        );
+      if (!match || (match[2] && match[2] !== name)) continue;
+      const expected = newId.slice('minecraft:'.length).replaceAll('_', ' ');
+      if (match[1] !== oldId && match[1] !== newId && match[1].toLowerCase() !== expected) continue;
+      const value = Number(match[3]);
+      if (Number.isFinite(value)) return value;
     }
     return null;
   }
@@ -1523,6 +1537,7 @@ export class MCServerInstance extends EventEmitter {
       assertCanSend();
       this.emit('log', { text: `> ${auditCommand}`, type: 'command' });
       if (this.isRconConnected) {
+        const request = this._beginWorldCommand(command);
         try {
           response = await this._rconSend(command, assertCanSend);
           if (typeof response !== 'string') throw new AppError(ErrorCodes.COMMAND_UNCONFIRMED);
@@ -1532,8 +1547,8 @@ export class MCServerInstance extends EventEmitter {
             err.isCommandExecutionError = true;
             throw err;
           }
-          if (sameRun() && /^(?:minecraft:)?(?:weather|time set)\s/i.test(command)) {
-            this._applyWorldFeedback(response.trim());
+          if (sameRun() && request) {
+            this._applyWorldFeedback(response.trim(), { request });
           }
           success = true;
           return response;
@@ -1541,6 +1556,8 @@ export class MCServerInstance extends EventEmitter {
           if (err instanceof AppError) throw err;
           // 已发包但没收到回执时不能重发给 stdin，命令可能已经生效。
           if (!err?.rconConfirmedNotSent) throw new AppError(ErrorCodes.COMMAND_UNCONFIRMED);
+        } finally {
+          if (request) this._worldWrites.delete(request);
         }
       }
       assertCanSend();
@@ -2047,6 +2064,7 @@ export class MCServerInstance extends EventEmitter {
             ...dataCopy,
             ...cached,
             _cachedDetails: undefined,
+            statsVersion: undefined,
             events: mergedEvents,
             // lastSeen 语义为「最后离线时间」：仅在玩家离开/服务器退出时由调用方
             // 设置为离线时刻。日常 60s 自动保存/在线保存不得用 Date.now() 覆盖，
@@ -2237,21 +2255,26 @@ export class MCServerInstance extends EventEmitter {
     }
   }
 
-  async _loadInventoryFromRcon(playerName) {
+  async _loadInventoryFromRcon(playerName, send = (cmd) => this.sendCommandWithResponse(cmd)) {
     if (!this.isRconConnected) return null;
     // Java 1.21.5 起玩家护甲与副手单独存放；未知版本也核对独立区。
     const fields = ['Inventory', 'EnderItems'];
-    if ((compareVersions(this._getMcVersion(), '1.21.5') ?? 0) >= 0) fields.push('equipment');
+    const splitEquipment = compareVersions(this._getMcVersion(), '1.21.5');
+    if ((splitEquipment ?? 0) >= 0) fields.push('equipment');
     const lists = { Inventory: [], EnderItems: [] };
     try {
       for (const field of fields) {
-        const response = await this.sendCommandWithResponse(
-          'data get entity ' + playerName + ' ' + field,
-          { timeout: 5000 },
-        );
+        const response = await send(`data get entity ${playerName} ${field}`);
         if (!response) return { inventoryIssue: 'failed' };
-        const raw = this._extractNbtFromResponse(response);
+        const raw = this._extractNbtFromResponse(response, playerName);
         const equipment = field === 'equipment';
+        // 26.3 空装备可省略整个键；只在已知独立装备格式且前两份列表完整时认此回执。
+        if (
+          equipment &&
+          splitEquipment != null &&
+          response === 'Found no elements matching equipment'
+        )
+          continue;
         if (!raw?.startsWith(equipment ? '{' : '[')) return { inventoryIssue: 'incomplete' };
         const parts = splitSnbt(raw);
         if (!parts) return { inventoryIssue: 'truncated' };
@@ -2279,10 +2302,8 @@ export class MCServerInstance extends EventEmitter {
     }
   }
 
-  _extractNbtFromResponse(text) {
-    return typeof text === 'string'
-      ? (text.match(/has the following entity data:\s*([\s\S]+)$/)?.[1]?.trim() ?? null)
-      : null;
+  _extractNbtFromResponse(text, playerName) {
+    return playerEntityData(text, playerName ?? text?.split(' ', 1)[0]);
   }
 
   _parseSnbtItemList(snbt, parts = splitSnbt(snbt)) {
@@ -2311,233 +2332,135 @@ export class MCServerInstance extends EventEmitter {
     return { id, count, slot, durability: null, enchanted, customName };
   }
 
-  async getPlayerDetails(playerName, knownUuid) {
-    const player = this.players.get(playerName);
-    const savedData = this._loadPlayerData(playerName);
-
-    // 合并事件：内存（实时）优先，合并 playerdata（服务端重启后不丢失）
-    const memEvents = this.playerEvents.get(playerName) || [];
-    const savedEvents = Array.isArray(savedData?.events) ? savedData.events : [];
-    const events = this._mergePlayerEvents(savedEvents, memEvents);
-
-    // 会话历史：内存（含当前在线会话）或 playerdata
-    const sessions =
-      player?.sessions && player.sessions.length > 0
-        ? player.sessions
-        : Array.isArray(savedData?.sessions)
-          ? savedData.sessions
-          : [];
-
-    // 统计（优先 MC 官方真实统计，回退会话/事件聚合）
-    const stats = this._computePlayerStats(sessions, events, player, playerName);
-
-    const details = {
-      name: playerName,
-      isOnline: this.players.has(playerName),
-      health: null,
-      maxHealth: null,
-      hunger: null,
-      xpLevel: null,
-      xpProgress: null,
-      gameMode: null,
-      dimension: null,
-      position: null,
-      spawnPoint: null,
-      respawnPoint: null,
-      events,
-      totalPlayTime: 0,
-      sessions,
-      stats,
-      inventory: null,
+  async getPlayerRespawn(name) {
+    const player = this.players.get(name);
+    const unknown = { respawnPoint: null, respawnKnown: false };
+    if (!player || !isSafePlayerName(name) || !this.isRconConnected) return unknown;
+    const sameRun = this._currentRunGuard();
+    const current = () => sameRun() && this.players.get(name) === player;
+    const read = async (key) => {
+      if (!current()) return null;
+      return this.sendCommandWithResponse(`data get entity ${name} ${key}`).catch(() => null);
     };
-
-    // 优先使用我自行追踪的累计游戏时长（来自 playerdata 持久化）
-    const accumulatedTime = player?.totalPlayTime || savedData?.totalPlayTime || 0;
-    const sessionSeconds = player?.joinTime ? Math.floor((Date.now() - player.joinTime) / 1000) : 0;
-    details.totalPlayTime = accumulatedTime + sessionSeconds;
-
-    // 尝试从 stats 文件读取总游戏时长（MC 官方统计）。
-    // 与 players.js 列表接口取大值语义保持一致（仅当 stats 值更大时采用，
-    // 避免 stats 文件缺失时清零）：
-    // 仅当 stats 值更大时采用 stats，否则保留自追踪累计值 + 会话时长，
-    // 避免 stats 文件缺失（getTotalPlayTime 返回 0）时把详情页总时长清零。
-    const uuid = knownUuid || this._getPlayerUuid(playerName) || '';
-    // uuid 空串（usercache 缺失）时 getTotalPlayTime 内部走 offline uuid 兜底
-    const statsPlayTime = getTotalPlayTime({
-      serverPath: this.serverPath,
-      uuid,
-      playerName,
-      levelName: this._getSafeLevelName(),
-    });
-    if (statsPlayTime > details.totalPlayTime) {
-      details.totalPlayTime = statsPlayTime;
+    // 复活点可能与玩家当前维度不同。只接受同一会话、同一数据格式下的完整目的地。
+    const destination = async (key, point) => {
+      const dimension = parsePlayerDimension(await read(key), name, { raw: true });
+      if (!current()) return null;
+      if (!dimension) return unknown;
+      return { respawnPoint: { ...point, dimension }, respawnKnown: true };
+    };
+    const modern = await read('respawn.pos');
+    if (!current()) return null;
+    // 26.x 使用 Int Array；1.21.4 使用三个独立整数字段。
+    const coordinates = playerEntityData(modern, name)?.match(
+      /^\[(?:I;\s*)?(-?\d+)(?:\.0+)?[dD]?,\s*(-?\d+)(?:\.0+)?[dD]?,\s*(-?\d+)(?:\.0+)?[dD]?\]$/,
+    );
+    if (coordinates) {
+      const [x, y, z] = coordinates.slice(1).map(Number);
+      return destination('respawn.dimension', { x, y, z });
     }
-
-    // 物品栏：先尝试 dat 文件快照（离线/在线均可用，为上次存档的快照）。
-    // _loadInventoryFromDat 内部有 offline uuid 兜底——uuid 空串传入即可
-    const datInventory = this._loadInventoryFromDat(uuid, playerName);
-    if (datInventory) details.inventory = datInventory;
-
-    // 世界出生点：从 level.dat 缓存读取（离线/在线均可用）
-    if (this._worldSpawn) {
-      details.spawnPoint = { ...this._worldSpawn };
+    const legacy = await read('SpawnX');
+    if (!current()) return null;
+    // 未命中路径和命令失败是两种结果；只有两个路径都确认不存在才能回退世界出生点。
+    if (
+      /^Found no elements matching respawn(?:\.pos)?$/.test(modern) &&
+      legacy === 'Found no elements matching SpawnX'
+    ) {
+      return { respawnPoint: null, respawnKnown: true };
     }
+    const integer = (text) => playerEntityData(text, name)?.match(/^-?\d+$/)?.[0];
+    const x = integer(legacy);
+    if (x == null) return unknown;
+    const y = integer(await read('SpawnY'));
+    const z = integer(await read('SpawnZ'));
+    if (!current()) return null;
+    if (y == null || z == null) return unknown;
+    return destination('SpawnDimension', { x: Number(x), y: Number(y), z: Number(z) });
+  }
 
-    if (!this.isRunning || !details.isOnline) {
+  async getPlayerDetails(name, knownUuid, base) {
+    const player = this.players.get(name);
+    const uuid = knownUuid ?? this._getPlayerUuid(name) ?? '';
+    const details = base
+      ? { ...base }
+      : playerSnapshot(this, name, uuid, this._loadPlayerData(name), this._worldSpawn);
+    if (!player || !this.isRunning || !this.isRconConnected || !isSafePlayerName(name)) {
+      details.inventory = this._loadInventoryFromDat(uuid, name);
       return details;
     }
 
-    // RCON 串行调用（MC 服务器并行 RCON 存在响应交叉问题）
-    if (this.isRconConnected) {
-      try {
-        // 连接失败（如服务器重启/RCON 端口暂时不可达）时返回 null，
-        // 绝不让连接错误消息（如 "connect ECONNREFUSED 127.0.0.1:25575"）混入数据解析
-        const _r = (cmd) => this.sendCommandWithResponse(cmd, { timeout: 5000 }).catch(() => null);
-        // 仅当响应是有效的 data get 成功输出（"xxx has the following entity data: 值"）时才解析，
-        // 命令失败/连接错误的返回文本不包含该标记，直接跳过，避免被正则误解析为坐标/数值
-        const _isValidDataGet = (resp) =>
-          typeof resp === 'string' && resp.includes('has the following entity data');
+    const sameRun = this._currentRunGuard();
+    const current = () => sameRun() && this.players.get(name) === player;
+    const request = Symbol();
+    latestDetails.set(player, request);
+    const send = async (cmd) => {
+      if (!current()) return null;
+      return this.sendCommandWithResponse(cmd).catch(() => null);
+    };
+    const get = (field) => send(`data get entity ${name} ${field}`);
+    const entity = async (field) => playerEntityData(await get(field), name);
 
-        const posResult = await _r(`data get entity ${playerName} Pos`);
-        const healthResult = await _r(`data get entity ${playerName} Health`);
-        const hungerResult = await _r(`data get entity ${playerName} foodLevel`);
-        const xpResult = await _r(`data get entity ${playerName} XpLevel`);
-        const gmResult = await _r(`data get entity ${playerName} playerGameType`);
-        const dimResult = await _r(`data get entity ${playerName} Dimension`);
-
-        const posMatch = _isValidDataGet(posResult)
-          ? posResult.match(/\[(-?[\d.]+)(?:d)?, (-?[\d.]+)(?:d)?, (-?[\d.]+)(?:d)?\]/)
-          : null;
-        if (posMatch) {
-          details.position = {
-            x: parseFloat(posMatch[1]),
-            y: parseFloat(posMatch[2]),
-            z: parseFloat(posMatch[3]),
-          };
-        }
-
-        // 注意：data get entity 返回格式为 "玩家名 has the following entity data: 值"
-        // 正则必须通过冒号定位避免匹配到玩家名中的数字
-        const healthMatch = _isValidDataGet(healthResult)
-          ? healthResult.match(/:\s*([\d.]+)/)
-          : null;
-        if (healthMatch) details.health = parseFloat(healthMatch[1]);
-
-        // MaxHealth：使用 /attribute 按属性名查询基值（兼容新旧版属性ID变更）
-        // 旧代码用 Attributes[0].base 硬编码索引，插件改变属性顺序时会读到错误值
-        const maxHealthVal = await this._queryAttribute(
-          _r,
-          playerName,
-          'minecraft:generic.max_health',
-          'minecraft:max_health',
-          true,
-        );
-        // 查不到就留 null（前端显示 --）：编造成 20 会与真实 health 组成错误比例，
-        // 而「未知」这条路前端本来就支持
-        details.maxHealth = maxHealthVal ?? null;
-
-        // 护甲：使用 /attribute 查询最终值（含装备加成），兼容新旧版
-        const armorVal = await this._queryAttribute(
-          _r,
-          playerName,
-          'minecraft:generic.armor',
-          'minecraft:armor',
-        );
-        if (armorVal != null) details.armor = armorVal;
-
-        const hungerMatch = _isValidDataGet(hungerResult) ? hungerResult.match(/:\s*(\d+)/) : null;
-        if (hungerMatch) details.hunger = parseInt(hungerMatch[1]);
-
-        const xpMatch = _isValidDataGet(xpResult) ? xpResult.match(/:\s*(\d+)/) : null;
-        if (xpMatch) details.xpLevel = parseInt(xpMatch[1]);
-
-        const gmMatch = _isValidDataGet(gmResult) ? gmResult.match(/:\s*(\d+)/) : null;
-        if (gmMatch) {
-          const gm = parseInt(gmMatch[1]);
-          const gmMap = { 0: 'survival', 1: 'creative', 2: 'adventure', 3: 'spectator' };
-          details.gameMode = gmMap[gm] ?? null;
-        }
-
-        const dimension = dimResult?.match(
-          /has the following entity data:\s*["']?minecraft:(overworld|the_nether|the_end)["']?\s*$/,
-        )?.[1];
-        if (dimension) details.dimension = dimension.replace(/^the_/, '');
-        for (const [field, key] of [
-          ['Fire', 'isBurning'],
-          ['TicksFrozen', 'isFrozen'],
-        ]) {
-          const response = await _r('data get entity ' + playerName + ' ' + field);
-          const ticks = response?.match(/has the following entity data:\s*(-?\d+)[sS]?\s*$/)?.[1];
-          if (ticks !== undefined) details[key] = Number(ticks) > 0;
-        }
-
-        // 个人复活点（床/重生锚），兼容新旧版数据格式：
-        // - MC 1.21.2+/26.x : respawn compound（pos 为 Int Array，RCON 输出 [I; x, y, z]）
-        // - 旧版（< 1.21.2）  : 顶层 SpawnX/SpawnY/SpawnZ 三个 Int
-        let respawnPoint = null;
-        const respawnPosResult = await _r(`data get entity ${playerName} respawn.pos`);
-        // 匹配 [I; 100, 64, -50]、[100, 64, -50]、[100.0d, 64.0d, -50.0d] 等输出形态
-        const respawnPosMatch = _isValidDataGet(respawnPosResult)
-          ? respawnPosResult.match(
-              /\[(?:I;\s*)?(-?[\d.]+)[a-zA-Z]?[\s,]+(-?[\d.]+)[a-zA-Z]?[\s,]+(-?[\d.]+)[a-zA-Z]?/,
-            )
-          : null;
-        if (respawnPosMatch) {
-          respawnPoint = {
-            x: parseInt(respawnPosMatch[1], 10),
-            y: parseInt(respawnPosMatch[2], 10),
-            z: parseInt(respawnPosMatch[3], 10),
-          };
-        }
-
-        // 旧版兜底：顶层 SpawnX/SpawnY/SpawnZ
-        if (!respawnPoint) {
-          const spawnXResult = await _r(`data get entity ${playerName} SpawnX`);
-          const spawnXMatch = _isValidDataGet(spawnXResult)
-            ? spawnXResult.match(/:\s*(-?[\d.]+)/)
-            : null;
-          if (spawnXMatch) {
-            const spawnYResult = await _r(`data get entity ${playerName} SpawnY`);
-            const spawnZResult = await _r(`data get entity ${playerName} SpawnZ`);
-            const spawnYMatch = _isValidDataGet(spawnYResult)
-              ? spawnYResult.match(/:\s*(-?[\d.]+)/)
-              : null;
-            const spawnZMatch = _isValidDataGet(spawnZResult)
-              ? spawnZResult.match(/:\s*(-?[\d.]+)/)
-              : null;
-            if (spawnYMatch && spawnZMatch) {
-              respawnPoint = {
-                x: parseInt(spawnXMatch[1], 10),
-                y: parseInt(spawnYMatch[1], 10),
-                z: parseInt(spawnZMatch[1], 10),
-              };
-            }
-          }
-        }
-
-        if (respawnPoint) {
-          details.respawnPoint = respawnPoint;
-        }
-
-        // 缓存 RCON 获取的详情到玩家对象
-        const playerEntry = this.players.get(playerName);
-        if (playerEntry) {
-          if (!playerEntry._cachedDetails) playerEntry._cachedDetails = {};
-          Object.assign(playerEntry._cachedDetails, details);
-        }
-
-        // 物品栏增强：在线玩家尝试 RCON 实时查询，成功则覆盖 dat 快照
-        // RCON 整包查询受 4096 字节限制，截断时降级保留 dat 快照
-        const rconInventory = await this._loadInventoryFromRcon(playerName);
-        if (rconInventory) Object.assign(details, rconInventory);
-
-        return details;
-      } catch (e) {
-        logger.warn(`RCON 获取玩家详情失败 ${playerName}:`, e.message);
-      }
+    // 首次采样前按目标补读；有样本后与名单、WS 共用同一版。
+    const version = details.statsVersion || nextPlayerStatsVersion(player);
+    if (!details.statsVersion) {
+      const { dimension, position } = await readPlayerLocation(get, name);
+      details.position = position;
+      details.dimension = dimension;
+      details.health = readHealth(await get('Health'), name);
+      details.gameMode = parsePlayerGameMode(await get('playerGameType'), name);
+      details.armor = await this._queryAttribute(
+        send,
+        name,
+        'minecraft:generic.armor',
+        'minecraft:armor',
+      );
     }
+    if (!current()) return null;
+    const integer = (value) => (/^\d+$/.test(value) ? Number(value) : null);
+    details.hunger = integer(await entity('foodLevel'));
+    details.xpLevel = integer(await entity('XpLevel'));
+    details.maxHealth = await this._queryAttribute(
+      send,
+      name,
+      'minecraft:generic.max_health',
+      'minecraft:max_health',
+      true,
+    );
+    for (const [field, key] of [
+      ['Fire', 'isBurning'],
+      ['TicksFrozen', 'isFrozen'],
+    ]) {
+      const ticks = (await entity(field))?.match(/^(-?\d+)[sS]?$/)?.[1];
+      if (ticks !== undefined) details[key] = Number(ticks) > 0;
+    }
+    if (!current()) return null;
+    const respawn = await this.getPlayerRespawn(name);
+    if (!respawn || !current()) return null;
+    Object.assign(details, respawn);
+    const inventory = await this._loadInventoryFromRcon(name, send);
+    if (!current()) return null;
+    if (inventory) Object.assign(details, inventory);
+    if (!details.inventory) details.inventory = this._loadInventoryFromDat(uuid, name);
 
-    // RCON 不可用时返回基本详情（health/position 等字段为 null）
+    // 背包、事件、权限不进入采样缓存；查询期间采样更新时以整轮读数为准。
+    const cache = (player._cachedDetails ??= {});
+    if ((player.statsVersion ?? 0) >= version) {
+      Object.assign(details, playerReadings(cache), { statsVersion: player.statsVersion });
+    } else if (
+      [details.health, details.armor, details.position, details.gameMode, details.dimension].some(
+        (value) => value != null,
+      )
+    ) {
+      Object.assign(cache, playerReadings(details));
+      player.statsVersion = version;
+      details.statsVersion = version;
+    }
+    if (latestDetails.get(player) === request) {
+      cache.hunger = details.hunger;
+      cache.xpLevel = details.xpLevel;
+      cache.maxHealth = details.maxHealth;
+      if (details.respawnKnown) cache.respawnPoint = details.respawnPoint;
+    }
     return details;
   }
 
@@ -2559,7 +2482,7 @@ export class MCServerInstance extends EventEmitter {
 
   /// 从 MC 官方统计文件读取玩家真实统计（MC 26.1+ 位于 world/players/stats/<uuid>.json）。
   /// 会话计数区分新玩家尚无统计文件与读取失败；后者不能作为零基线。
-  _loadPlayerRealStats(playerName, sessionUuid) {
+  _loadPlayerRealStats(playerName, sessionUuid, { missingAsZero = false } = {}) {
     try {
       const uuid = sessionUuid ?? this._getPlayerUuid(playerName);
       const levelName = this._getSafeLevelName();
@@ -2584,15 +2507,17 @@ export class MCServerInstance extends EventEmitter {
           return null;
         }
         const custom = raw?.stats?.['minecraft:custom'] ?? raw?.['minecraft:custom'];
-        if (!custom || typeof custom !== 'object') return null;
+        if (!custom || typeof custom !== 'object' || Array.isArray(custom)) return null;
+        const deaths = Object.hasOwn(custom, 'minecraft:deaths') ? custom['minecraft:deaths'] : 0;
+        if (!Number.isSafeInteger(deaths) || deaths < 0) return null;
         return {
-          deaths: custom['minecraft:deaths'] ?? null,
+          deaths,
           sleepInBed: custom['minecraft:sleep_in_bed'] ?? null,
           playTime: custom['minecraft:play_time'] ?? null,
           leaveGame: custom['minecraft:leave_game'] ?? null,
         };
       }
-      if (sessionUuid) return { deaths: 0 };
+      if (sessionUuid && missingAsZero) return { deaths: 0 };
     } catch {}
     return null;
   }
@@ -2604,12 +2529,13 @@ export class MCServerInstance extends EventEmitter {
   /// deathCount / achievementCount / sleepCount。
   _computePlayerStats(sessions, events, player, playerName) {
     const now = Date.now();
+    const counted = accountedDeaths(player);
 
     // MC 官方真实统计优先：从 world/players/stats/<uuid>.json 读取
     // deaths / sleep_in_bed / play_time / leave_game；文件缺失时回退自建近似。
     // 成就计数用日志解析事件（MC advancements 文件是进度树结构，解析成本高于收益）。
     if (playerName) {
-      const real = this._loadPlayerRealStats(playerName);
+      const real = this._loadPlayerRealStats(playerName, player?.uuid);
       if (
         real &&
         (real.deaths != null ||
@@ -2635,7 +2561,7 @@ export class MCServerInstance extends EventEmitter {
           totalOnline: real.playTime != null ? Math.floor(real.playTime / 20) : 0,
           loginCount: real.leaveGame ?? sessions.length,
           offlineSince,
-          deathCount: real.deaths ?? 0,
+          deathCount: Math.max(counted ?? 0, real.deaths ?? 0),
           achievementCount,
           sleepCount: real.sleepInBed ?? 0,
         };
@@ -2663,12 +2589,20 @@ export class MCServerInstance extends EventEmitter {
     let achievementCount = 0;
     let sleepCount = 0;
     for (const e of events) {
-      if (e.type === 'death') deathCount++;
+      if (e.type === 'death')
+        deathCount += Number.isSafeInteger(e.count) && e.count > 0 ? e.count : 1;
       else if (e.type === 'achievement') achievementCount++;
       else if (e.type === 'sleep') sleepCount++;
     }
 
-    return { totalOnline, loginCount, offlineSince, deathCount, achievementCount, sleepCount };
+    return {
+      totalOnline,
+      loginCount,
+      offlineSince,
+      deathCount: counted ?? deathCount,
+      achievementCount,
+      sleepCount,
+    };
   }
 }
 

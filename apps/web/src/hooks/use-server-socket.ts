@@ -1,13 +1,17 @@
 import { useEffect, useRef } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   instanceStartupStateSchema,
+  wsGameruleChangedPayloadSchema,
+  wsPlayerStatsPayloadSchema,
   wsWeatherPayloadSchema,
   type NotificationItem,
   type WsStatusEventName,
 } from '@mc-commander/schemas'
 import { McSocket } from '@/api/ws'
 import { queryKeys } from '@/api/queries'
+import { applyGameruleChange } from '@/features/world/queries'
+import { applyPlayerStats } from '@/features/players/queries'
 import { useConnectionStore } from '@/stores/connection'
 import { useAuthStore } from '@/stores/auth'
 import { useServerStore } from '@/stores/server'
@@ -25,7 +29,7 @@ import { apiGetNotifications } from '@/api/notifications'
 import { useTerminalStore } from '@/stores/terminal'
 import { readHostMemoryPercent } from '@/lib/instance-memory'
 import { sessionAppliesToPanel } from '@/lib/mc-connection'
-import type { InstanceStatus, Player, UpgradeStage, WsMessage } from '@/api/types'
+import type { InstanceStatus, UpgradeStage, WsMessage } from '@/api/types'
 import { validateWsPayload } from '@/api/ws-payload-validation'
 
 /**
@@ -46,6 +50,12 @@ let socketStateHandler: ((state: { open: boolean }) => void) | null = null
 /** 手动重连入口（降级横幅「重连」按钮用；无单例时返回 null 由调用方兜底） */
 export function getSocketSingleton(): McSocket | null {
   return socketSingleton
+}
+
+// 首读没有缓存时，单独 invalidate 会复用在途旧请求；跨过连接或会话边界必须另读。
+function reconcile(client: QueryClient, queryKey: readonly unknown[]) {
+  void client.cancelQueries({ queryKey })
+  void client.invalidateQueries({ queryKey })
 }
 
 export function useServerSocket(instanceId: string | null) {
@@ -72,6 +82,8 @@ export function useServerSocket(instanceId: string | null) {
 
   // 当前订阅的服务器（ref 供事件处理器读取最新值）
   const instanceRef = useRef(instanceId)
+  const pushState = useRef<boolean | undefined>(undefined)
+  const subscribedId = useRef<string | null>(null)
   // eslint-disable-next-line react/refs -- latest-ref 模式：WS 事件处理器闭包读最新 instanceId，避免重建连接
   instanceRef.current = instanceId
 
@@ -88,8 +100,11 @@ export function useServerSocket(instanceId: string | null) {
       return
     }
 
+    let disconnected = false
     // 连接身份包含面板地址：同 API Key 换地址也是另一条通道，不能复用旧连接
     if (socketSingleton && !socketSingleton.credentialsMatch({ apiKey, sessionToken, baseUrl })) {
+      disconnected = true
+      pushState.current = undefined
       // 换凭据后旧正文/计数不得短暂露出（缓存隔离按面板身份，API Key 变更时键不变）
       queryClient.removeQueries({ queryKey: queryKeys.notificationsRoot() })
       socketSingleton.close()
@@ -171,7 +186,18 @@ export function useServerSocket(instanceId: string | null) {
     }
     const handleSocketState = ({ open }: { open: boolean }) => {
       setSocketConnected(open)
-      if (!open) return
+      if (!open) {
+        disconnected = true
+        pushState.current = undefined
+        return
+      }
+      const id = instanceRef.current
+      if (id && disconnected) {
+        socket?.subscribe(id)
+        reconcile(queryClient, queryKeys.gamerules(id))
+        reconcile(queryClient, queryKeys.players(id))
+      }
+      disconnected = false
       setHasConnectedOnce(true)
       // 每次重连先重建水位：断线期间的写入只进收件箱，不补弹
       lastToastId = null
@@ -271,6 +297,8 @@ export function useServerSocket(instanceId: string | null) {
       }
       if (msg.type === 'taskFailed' || msg.type === 'webhookDeliveryFailed') return
       if (msg.type === 'statusEvent' && msg.instanceId && typeof data.event === 'string') {
+        // 游标已由 McSocket 推进；历史跃迁不能确认当前操作，也不能清掉保存后的待重启标记。
+        if (msg.replayed) return
         const id = msg.instanceId
         const ev = data.event
         const isCurrent = id === instanceRef.current
@@ -361,6 +389,12 @@ export function useServerSocket(instanceId: string | null) {
           const currentStartupState = startupState.data ?? (isRunning ? 'unknown' : 'stopped')
           const tps = typeof data.tps === 'number' ? data.tps : null
           const players = Array.isArray(data.players) ? data.players : []
+          if (typeof data.msmpPush === 'boolean') {
+            if (data.msmpPush && pushState.current === false) {
+              reconcile(queryClient, queryKeys.gamerules(msg.instanceId))
+            }
+            pushState.current = data.msmpPush
+          }
           if (currentStartupState !== 'ready') resetHealthAlerts('instance')
           applyWsSnapshot(msg.instanceId, {
             status: String(data.status ?? ''),
@@ -456,33 +490,14 @@ export function useServerSocket(instanceId: string | null) {
           )
           break
         }
+        case 'gameruleChanged': {
+          const change = wsGameruleChangedPayloadSchema.safeParse(data)
+          if (change.success) applyGameruleChange(queryClient, msg.instanceId, change.data)
+          break
+        }
         case 'playerStatsUpdate': {
-          // 高频事件不落库；就地更新玩家列表缓存（health/armor/position/isSleeping），
-          // 不触发 invalidate 防行抖动
-          const updates = (data.players as Array<Record<string, unknown>>) ?? []
-          if (updates.length === 0) break
-          const playerKey = queryKeys.players(msg.instanceId)
-          queryClient.setQueryData<Player[]>(playerKey, (prev) => {
-            if (!prev) return prev
-            const byName = new Map(updates.map((u) => [String(u.name), u]))
-            return prev.map((p) => {
-              const update = byName.get(p.name)
-              if (!update) return p
-              return {
-                ...p,
-                health: typeof update.health === 'number' ? update.health : p.health,
-                armor: typeof update.armor === 'number' ? update.armor : p.armor,
-                position:
-                  update.position && typeof update.position === 'object'
-                    ? ({
-                        ...(update.position as Record<string, unknown>),
-                      } as unknown as Player['position'])
-                    : p.position,
-                isSleeping:
-                  typeof update.isSleeping === 'boolean' ? update.isSleeping : p.isSleeping,
-              }
-            })
-          })
+          const stats = wsPlayerStatsPayloadSchema.safeParse(data)
+          if (stats.success) applyPlayerStats(queryClient, msg.instanceId, stats.data)
           break
         }
         // 官方名单变化（面板外的 /op、/whitelist、/ban 也会推来）：只失效重取，
@@ -493,13 +508,22 @@ export function useServerSocket(instanceId: string | null) {
           break
         case 'playerJoin':
         case 'playerLeave':
+          if (!msg.replayed) reconcile(queryClient, queryKeys.players(msg.instanceId))
+          break
+        case 'playerChat':
+          // 聊天不改变物品栏或复活点，避免每条消息都重查详情。
+          if (!msg.replayed)
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.players(msg.instanceId),
+              exact: true,
+            })
+          break
         case 'playerDeath':
         case 'playerRespawn':
-        case 'playerChat':
         case 'playerSleep':
         case 'achievement':
-          // 玩家列表全量刷新（join/leave 后重新拉取）；事实由服务端落收件箱
-          void queryClient.invalidateQueries({ queryKey: queryKeys.players(msg.instanceId) })
+          if (!msg.replayed)
+            void queryClient.invalidateQueries({ queryKey: queryKeys.players(msg.instanceId) })
           break
         case 'backupProgress':
         case 'restoreProgress': {
@@ -618,9 +642,19 @@ export function useServerSocket(instanceId: string | null) {
   useEffect(() => {
     const socket = socketSingleton
     resetHealthAlerts('instance')
+    pushState.current = undefined
+    // 离开期间的增量不写缓存。只标记旧服，不能打断新服刚开始的首读。
+    const previous = subscribedId.current
+    if (previous && previous !== instanceId) {
+      for (const queryKey of [queryKeys.gamerules(previous), queryKeys.players(previous)]) {
+        void queryClient.cancelQueries({ queryKey })
+        void queryClient.invalidateQueries({ queryKey, refetchType: 'none' })
+      }
+    }
+    subscribedId.current = instanceId
     if (!socket || !connectionReady || !instanceId) return
     socket.subscribe(instanceId)
-  }, [instanceId, connectionReady, resetHealthAlerts])
+  }, [instanceId, connectionReady, resetHealthAlerts, queryClient])
 
   return socketSingleton
 }

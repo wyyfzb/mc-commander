@@ -187,10 +187,54 @@ describe('Player Routes 分支补测', () => {
   });
 
   describe('GET /players/:player/details', () => {
-    it('RCON 成功：详情合并 baseInfo 返回（在线玩家）', async () => {
+    it('同名重连后拒绝迟到的成功回执和回退响应', async () => {
+      const instance = makeInstance({
+        players: new Map([['Steve', { name: 'Steve', joinTime: 42 }]]),
+      });
+      mockManager.getInstance.mockReturnValue(instance);
+      for (const failed of [false, true]) {
+        instance.getPlayerDetails.mockImplementationOnce(async () => {
+          instance.players.set('Steve', { name: 'Steve', joinTime: 42 });
+          if (failed) throw new Error('timeout');
+          return { health: 12 };
+        });
+        const res = await request(app).get('/api/instances/s1/players/Steve/details');
+        expect(res.status).toBe(409);
+        expect(res.body).not.toHaveProperty('data');
+      }
+    });
+
+    it('传送单查复活点不读取完整详情，目标与会话同名单一致', async () => {
+      const instance = makeInstance({
+        isRconConnected: true,
+        players: new Map([['Steve', { name: 'Steve', joinTime: 42, statsVersion: 2 }]]),
+        _worldSpawn: { x: 0, y: 64, z: 0 },
+        getPlayerRespawn: vi.fn().mockResolvedValue({
+          respawnPoint: { x: 7, y: 71, z: -2, dimension: 'minecraft:overworld' },
+          respawnKnown: true,
+        }),
+      });
+      mockManager.getInstance.mockReturnValue(instance);
+      const roster = await request(app).get('/api/instances/s1/players');
+      const res = await request(app).get('/api/instances/s1/players/Steve/details?fields=respawn');
+      expect(instance.getPlayerRespawn).toHaveBeenCalledWith('Steve');
+      expect(instance.getPlayerDetails).not.toHaveBeenCalled();
+      expect(res.body.data).toEqual({
+        name: 'Steve',
+        isOnline: true,
+        sessionId: roster.body.data[0].sessionId,
+        statsVersion: 2,
+        spawnPoint: instance._worldSpawn,
+        respawnPoint: { x: 7, y: 71, z: -2, dimension: 'minecraft:overworld' },
+        respawnKnown: true,
+      });
+    });
+
+    it('目标详情复用名单身份与会话，不重复构造玩家档案', async () => {
       const instance = makeInstance({
         isRconConnected: true,
         players: new Map([['Steve', { name: 'Steve', joinTime: Date.now() }]]),
+        getAllKnownPlayers: () => new Map([['Steve', { uuid: 'uuid-steve' }]]),
         getPlayerDetails: vi.fn().mockResolvedValue({
           health: 20,
           maxHealth: 20,
@@ -210,10 +254,39 @@ describe('Player Routes 分支补测', () => {
       expect(res.body.data.maxHealth).toBe(20);
       expect(res.body.data.hunger).toBe(19);
       expect(res.body.data.xpLevel).toBe(3);
+      const roster = await request(app).get('/api/instances/s1/players');
+      const { sessionId } = roster.body.data[0];
       expect(instance.getPlayerDetails).toHaveBeenCalledWith(
         'Steve',
-        instance.getAllKnownPlayers().get('Steve')?.uuid,
+        'uuid-steve',
+        expect.objectContaining({ sessionId, statsVersion: 0 }),
       );
+      expect(res.body.data).toMatchObject({ sessionId, statsVersion: 0, uuid: 'uuid-steve' });
+    });
+
+    it('详情回退也对齐请求期间到达的新读数与版本', async () => {
+      const player = {
+        name: 'Steve',
+        joinTime: Date.now(),
+        statsVersion: 1,
+        _cachedDetails: { health: 5 },
+      };
+      const instance = makeInstance({
+        players: new Map([['Steve', player]]),
+        getPlayerDetails: vi.fn(async () => {
+          player.statsVersion = 2;
+          player._cachedDetails = { health: 0, dimension: 'nether', gameMode: 'creative' };
+          throw new Error('timeout');
+        }),
+      });
+      mockManager.getInstance.mockReturnValue(instance);
+      const res = await request(app).get('/api/instances/s1/players/Steve/details');
+      expect(res.body.data).toMatchObject({
+        ...player._cachedDetails,
+        statsVersion: 2,
+        inventoryIssue: 'failed',
+        respawnKnown: false,
+      });
     });
 
     it('RCON 失败：回退持久化 playerdata + 合并内存事件（服务端重启后历史不丢）', async () => {
@@ -221,13 +294,15 @@ describe('Player Routes 分支补测', () => {
         'Fallback',
         JSON.stringify({
           sessions: [{ start: 1, end: 2, duration: 1 }],
-          events: [{ type: 'achievement', at: 10 }],
+          events: [{ type: 'achievement', message: 'Stone Age', timestamp: 10 }],
           lastSeen: '2024-06-01T10:00:00Z',
         }),
       );
       const instance = makeInstance({
         getPlayerDetails: vi.fn().mockRejectedValue(new Error('rcon timeout')),
-        playerEvents: new Map([['Fallback', [{ type: 'join', at: 99 }]]]),
+        playerEvents: new Map([
+          ['Fallback', [{ type: 'join', message: '进入服务器', timestamp: 99 }]],
+        ]),
         _computePlayerStats: () => ({
           totalOnline: 0,
           loginCount: 42,
@@ -246,8 +321,8 @@ describe('Player Routes 分支补测', () => {
       expect(res.body.data.health).toBeNull();
       expect(res.body.data.isOnline).toBe(false);
       expect(res.body.data.events).toEqual([
-        { type: 'achievement', at: 10 },
-        { type: 'join', at: 99 },
+        { type: 'achievement', message: 'Stone Age', timestamp: 10 },
+        { type: 'join', message: '进入服务器', timestamp: 99 },
       ]);
       expect(res.body.data.sessions).toHaveLength(1);
       // stats 由合并后数据计算
@@ -582,101 +657,78 @@ describe('Player Routes 分支补测', () => {
   });
 
   describe('GET /players 列表分支补充', () => {
-    it('RCON 可用：在线玩家并行拉取详情合并，单玩家失败不影响他人', async () => {
+    it('两人名单只读本会话的轻量状态，不发详情或物品栏查询', async () => {
+      const position = { x: 1, y: 64, z: 2 };
+      const steve = {
+        name: 'Steve',
+        joinTime: Date.now(),
+        statsVersion: 5,
+        _cachedDetails: {
+          dimension: 'example:moon',
+          gameMode: 'adventure',
+          position,
+          isSleeping: true,
+          health: 0,
+          armor: 0,
+          inventory: { source: 'snapshot' },
+        },
+      };
       const instance = makeInstance({
         isRconConnected: true,
         players: new Map([
-          ['Alex', { name: 'Alex', joinTime: Date.now(), sessions: [] }],
-          ['Bob', { name: 'Bob', joinTime: Date.now(), sessions: [] }],
+          ['Steve', steve],
+          ['Alex', { name: 'Alex', joinTime: Date.now() }],
         ]),
-        getPlayerDetails: vi.fn((name) =>
-          name === 'Alex'
-            ? Promise.resolve({ health: 20, maxHealth: 20, hunger: 18 })
-            : Promise.reject(new Error('rcon err')),
-        ),
+        getPlayerDetails: vi.fn().mockResolvedValue({ health: 20 }),
       });
-      mockManager.getInstance.mockReturnValue(asInstance(instance));
-
-      const res = await request(app).get('/api/instances/s1/players');
-
-      expect(res.status).toBe(200);
-      const byName = Object.fromEntries(res.body.data.map((p) => [p.name, p]));
-      expect(byName.Alex.health).toBe(20);
-      expect(byName.Alex.hunger).toBe(18);
-      // Bob 详情拉取失败 → catch 归 null → 保持列表默认 health null
-      expect(byName.Bob.health).toBeNull();
+      mockManager.getInstance.mockReturnValue(instance);
+      const requestList = () => request(app).get('/api/instances/s1/players');
+      const { body } = await requestList();
+      expect(instance.getPlayerDetails).not.toHaveBeenCalled();
+      expect(instance._loadInventoryFromDat).not.toHaveBeenCalled();
+      const [first, second] = body.data;
+      expect(first).toMatchObject({
+        name: 'Steve',
+        sessionId: expect.stringMatching(/\S/),
+        statsVersion: 5,
+        dimension: 'example:moon',
+        gameMode: 'adventure',
+        position,
+        isSleeping: true,
+        health: 0,
+        armor: 0,
+        inventory: null,
+      });
+      expect(second).toMatchObject({
+        name: 'Alex',
+        statsVersion: 0,
+        health: null,
+        dimension: null,
+      });
+      expect((await requestList()).body.data[0].sessionId).toBe(first.sessionId);
+      instance.players.set('Steve', { name: 'Steve', joinTime: steve.joinTime });
+      const [rejoined] = (await requestList()).body.data;
+      expect(rejoined.sessionId).not.toBe(first.sessionId);
+      expect(rejoined.dimension).toBeNull();
     });
 
-    it('getPlayerDetails 同步抛错：外层兜底 warn 日志且列表照常返回', async () => {
-      const loggerWarn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    it('RCON 不可用：名单不读背包快照或借用上一会话的维度', async () => {
+      writePlayerData('Steve', JSON.stringify({ dimension: 'overworld', health: 20 }));
       const instance = makeInstance({
-        isRconConnected: true,
-        players: new Map([['Steve', { name: 'Steve', joinTime: Date.now(), sessions: [] }]]),
-        // 同步 throw：Promise 链的 .catch 无法捕获，走外层 try/catch
-        getPlayerDetails: vi.fn(() => {
-          throw new Error('sync boom');
-        }),
+        players: new Map([['Steve', { name: 'Steve', joinTime: Date.now() }]]),
       });
-      mockManager.getInstance.mockReturnValue(asInstance(instance));
-
+      mockManager.getInstance.mockReturnValue(instance);
       const res = await request(app).get('/api/instances/s1/players');
-
-      expect(res.status).toBe(200);
-      expect(loggerWarn).toHaveBeenCalled();
-      expect(res.body.data).toHaveLength(1);
+      expect(instance._loadInventoryFromDat).not.toHaveBeenCalled();
+      expect(res.body.data[0]).toMatchObject({
+        sessions: [],
+        dimension: null,
+        health: null,
+        inventory: null,
+      });
     });
 
-    it('RCON 不可用：在线玩家物品栏回退读 .dat 快照，单个损坏不影响他人', async () => {
-      const instance = makeInstance({
-        isRunning: false, // 未运行 → RCON 不可用路径
-        players: new Map([
-          ['Steve', { name: 'Steve', joinTime: Date.now() }], // 无 sessions → 非数组分支
-          ['Bob', { name: 'Bob', joinTime: Date.now() }],
-        ]),
-        _loadInventoryFromDat: vi.fn((_uuid, name) => {
-          if (name === 'Steve') {
-            return {
-              quickbar: [
-                {
-                  id: 'minecraft:diamond_sword',
-                  count: 1,
-                  slot: 0,
-                  durability: null,
-                  enchanted: false,
-                  customName: null,
-                },
-              ],
-              main: [],
-              equipment: {
-                helmet: null,
-                chestplate: null,
-                leggings: null,
-                boots: null,
-                offhand: null,
-              },
-              enderChest: [],
-              source: 'snapshot',
-              partial: false,
-            };
-          }
-          throw new Error('dat corrupt');
-        }),
-      });
-      mockManager.getInstance.mockReturnValue(asInstance(instance));
-
-      const res = await request(app).get('/api/instances/s1/players');
-
-      expect(res.status).toBe(200);
-      const byName = Object.fromEntries(res.body.data.map((p) => [p.name, p]));
-      expect(byName.Steve.inventory.quickbar[0]).toMatchObject({ id: 'minecraft:diamond_sword' });
-      expect(byName.Steve.inventory.source).toBe('snapshot');
-      // Bob 快照读取失败 → 契约缺省态（显式 null，schema required 面完整）
-      expect(byName.Bob.inventory).toBeNull();
-      // sessions 缺失 → 空数组兜底（前端展开不崩）
-      expect(byName.Steve.sessions).toEqual([]);
-    });
-
-    it('离线玩家：持久化数据完整呈现（时长覆盖/IP 封禁/物品栏/世界出生点）', async () => {
+    it('离线名单呈现持久化状态与出生点，物品栏只由详情读取', async () => {
       // 夹具必须与该用例 getAllKnownPlayers 声明的 uuid 一致，否则路径对不上
       writePlayerData(
         'OfflineP',
@@ -714,23 +766,6 @@ describe('Player Routes 分支补测', () => {
               },
             ],
           ]),
-        _loadInventoryFromDat: vi.fn(() => ({
-          quickbar: [
-            {
-              id: 'minecraft:bread',
-              count: 1,
-              slot: 0,
-              durability: null,
-              enchanted: false,
-              customName: null,
-            },
-          ],
-          main: [],
-          equipment: { helmet: null, chestplate: null, leggings: null, boots: null, offhand: null },
-          enderChest: [],
-          source: 'snapshot',
-          partial: false,
-        })),
       });
       mockManager.getInstance.mockReturnValue(asInstance(instance));
       BanModel.findActiveByInstance.mockReturnValue([
@@ -749,7 +784,8 @@ describe('Player Routes 分支补测', () => {
       expect(offline.ipBanExpiresAt).toBe(9_999_999_999_999); // 临时 IP 封禁到期时间
       expect(offline.lastSeen).toBe('2024-06-02T12:30:00.000Z'); // ISO 规范化（毫秒位补齐）
       expect(offline.health).toBe(18.5);
-      expect(offline.inventory.quickbar[0]).toMatchObject({ id: 'minecraft:bread' });
+      expect(instance._loadInventoryFromDat).not.toHaveBeenCalled();
+      expect(offline).toMatchObject({ inventory: null, sessionId: null, statsVersion: 0 });
       expect(offline.spawnPoint).toEqual({ x: 8, y: 70, z: -3 });
     });
 

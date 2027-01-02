@@ -26,6 +26,7 @@ export const WSEvents = {
   WEATHER_UPDATE: 'weatherUpdate',
   WORLD_UPGRADE: 'worldUpgrade',
   PLAYER_STATS_UPDATE: 'playerStatsUpdate',
+  GAMERULE_CHANGED: 'gameruleChanged',
   NAME_LIST_CHANGED: 'nameListChanged',
   PLAYER_JOIN: 'playerJoin',
   PLAYER_LEAVE: 'playerLeave',
@@ -643,6 +644,7 @@ export function setupWebSocket(wss, serverManager) {
         ws.send(
           JSON.stringify({
             eventId: ev.id,
+            replayed: true,
             type: ev.type,
             // 归属回退到载荷：关键事件（crash/熔断）落库时 instance_id 置空以取得
             // 全局补齐面，实例归属只存在于 data.instanceId（前端据信封字段决定跳转目标）
@@ -793,6 +795,10 @@ export function setupWebSocket(wss, serverManager) {
       WSEvents.NAME_LIST_CHANGED,
       data.list === 'ipBans' ? { ...data, target: '' } : data,
     );
+  });
+
+  serverManager.on('instance:gameruleChanged', ({ instanceId, key, value }) => {
+    broadcast(instanceId, WSEvents.GAMERULE_CHANGED, { key, value });
   });
 
   serverManager.on('instance:playerJoin', (data) => {

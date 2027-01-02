@@ -3,10 +3,28 @@
  * 操作类端点全部实时落地命令；给予/传送/gamemode/clear/tell 等走通用 command 端点。
  */
 import type { CommandResponse, InstanceCommandRequestBody } from '@mc-commander/schemas'
-import { apiDelete, apiPost, type ConnectionConfig } from './client'
-import type { BanRequestBody } from './types'
+import { apiDelete, apiGet, apiPost, type ConnectionConfig } from './client'
+import type { BanRequestBody, Player } from './types'
 
 const base = (instanceId: string) => `/api/v1/instances/${instanceId}`
+
+type PlayerRespawn = Pick<
+  Player,
+  | 'name'
+  | 'isOnline'
+  | 'sessionId'
+  | 'statsVersion'
+  | 'respawnKnown'
+  | 'respawnPoint'
+  | 'spawnPoint'
+>
+
+export function apiPlayerRespawn(config: ConnectionConfig, instanceId: string, name: string) {
+  return apiGet<PlayerRespawn>(
+    `${base(encodeURIComponent(instanceId))}/players/${encodeURIComponent(name)}/details?fields=respawn`,
+    config,
+  )
+}
 
 /** 设置 OP（POST /players/:player/op → op <name>） */
 export function apiOpPlayer(config: ConnectionConfig, instanceId: string, playerName: string) {

@@ -282,12 +282,36 @@ describe('通知处理：白名单与形态', () => {
     const inst = makeInstance();
     const method = 'minecraft:notification/gamerules/updated';
     const rule = { key: 'minecraft:show_death_messages', value: false, type: 'boolean' };
-    for (const params of [[rule], [], [{ ...rule, value: null }]])
+    const integer = { key: 'randomTickSpeed', value: 0, type: 'integer' };
+    for (const params of [
+      [rule],
+      [integer],
+      [],
+      [{ ...rule, value: null }],
+      [{ ...rule, value: 0 }],
+      [{ ...integer, key: 'bad key' }],
+      [{ ...integer, value: 2.5 }],
+    ])
       inst._msmpNotifHandleMessage(Buffer.from(JSON.stringify({ method, params })));
     expect(inst.emitted.filter((e) => e.name === 'gameruleChanged')).toEqual([
       { name: 'gameruleChanged', payload: { key: rule.key, value: false } },
+      { name: 'gameruleChanged', payload: { key: integer.key, value: 0 } },
     ]);
     expect(MSMP_NOTIFICATION_ALLOWLIST.has('minecraft:notification/server/activity')).toBe(false);
+  });
+
+  it('只有面板启动的当前进程能被启动通知标记就绪', () => {
+    const inst = makeInstance();
+    const msg = JSON.stringify({ method: 'minecraft:notification/server/started' });
+    inst._markStartupReady = vi.fn();
+    inst._msmpNotifHandleMessage(msg);
+    inst.process = {};
+    inst.adopted = true;
+    inst._msmpNotifHandleMessage(msg);
+    expect(inst._markStartupReady).not.toHaveBeenCalled();
+    inst.adopted = false;
+    inst._msmpNotifHandleMessage(msg);
+    expect(inst._markStartupReady).toHaveBeenCalledTimes(1);
   });
 
   it('在线名单：加入/离开走幂等入口（两来源同报一次只登记一次）', () => {
@@ -445,6 +469,16 @@ describe('重连与退避', () => {
 });
 
 describe('停止', () => {
+  it('握手未完成时停止：接住关闭引发的异步错误且不安排重连', () => {
+    const inst = makeInstance();
+    inst._msmpNotifStart();
+    const socket = instances[0];
+    inst._msmpNotifStop();
+    expect(socket.handlers.has('error')).toBe(true);
+    socket.emit('error', new Error('WebSocket was closed before the connection was established'));
+    expect(inst._msmpNotifReconnectTimer).toBeNull();
+  });
+
   it('stop 后不再重连，且已建连接被关掉', () => {
     const inst = makeInstance();
     inst._msmpNotifStart();
@@ -667,6 +701,26 @@ describe('推送面连接失败的日志', () => {
 // 推送面连通状态改变必须**立刻**告诉客户端：REST 详情是轮询取的，断连不会让它失效，
 // 界面会滞后一个轮询周期才把「实时」翻成「轮询」——期间它在说一件已经不再成立的事。
 describe('推送面连通状态变化：即时广播快照', () => {
+  it('只在真实连通状态翻转时调度一次名单对账', () => {
+    const inst = makeInstance();
+    inst._resyncRosterAfterPushChange = vi.fn(() => inst._msmpNotifConnected);
+    inst._msmpNotifStart();
+    instances[0].emit('close');
+    vi.advanceTimersByTime(2000);
+    instances[1].emit('open');
+    instances[1].emit('error');
+    instances[1].emit('close');
+    vi.advanceTimersByTime(2000);
+    instances[2].emit('open');
+    instances[2].emit('close');
+    expect(inst._resyncRosterAfterPushChange.mock.results.map((r) => r.value)).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+  });
+
   function lastSnapshot(inst) {
     const snapshots = inst.emitted.filter((e) => e.name === 'status' && !('event' in e.payload));
     return snapshots[snapshots.length - 1]?.payload;
