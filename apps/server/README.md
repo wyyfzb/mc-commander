@@ -2,7 +2,7 @@
 
 MC Commander 是面向服主的自托管 Minecraft Java 版管理面板。本服务与 Minecraft 服务端部署在同一台机器上，托管 Web 前端，通过 REST API 和 WebSocket 提供游戏动态、玩家与世界管理及服务器运维功能。
 
-**版本**: 0.20.0 <!-- x-release-please-version -->
+**版本**: 0.21.0 <!-- x-release-please-version -->
 
 日常管理不要求服主登录游戏或安装配套插件。可用能力取决于服务端、游戏版本与连接状态：
 
