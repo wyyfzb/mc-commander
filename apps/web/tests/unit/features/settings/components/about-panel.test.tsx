@@ -21,10 +21,12 @@ function renderPanel() {
 }
 
 describe('AboutPanel 应用信息与版本', () => {
-  it('应用名、副标题与版本徽章', () => {
+  it('展示应用名、Java 版管理面板的短介绍与版本号', () => {
     renderPanel()
     expect(screen.getByRole('heading', { name: 'MC Commander', level: 3 })).toBeInTheDocument()
-    expect(screen.getByText('自托管 Minecraft 服务器管理客户端')).toBeInTheDocument()
+    expect(
+      screen.getByText('在浏览器里了解游戏动态，管理玩家和世界，维护 Minecraft Java 版服务器。'),
+    ).toBeVisible()
     expect(screen.getByText(`v${APP_VERSION}`)).toBeVisible()
   })
 })

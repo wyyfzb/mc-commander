@@ -108,10 +108,10 @@ describe('使用向导（真实文档）', () => {
     expect(strongs.some((s) => s.textContent?.includes('操作路径'))).toBe(true)
   })
 
-  it('行内代码渲染为 code（如 server.jar）', () => {
+  it('将服务器配置文件名渲染为行内代码', () => {
     const { container } = render(<GuideTab />)
     const codes = [...container.querySelectorAll('code')]
-    expect(codes.some((c) => c.textContent === 'server.jar')).toBe(true)
+    expect(codes.some((c) => c.textContent === 'server.properties')).toBe(true)
   })
 
   it('截图不伪装成图片：以「截图见仓库文档」的诚实说明呈现', () => {
