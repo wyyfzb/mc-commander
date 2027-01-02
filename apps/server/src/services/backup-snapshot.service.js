@@ -6,7 +6,7 @@ import { BackupModel, InstanceModel } from '../db/index.js';
 // 不另写一份目录遍历（两处各写一份必然在排除清单/软链处理上分叉）。
 // resolveContained 同理——路径包含校验只此一份实现。
 // 依赖方向安全：backup.service 不反向引用本模块。
-import { estimateDirSize, resolveContained } from './backup.service.js';
+import { estimateDirSize, resolveContained, resolveInstanceBackupDir } from './backup.service.js';
 import { logger } from '../utils/logger.js';
 import { INSTANCE_ID_PATTERN } from '../utils/instance-id.js';
 
@@ -31,9 +31,10 @@ import { INSTANCE_ID_PATTERN } from '../utils/instance-id.js';
  * 目录不存在/不可读一律视为空清单——调用方据此走「无备份」分支。
  */
 export function listInstanceSnapshotDirs(instanceId) {
-  const dir = path.join(config.backupsDir, instanceId);
+  let dir;
   let entries;
   try {
+    dir = resolveInstanceBackupDir(config.backupsDir, instanceId);
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
     return [];
@@ -44,7 +45,9 @@ export function listInstanceSnapshotDirs(instanceId) {
     if (!entry.isDirectory()) continue;
     let mtimeMs = 0;
     try {
-      mtimeMs = fs.statSync(path.join(dir, entry.name)).mtimeMs;
+      const st = fs.lstatSync(path.join(dir, entry.name));
+      if (!st.isDirectory()) continue;
+      mtimeMs = st.mtimeMs;
     } catch {
       // stat 失败（并发删除/权限）仍计入清单：在「有备份」方向保守
     }
@@ -168,7 +171,7 @@ export function findSnapshotWorldName(snapshotDir) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     try {
-      if (fs.statSync(path.join(snapshotDir, entry.name, 'level.dat')).isFile()) {
+      if (fs.lstatSync(path.join(snapshotDir, entry.name, 'level.dat')).isFile()) {
         return entry.name;
       }
     } catch {

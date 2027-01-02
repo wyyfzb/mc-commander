@@ -192,10 +192,8 @@ export type LogEntry = z.infer<typeof logEntrySchema>
 //   剥离范式）；数组/标量/null 由 schema 层拒绝（文案与原 400 一致）
 // ---------------------------------------------------------------------------
 
-/** PUT /instances/:id 请求体：实例设置整包更新（字段形状与 instanceUpdatePayloadSchema 对齐；
- *  javaPath/jarFile/description 允许 null 清除（与既有路由层语义一致，javaPath null 为
- *  isValidJavaExecutable 白名单分支）；maxMemory/minMemory/name 锁定 string——null 原行为
- *  会写入 DB 并导致响应侧 instanceStatusSchema 漂移，属本次收口治理目标） */
+/** PUT /instances/:id 允许通过 null 清除可选配置；清空 javaPath 使用系统默认 Java。
+ *  名称与内存不接受 null，确保实例状态响应满足字段约束。 */
 export const instanceSettingsRequestBodySchema = z.object({
   // 与 instanceUpdatePayloadSchema.name 同口径（写入侧归一化）；trim 后为空视为无效
   name: z.string().trim().min(1, 'name 不能为空或纯空白').optional(),

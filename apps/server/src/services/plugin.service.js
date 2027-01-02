@@ -7,7 +7,7 @@ import { AppError, ErrorCodes } from '../utils/response.js';
 import {
   ensureDir,
   renameNoClobber,
-  resolveSafePath,
+  resolveContainedPath,
   PathTraversalError,
 } from '../utils/fs-utils.js';
 
@@ -62,7 +62,7 @@ export function resolveLoadTarget(kind = DEFAULT_LOAD_TARGET) {
 /// 条目文件名白名单：字母数字开头，允许 . _ - + ，以 .jar 或 .jar.disabled 结尾。
 /// `+` 必须放行：上游真实文件名普遍带构建标记（fabric-api-0.136.1+1.21.8.jar、
 /// lithium-fabric-0.18.1+mc1.21.8.jar），拒绝它等于一半模组装不上。
-/// 拒绝路径分隔符/空白/控制字符/隐藏文件，路径逃逸由 resolveSafePath 兜底。
+/// 文件名只允许一段；实际目录和文件还须通过实例路径校验。
 const PLUGIN_FILE_REGEX = /^[A-Za-z0-9][A-Za-z0-9._+-]*\.jar(\.disabled)?$/;
 
 /// 上传文件名白名单：仅允许 .jar（不允许直接上传 .disabled 状态，启停走接口）
@@ -74,30 +74,29 @@ const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 /// 单实例条目数量上限：防止异常目录拖垮列表请求（正常服 < 100 个）
 const MAX_PLUGINS = 200;
 
-/**
- * 校验条目文件名：白名单 + resolveSafePath 双重防护。
- * 返回目标目录下该文件的绝对路径。
- */
-function resolveTargetFile(serverPath, fileName, kind = DEFAULT_LOAD_TARGET) {
-  const { dir, label } = resolveLoadTarget(kind);
-  if (typeof fileName !== 'string' || !PLUGIN_FILE_REGEX.test(fileName)) {
-    throw new AppError(ErrorCodes.VALIDATION_ERROR, `Invalid ${kind} file name: ${fileName}`);
-  }
-  const targetDir = path.join(serverPath, dir);
+function resolveTargetPath(base, name, kind) {
   try {
-    // userPath 允许一层文件名；allowRoot 无关（文件名不可能解析为根）
-    const full = resolveSafePath(targetDir, fileName, { allowRoot: false });
-    // 再校验父目录必须是目标目录本身（防止实例根作为 base 时逃逸）
-    if (path.dirname(full) !== path.resolve(targetDir)) {
-      throw new PathTraversalError(`${label} file must reside directly in ${dir}/`);
+    const full = resolveContainedPath(base, name, { baseMustExist: false });
+    if (path.dirname(full) !== path.resolve(base)) {
+      throw new PathTraversalError();
     }
     return full;
   } catch (err) {
     if (err instanceof PathTraversalError) {
-      throw new AppError(ErrorCodes.VALIDATION_ERROR, `Invalid ${kind} path: ${fileName}`);
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, `Invalid ${kind} path: ${name}`);
     }
     throw err;
   }
+}
+
+function resolveTargetFile(serverPath, fileName, kind) {
+  const { dir } = resolveLoadTarget(kind);
+  if (typeof fileName !== 'string' || !PLUGIN_FILE_REGEX.test(fileName)) {
+    throw new AppError(ErrorCodes.VALIDATION_ERROR, `Invalid ${kind} file name: ${fileName}`);
+  }
+  // 单独校验装载目录，即使链接目标仍在同一实例内也不能混用 plugins/ 和 mods/。
+  const targetDir = resolveTargetPath(serverPath, dir, kind);
+  return resolveTargetPath(targetDir, fileName, kind);
 }
 
 /**
@@ -201,18 +200,14 @@ export function uploadPlugin(
     );
   }
 
-  const targetDir = path.join(serverPath, dir);
+  const targetDir = resolveTargetPath(serverPath, dir, kind);
   try {
     ensureDir(targetDir);
   } catch (err) {
     throw new AppError(ErrorCodes.SERVER_ERROR, `Failed to create ${dir} dir: ${err.message}`);
   }
 
-  // 路径兜底：文件名不可能含分隔符（正则已挡），双保险校验解析结果仍在目标目录下
-  const targetFull = path.join(targetDir, originalName);
-  if (path.dirname(targetFull) !== path.resolve(targetDir)) {
-    throw new AppError(ErrorCodes.VALIDATION_ERROR, `Invalid ${kind} path: ${originalName}`);
-  }
+  const targetFull = resolveTargetPath(targetDir, originalName, kind);
 
   // 同名冲突判定由写入动作本身承担，不用「existsSync 预检 + unlink + copy」三步：
   // 预检与 unlink 之间被并发创建的同名插件会被静默删除，且 unlink 与 copy 之间
@@ -276,7 +271,7 @@ export function uploadPlugin(
  */
 export function listPlugins(serverPath, { kind = DEFAULT_LOAD_TARGET } = {}) {
   const { dir } = resolveLoadTarget(kind);
-  const targetDir = path.join(serverPath, dir);
+  const targetDir = resolveTargetPath(serverPath, dir, kind);
   let entries;
   try {
     entries = fs.readdirSync(targetDir, { withFileTypes: true });
@@ -294,9 +289,11 @@ export function listPlugins(serverPath, { kind = DEFAULT_LOAD_TARGET } = {}) {
     const m = ent.name.match(/^(.+\.jar)(\.disabled)?$/i);
     if (!m) continue;
     if (!PLUGIN_FILE_REGEX.test(ent.name)) continue;
+    let full;
     let stat;
     try {
-      stat = fs.statSync(path.join(targetDir, ent.name));
+      full = resolveTargetPath(targetDir, ent.name, kind);
+      stat = fs.statSync(full);
     } catch {
       continue; // 竞态：列表瞬间文件被移除，直接跳过
     }
@@ -306,7 +303,7 @@ export function listPlugins(serverPath, { kind = DEFAULT_LOAD_TARGET } = {}) {
       enabled: !m[2],
       sizeBytes: stat.size,
       mtimeMs: Math.round(stat.mtimeMs),
-      meta: readPluginMeta(path.join(targetDir, ent.name)),
+      meta: readPluginMeta(full),
     });
     if (plugins.length >= MAX_PLUGINS) break;
   }
@@ -378,7 +375,6 @@ export function setPluginEnabled(
  * 删除条目文件（启用/禁用状态均可删）。插件与模组共用，目录由 `kind` 决定。
  */
 export function deletePlugin(serverPath, fileName, { kind = DEFAULT_LOAD_TARGET } = {}) {
-  resolveLoadTarget(kind);
   const full = resolveTargetFile(serverPath, fileName, kind);
   // 不做存在性预检：unlink 的 ENOENT 即「不存在」，映射为 404 语义
   try {

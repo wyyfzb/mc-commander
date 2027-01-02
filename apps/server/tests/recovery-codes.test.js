@@ -49,6 +49,19 @@ function storedHashes() {
 }
 
 describe('恢复码生成（形态与熵）', () => {
+  it('以字符表长度为上界均匀选取每一位，覆盖首尾字符', () => {
+    const rng = vi
+      .spyOn(crypto, 'randomInt')
+      .mockImplementation((max) => max - 1)
+      .mockReturnValueOnce(0);
+    try {
+      expect(generateRecoveryCodes(1)).toEqual(['A9999-99999']);
+      expect(rng.mock.calls).toEqual(Array.from({ length: 10 }, () => [32]));
+    } finally {
+      rng.mockRestore();
+    }
+  });
+
   it(`默认生成 ${RECOVERY_CODE_COUNT} 个互不相同的码，形态 XXXXX-XXXXX`, () => {
     const codes = generateRecoveryCodes();
     expect(codes).toHaveLength(RECOVERY_CODE_COUNT);

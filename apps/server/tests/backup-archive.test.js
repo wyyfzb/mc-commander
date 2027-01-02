@@ -211,6 +211,40 @@ describe('attachArchivedSnapshots · 挂载（只建索引）', () => {
     expect(h.created.map((c) => c.name)).toEqual(['snap-ok']);
   });
 
+  it('归档的 level.dat 必须是快照自带的普通文件，链接不计为可用也不挂载', async () => {
+    const archiveId = 'paper-1a2b3c4d';
+    const world = path.join(BACKUPS_DIR, archiveId, 'snap', 'world');
+    mk(world);
+    const data = path.join(world, 'level.dat_old');
+    fs.writeFileSync(data, 'nbt');
+    const level = path.join(world, 'level.dat');
+    let spy;
+    try {
+      fs.symlinkSync(data, level, 'file');
+    } catch (err) {
+      if (process.platform !== 'win32' || err.code !== 'EPERM') throw err;
+      // 无创建文件链接权限时用真实联结点的 lstat 表达链接类型，stat 仍可读到文件。
+      const link = path.join(world, 'link');
+      const folder = path.join(world, 'folder');
+      mk(folder);
+      fs.symlinkSync(folder, link, 'junction');
+      fs.copyFileSync(data, level);
+      const lstat = fs.lstatSync;
+      spy = vi
+        .spyOn(fs, 'lstatSync')
+        .mockImplementation((p, ...args) => lstat(p === level ? link : p, ...args));
+    }
+    try {
+      expect.soft(listArchivedSnapshots()[0].usableCount).toBe(0);
+      expect(await attachArchivedSnapshots('fabric-99999999', archiveId)).toEqual({
+        attached: 0,
+        skipped: 1,
+      });
+    } finally {
+      spy?.mockRestore();
+    }
+  });
+
   it('幂等：已挂载过的快照计 skipped，不会插重复行', async () => {
     const archiveDir = path.join(BACKUPS_DIR, 'paper-1a2b3c4d');
     const snap = path.join(archiveDir, 'snap-a');

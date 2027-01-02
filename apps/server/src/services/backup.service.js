@@ -52,7 +52,19 @@ export function resolveContained(baseDir, target) {
 // 实例目录可能不在 serversDir 下（旧版目录名与实例 id 不同、或迁移过位置）。
 // 校验、预估、快照源、恢复暂存目录全部经这一个函数取，避免各处各算一个值。
 export function resolveInstanceDir(instance, instanceId) {
-  return instance?.serverPath || path.join(config.serversDir, instanceId);
+  return instance?.serverPath || resolveContained(config.serversDir, instanceId);
+}
+
+// 已登记实例未必使用生成器命名，但必须是单段标识，且不能与面板备份共用目录。
+export function resolveInstanceBackupDir(backupsDir, instanceId) {
+  if (
+    typeof instanceId !== 'string' ||
+    !/^[A-Za-z0-9_-]+$/.test(instanceId) ||
+    instanceId.toLowerCase() === 'panel'
+  ) {
+    throw new AppError(ErrorCodes.PATH_TRAVERSAL_DETECTED);
+  }
+  return resolveContained(backupsDir, instanceId);
 }
 
 /**
@@ -104,7 +116,7 @@ export function hasLevelData(dir) {
  */
 export function hasWorldData(instance) {
   if (!instance) return false;
-  return hasLevelData(instance.serverPath || path.join(config.serversDir, instance.id));
+  return hasLevelData(resolveInstanceDir(instance, instance.id));
 }
 
 // ── 快照工具命令构造 ──────────────────────────────────────────────
@@ -196,6 +208,7 @@ export function verifyHardlinkDedup(baselineDir, snapshotDir) {
     const dir = stack.pop();
     let entries;
     try {
+      if (!fs.lstatSync(dir).isDirectory()) continue;
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       continue;
@@ -210,8 +223,9 @@ export function verifyHardlinkDedup(baselineDir, snapshotDir) {
       const rel = full.slice(basePrefix.length);
       const mirrored = path.join(snapshotDir, rel);
       try {
-        const baseStat = fs.statSync(full);
-        const snapStat = fs.statSync(mirrored);
+        const baseStat = fs.lstatSync(full);
+        const snapStat = fs.lstatSync(mirrored);
+        if (!baseStat.isFile() || !snapStat.isFile()) continue;
         // 内容未变（同大小）且同一 inode = 硬链接；不同 inode = 全量拷贝
         if (baseStat.size === snapStat.size && baseStat.mtimeMs === snapStat.mtimeMs) {
           return snapStat.ino === baseStat.ino && snapStat.dev === baseStat.dev;
@@ -302,7 +316,7 @@ export class BackupService {
   }
 
   getInstanceBackupDir(instanceId) {
-    const dir = path.join(this.backupsDir, instanceId);
+    const dir = resolveInstanceBackupDir(this.backupsDir, instanceId);
     ensureDir(dir);
     return dir;
   }
@@ -940,7 +954,7 @@ export class BackupService {
           `Path traversal detected: ${snapshotDir}`,
         );
       }
-      resolveContained(path.join(this.backupsDir, backup.instance_id), snapshotDir);
+      resolveContained(resolveInstanceBackupDir(this.backupsDir, backup.instance_id), snapshotDir);
       return;
     }
     const resolved = resolveContained(this.backupsDir, snapshotDir);
