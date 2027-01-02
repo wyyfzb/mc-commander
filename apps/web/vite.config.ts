@@ -8,8 +8,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import pkg from './package.json' with { type: 'json' }
 
 // dev proxy 目标：服务端默认同机 25566（可用 VITE_PROXY_TARGET 覆盖）
-// 服务端 CORS 默认仅同源（middleware/cors.js origin:false），
-// 开发期经 proxy 转发规避跨域；生产 M7 由 Express 同源托管
+// 开发期经代理保持同源；生产由 Express 同源托管。
 const proxyTarget = process.env.VITE_PROXY_TARGET || 'http://localhost:25566'
 
 // 只打包公开说明中明确标记的安装命令，避免网页和 README 各维护一份可执行内容。

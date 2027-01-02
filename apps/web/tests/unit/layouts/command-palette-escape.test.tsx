@@ -44,6 +44,14 @@ describe('命令面板 Escape 关闭', () => {
     })
   })
 
+  it('首次调用后立即按 Escape 也能撤销打开意图', () => {
+    renderShell()
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    expect(useUiStore.getState().commandPaletteOpen).toBe(true)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(useUiStore.getState().commandPaletteOpen).toBe(false)
+  })
+
   it('Escape 关闭已打开的命令面板', async () => {
     renderShell()
     fireEvent.keyDown(window, { key: 'k', metaKey: true })

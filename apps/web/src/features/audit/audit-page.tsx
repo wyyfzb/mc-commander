@@ -97,6 +97,7 @@ export function AuditPage() {
 
   // setter 包装：state 与 URL 镜像同步写回（默认值/空值不留参数，URL 保持最短）
   const setTab = (v: string) => {
+    if (v !== 'audit' && v !== 'commands') return
     setTabState(v)
     syncParams({ tab: v === 'audit' ? null : v })
   }

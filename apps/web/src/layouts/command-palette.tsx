@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { defaultFilter } from 'cmdk'
 import type { Player } from '@/api/types'
@@ -56,6 +56,7 @@ import { queryKeys } from '@/api/queries'
 import { iconForCommand } from '@/lib/mc-commands'
 import { DEFAULT_COMMAND_PRESETS } from '@/lib/mc-command-presets'
 import { ConfirmDialog } from '@/components/mcs/confirm-dialog'
+import { usePaletteShortcut } from './command-bridge'
 
 /**
  * CommandPalette —— Cmd+K 全局命令面板
@@ -203,18 +204,7 @@ export function CommandPalette() {
     }
   }
 
-  // Cmd/Ctrl+K 全局快捷键；Esc 由 Dialog 自身处理
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        if (useUiStore.getState().mobileNavOpen) useUiStore.getState().setMobileNavOpen(false)
-        if (!pendingAction) setOpen(!open)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, pendingAction, setOpen])
+  usePaletteShortcut(pendingAction !== null)
 
   const go = (path: string) => {
     navigate(path)
