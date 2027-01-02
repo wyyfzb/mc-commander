@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test'
+import { MOCK_SESSION_TOKEN, setupConnection } from './connection'
 
 /**
  * 两步验证（TOTP）E2E：登录第二因子 + 设置页挂靠向导关键步骤
@@ -12,9 +13,6 @@ import { test, expect, type Page, type Route } from '@playwright/test'
  *       我已保存 → 子导航往返与 reload 双路径都不复现明文。
  * 凭据与恢复码全为虚构结构占位，严禁真实信息。
  */
-
-/** mock 后端会话令牌（同目录 mock-server.mjs 的固定值；注入会话态以免每次真登录） */
-const MOCK_SESSION_TOKEN = 'e2e-mock-session-token-0000000001'
 
 /**
  * 虚构恢复码（十枚，**服务端字母表内**的 10 位串：`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`，
@@ -68,20 +66,6 @@ function fail(code: number, message: string, httpStatus: number) {
       timestamp: new Date().toISOString(),
     }),
   }
-}
-
-/** 注入会话态（mock 后端只校验 Bearer 等于它签发的固定令牌） */
-async function seedSession(page: Page) {
-  await page.addInitScript((token) => {
-    localStorage.setItem(
-      'mcs-session',
-      JSON.stringify({
-        token,
-        sessionId: 'sess-mock-1',
-        expiresAt: new Date(Date.now() + 6 * 86_400_000).toISOString(),
-      }),
-    )
-  }, MOCK_SESSION_TOKEN)
 }
 
 /** 登录端点的第二因子建模：未带码回 40105，带码成功；记录每次请求体供边界断言 */
@@ -190,7 +174,7 @@ test.describe('登录页第二因子（40105）', () => {
 
 test.describe('设置页两步验证挂靠向导', () => {
   test('默认演示账户明确显示未启用并提供启用入口', async ({ page }) => {
-    await seedSession(page)
+    await setupConnection(page)
     await page.goto('/settings/account')
     await expect(page.getByRole('button', { name: '启用两步验证' })).toBeVisible()
   })
@@ -198,10 +182,7 @@ test.describe('设置页两步验证挂靠向导', () => {
   test('未启用 → enroll 展示二维码与密钥 → confirm 后一次性展示恢复码 → 我已保存后收起（子导航往返与刷新双路径不复现）', async ({
     page,
   }) => {
-    await seedSession(page)
-    await page.addInitScript(() => {
-      localStorage.setItem('mcs-connection', JSON.stringify({ baseUrl: '', apiKey: '' }))
-    })
+    await setupConnection(page)
 
     // 状态：先未启用；confirm 之后翻为已启用（模拟服务端状态迁移）
     let enabled = false
@@ -287,10 +268,7 @@ test.describe('设置页两步验证挂靠向导', () => {
   })
 
   test('已启用 → 关闭需密码与第二因子双证，成功后提示其它设备已登出', async ({ page }) => {
-    await seedSession(page)
-    await page.addInitScript(() => {
-      localStorage.setItem('mcs-connection', JSON.stringify({ baseUrl: '', apiKey: '' }))
-    })
+    await setupConnection(page)
 
     let enabled = true
     await page.route('**/api/v1/auth/totp/status', (route) =>

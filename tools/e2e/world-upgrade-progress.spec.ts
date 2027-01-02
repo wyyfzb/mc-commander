@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection as setupSession } from './connection'
 
 /**
  * 世界格式升级的进度条（数据源：同目录 mock-server.mjs 结构占位虚构数据）
@@ -11,18 +12,10 @@ import { test, expect, type Page } from '@playwright/test'
  * 不声明分组就收不到自己触发的事件；声明后也不会打进并行 spec。
  */
 const WS_GROUP = 'world-upgrade-progress'
-const CONNECTION_STORAGE = 'mcs-connection'
 const EMIT_URL = '/api/v1/instances/e2e-demo/world-upgrade/emit'
 
 async function setupConnection(page: Page) {
-  // 假 Key 运行时拼接（仓库纪律：mock 凭据不写可用字面量）；mock 不校验 X-API-Key
-  const fakeKey = ['e2e', 'mock', 'key', '0000000000'].join('-')
-  await page.addInitScript(
-    ([key, apiKey]) => {
-      localStorage.setItem(key as string, JSON.stringify({ baseUrl: '', apiKey }))
-    },
-    [CONNECTION_STORAGE, fakeKey] as const,
-  )
+  await setupSession(page)
   await page.setExtraHTTPHeaders({ 'x-mock-ws-group': WS_GROUP })
 }
 

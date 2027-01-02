@@ -70,5 +70,5 @@ E2E 与门禁不在本包内：住仓库 `tools/e2e/`（Playwright 配置 + spec
 ## 连接配置
 
 - 默认同源：dev 经 Vite proxy 转发 `/api`、`/ws`（目标 `VITE_PROXY_TARGET`，默认 `http://localhost:25566`）；生产由 Express 同源托管（`PUBLIC_DIR`）
-- 凭据双通道（**管理员会话为面板主线**）：登录后的会话令牌存 localStorage（`useAuthStore`，键 `mcs-session`，刷新/新标签页保持登录），面板地址与 API Key 存 `useConnectionStore`（键 `mcs-connection`，脚本/集成通道）
-- WS 鉴权：subprotocol `mc-commander-session.<token>`（面板主线）或 `mc-commander-apikey.<key>`
+- 管理员会话保存在 localStorage（`mcs-session`），刷新或打开新标签页仍可使用。API Key 直连只在当前页面保留密钥，`mcs-connection` 只记住面板地址。
+- WebSocket 在连接后的第一条 `auth` 消息中提交当前面板的会话令牌或 API Key，鉴权成功后才订阅。

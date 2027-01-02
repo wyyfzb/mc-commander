@@ -1,7 +1,7 @@
 /**
  * DegradationBanners —— 全局横幅组（连接降级、数据缺失与版本落后的诚实提示）
  * - 面板版本与本页构建版本不一致：这台页面加载的是旧 bundle，必须换新资产才能对上；
- *   自动重新加载，更新完成后即使人已经离开「关于」页也不会把刷新留给用户
+ *   有仅存于内存的直连密钥时由用户决定何时刷新，避免丢失尚未备份的密钥。
  * - WS 断开：已降级 HTTP 轮询 + 手动重连按钮；间隔取自 queries 的常量。文案只陈述
  *   「WS 断了」这一已知事实，不替 HTTP 侧打包票（面板是否同样不可达这里无从判定）
  * - 从未连上（冷启动即断线 / 反代未放行 Upgrade）且连接超宽限期：顶栏只会停在
@@ -32,6 +32,7 @@ export function DegradationBanners() {
   const hasConnectedOnce = useServerStore((s) => s.hasConnectedOnce)
   const status = useServerStore((s) => s.status)
   const connectionReady = useConnectionStore((s) => s.status === 'ready')
+  const keyInMemory = useConnectionStore((s) => Boolean(s.apiKey))
   // 部署兜底快照：断线文案据实区分「有无部署在途」；冷启动断线由连接宽限期兜底
   const { duplicateDeployBlocked, connectStalled } = useDeployStatusFallback()
   // 部署进度常驻：向导可关而服务端仍在跑，进度须在关窗后仍可见
@@ -41,7 +42,8 @@ export function DegradationBanners() {
   const serverVersion = health.isSuccess ? health.data : null
   const outdatedVersion =
     connectionReady && serverVersion !== __APP_VERSION__ ? serverVersion : null
-  const autoReloadBlocked = outdatedVersion !== null && hasAttemptedAutoReload(outdatedVersion)
+  const autoReloadBlocked =
+    keyInMemory || (outdatedVersion !== null && hasAttemptedAutoReload(outdatedVersion))
 
   useEffect(() => {
     if (!outdatedVersion || autoReloadBlocked) return
@@ -66,9 +68,11 @@ export function DegradationBanners() {
           <span className="flex items-center justify-between gap-3">
             <span className="min-w-0">
               <b>面板版本 v{outdatedVersion}</b> ·{' '}
-              {autoReloadBlocked
-                ? `当前页面仍是 v${__APP_VERSION__}，自动重新加载没有换上新界面`
-                : `当前页面是 v${__APP_VERSION__}，正在自动重新加载新界面…`}
+              {keyInMemory
+                ? '请先备份 API Key，再重新加载。直连需要重新输入密钥。'
+                : autoReloadBlocked
+                  ? `当前页面仍是 v${__APP_VERSION__}，自动重新加载没有换上新界面`
+                  : `当前页面是 v${__APP_VERSION__}，正在自动重新加载新界面…`}
             </span>
             {autoReloadBlocked && (
               <NoticeBannerAction onClick={() => window.location.reload()}>

@@ -75,7 +75,7 @@ describe('DegradationBanners', () => {
       hasConnectedOnce: true,
       status: { isRunning: true, capabilities: { rcon: true, msmp: false } } as never,
     })
-    useConnectionStore.setState({ status: 'ready' })
+    useConnectionStore.setState({ status: 'ready', apiKey: '' })
     useDeployStore.getState().resetDeploy()
   })
 
@@ -96,6 +96,24 @@ describe('DegradationBanners', () => {
     expect(await screen.findByText(/面板版本 v0\.0\.1/)).toBeInTheDocument()
     expect(screen.getByText(/正在自动重新加载新界面/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /重新加载|刷新/ })).not.toBeInTheDocument()
+  })
+
+  it('直连密钥在页面内时取消已安排的重载，提示备份后手动重新加载', async () => {
+    vi.useFakeTimers()
+    vi.mocked(panelApi.apiPanelHealth).mockResolvedValue('0.0.1')
+    const reload = vi.fn()
+    const arm = panelReload.scheduleAutoReload
+    vi.spyOn(panelReload, 'scheduleAutoReload').mockImplementation((version) =>
+      arm(version, { reload }),
+    )
+    renderBanners()
+    await advanceAndFlush(0)
+    expect(screen.getByText(/正在自动重新加载新界面/)).toBeInTheDocument()
+    act(() => useConnectionStore.setState({ apiKey: 'test-only' }))
+    await advanceAndFlush(panelReload.AUTO_RELOAD_DELAY_MS)
+    expect.soft(reload).not.toHaveBeenCalled()
+    expect.soft(screen.queryByText(/请先备份 API Key/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重新加载' })).toBeEnabled()
   })
 
   it('页面来源的 /health 发出阻断后取消已安排的自动重新加载', async () => {

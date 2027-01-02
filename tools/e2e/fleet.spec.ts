@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { setupConnection } from './connection'
 
 /**
  * 服务器总览（/fleet）E2E
@@ -9,16 +10,6 @@ import { test, expect, type Page } from '@playwright/test'
  *
  * mock 数据源：同目录 mock-server.mjs（1 台服务器，虚构值）。
  */
-
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
-async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-  })
-}
 
 /**
  * 「在线」列表头所在列在当前布局下是否可见（可见 ⇔ 已上列）。

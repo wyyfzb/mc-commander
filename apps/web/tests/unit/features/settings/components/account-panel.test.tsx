@@ -224,11 +224,13 @@ describe('AccountPanel 登出', () => {
     // 卡片描述承诺清「全部凭据」，那按钮就不能只对会话可达
     const user = userEvent.setup()
     const router = renderPanel()
+    expect(screen.getByText(/当前使用 API Key 直连.*刷新.*重新输入/)).toBeVisible()
     const trigger = screen.getAllByRole('button', { name: '退出登录' })[0]!
     expect(trigger).toBeEnabled()
 
     await user.click(trigger)
     const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(/登录会话.*当前页面的 API Key/)
     await user.click(within(dialog).getByRole('button', { name: '退出登录' }))
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'))

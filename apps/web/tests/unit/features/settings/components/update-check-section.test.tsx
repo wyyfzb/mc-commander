@@ -142,6 +142,7 @@ describe('面板更新检查', () => {
     await user.click(entry)
     const dialog = screen.getByRole('dialog', { name: '更新面板到 v9.9.1？' })
     expect(dialog).toHaveAccessibleDescription(/管理连接会短暂中断/)
+    expect(dialog).toHaveAccessibleDescription(/备份 API Key/)
     await user.click(screen.getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(entry).toHaveFocus()

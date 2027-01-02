@@ -3,7 +3,7 @@
  * - 两段都在，且都以 SettingsSectionCard 承载（同页只用一种区块基座）
  * - 界面外观三项（主题 / 终端自动滚动 / 命令确认）确实来自浏览器本地 store
  * - 面板连接段只输出字段：**不再套一层自带卡片**（否则区块卡里再套卡片面）
- * - 分组判据是「换设备跟不跟过来」：两段都只落 localStorage，故合并
+ * - 面板地址与界面偏好仅限本浏览器，直连 Key 仅限当前页面
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll, beforeAll } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -68,7 +68,9 @@ describe('DevicePanel 两段都在', () => {
 
   it('说明连接与外观的存储范围，区分服务端密钥轮换', () => {
     renderPanel()
-    expect(screen.getByText(/只保存在此浏览器.*重新生成.*旧 Key/)).toBeVisible()
+    expect(
+      screen.getByText(/此浏览器只保存面板地址.*刷新.*重填 API Key.*重新生成.*旧 Key/),
+    ).toBeVisible()
     expect(screen.getByText(/主题与终端.*此浏览器.*立即生效/)).toBeVisible()
   })
 

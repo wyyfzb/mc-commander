@@ -289,26 +289,22 @@ test.describe('登录页', () => {
     await page.getByRole('button', { name: /登录/ }).click()
     await expect(page).toHaveURL(/\/dashboard/)
 
-    // 造「会话 + 残留 API Key」的双凭据浏览器（只清会话时凭据仍在 → /login 被守卫弹回、人留在面板里）
-    await page.evaluate(() => {
-      const raw = localStorage.getItem('mcs-connection')
-      const cfg = raw ? (JSON.parse(raw) as { baseUrl?: string }) : {}
-      localStorage.setItem(
-        'mcs-connection',
-        JSON.stringify({ baseUrl: cfg.baseUrl ?? '', apiKey: 'e2e-mock-key-0000000000' }),
-      )
-    })
-    await page.reload()
-    await expect(page).toHaveURL(/\/dashboard/)
+    // 在同一页面用设置表单加入直连 Key；若登出只清会话，守卫会将用户弹回面板。
+    await page.goto('/settings/device')
+    await page.getByRole('textbox', { name: 'API Key' }).fill('demo')
+    await page.getByRole('button', { name: '保存连接' }).click()
+    await expect(page.getByText('面板地址已保存')).toBeVisible()
 
     await page.getByRole('button', { name: '管理员菜单' }).click()
     await page.getByRole('menuitem', { name: '退出登录' }).click()
     // 凭据全清 → requireUnconfigured 放行，真正落在登录页而不是被弹回仪表盘
     await expect(page).toHaveURL(/\/login/)
     await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
-    expect(await page.evaluate(() => localStorage.getItem('mcs-connection'))).not.toContain(
-      'e2e-mock-key',
-    )
+    await expect(page.getByText('已退出登录，当前页面的 API Key 已一并清除')).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('mcs-session'))).toBeNull()
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('mcs-connection')!))).toEqual({
+      baseUrl: '',
+    })
   })
 
   test('账号与安全面板：会话列表 + 本机徽章 + 提交改密', async ({ page }) => {

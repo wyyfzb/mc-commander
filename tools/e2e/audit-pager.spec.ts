@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { setupConnection } from './connection'
 
 /**
  * 审计页多页形态（375×812）：分页栏渲染、翻页链路与窄屏不溢出
@@ -21,16 +22,6 @@ const AUDIT_ACTIONS = [
   'BACKUP_CREATE',
   'PLAYER_KICK',
 ]
-
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
-async function setupConnection(page: import('@playwright/test').Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-  })
-}
 
 /** 与 mock-server 同口径：UTC「YYYY-MM-DD HH:MM:SS」（无 T 分隔，对齐真服务端） */
 function hoursAgo(h: number): string {

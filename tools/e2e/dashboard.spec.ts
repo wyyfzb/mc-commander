@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { test, expect, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
+import { setupConnection as setupSession } from './connection'
 
 /**
  * 仪表盘 E2E（数据源：同目录 mock-server.mjs）
@@ -12,14 +13,8 @@ function maybeShot(page: Page, name: string) {
   return process.env.E2E_SHOT ? page.screenshot({ path: path.join(SHOT_DIR, name) }) : undefined
 }
 
-/** 注入连接配置（mock 假 key，mock server 不校验）——严禁真实服务器信息 */
 async function setupConnection(page: Page) {
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      'mcs-connection',
-      JSON.stringify({ baseUrl: '', apiKey: 'e2e-mock-key-0000000000' }),
-    )
-  })
+  await setupSession(page)
   // WS 连接分组：mock 的广播按分组投递，本 spec 声明自己的分组后，并行 spec 触发的
   // 构造端点广播打不进来——通知抽屉空态依赖「一条通知都没有」，而并行 spec 的
   // deploy/upgrade 终态广播会塞进一条未读通知（实测 dashboard 因此偶发变红）。

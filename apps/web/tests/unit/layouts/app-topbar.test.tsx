@@ -261,7 +261,7 @@ describe('AppTopBar 服务器名三态', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
     expect(useConnectionStore.getState().apiKey).toBe('')
     // 文案求值必须在清凭据之前：清完再取会恒判「没清过」，本分支就永远只说「已退出登录」
-    expect(infoSpy).toHaveBeenCalledWith('已退出登录，本机保存的 API Key 已一并清除')
+    expect(infoSpy).toHaveBeenCalledWith('已退出登录，当前页面的 API Key 已一并清除')
   })
 
   it('退出登录：会话与残留 API Key 一并清除并落到 /login（只清会话会被守卫弹回）', async () => {

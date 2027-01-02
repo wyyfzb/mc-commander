@@ -416,8 +416,12 @@ describe('ConnectionForm 测试连接', () => {
 
   it.each([
     ['测试连接', '测试中...', '连接成功'],
-    ['保存连接', '保存中...', '连接配置已保存'],
-    ['重新生成', '生成中...', '新 API Key 已生成并启用，旧 Key 已失效'],
+    ['保存连接', '保存中...', '面板地址已保存'],
+    [
+      '重新生成',
+      '生成中...',
+      '新 API Key 已生成并启用，旧 Key 已失效。请在刷新或关闭页面前备份新 Key',
+    ],
   ])('%s 在途：已展开的导入区、草稿和其他操作一起锁定，完成后恢复', async (name, busy, done) => {
     const { promise: pending, resolve: release } = deferred<Response>()
     server.use(
@@ -485,6 +489,8 @@ describe('ConnectionForm 测试连接', () => {
     await verify()
     await user.type(screen.getByLabelText('面板地址'), 'example.com')
     expectCleared()
+    expect(screen.getByLabelText('API Key')).toHaveValue('')
+    await user.type(screen.getByLabelText('API Key'), 'demo')
     await verify()
     await user.type(screen.getByLabelText('API Key'), 'x')
     expectCleared()
@@ -546,7 +552,7 @@ describe('ConnectionForm 明文传输警告', () => {
 
     await user.click(screen.getByRole('button', { name: '保存连接' }))
     await user.click(await screen.findByRole('button', { name: '仍然继续' }))
-    expect(await screen.findByText('连接配置已保存')).toBeInTheDocument()
+    expect(await screen.findByText('面板地址已保存')).toBeInTheDocument()
     expect(useConnectionStore.getState().baseUrl).toBe('http://example.com:25566')
     expect(useConnectionStore.getState().apiKey).toBe('test-key-abc')
     expect(onSaved).toHaveBeenCalledTimes(1)
@@ -658,7 +664,7 @@ describe('ConnectionForm 在途离开', () => {
       expect(outcome()).toEqual({
         path: '/dashboard',
         key: 'demo',
-        stored: JSON.stringify({ baseUrl: '', apiKey: 'demo' }),
+        stored: JSON.stringify({ baseUrl: '' }),
         successes: 1,
       })
     } else {
@@ -678,7 +684,7 @@ describe('ConnectionForm 在途离开', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
-  it('设置页卸载后收到已生效的轮换，仍保留并持久化新 Key', async () => {
+  it('设置页卸载后收到已生效的轮换，仅在内存保留新 Key', async () => {
     useConnectionStore.setState({ apiKey: 'demo', status: 'ready' })
     const reply = holdResponse('apiPost')
     renderForm()
@@ -686,7 +692,7 @@ describe('ConnectionForm 在途离开', () => {
     cleanup()
     await reply()
     expect(useConnectionStore.getState().apiKey).toBe('demo-new')
-    expect(JSON.parse(localStorage.getItem('mcs-connection')!).apiKey).toBe('demo-new')
+    expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({ baseUrl: '' })
   })
 })
 
@@ -722,20 +728,20 @@ describe('ConnectionForm 保存', () => {
         expect(url).toHaveValue('panel-b.example.com/')
         expect(key).toHaveValue('demo')
         expect(hasUnsavedGuard()).toBe(true)
-        expect(screen.getByRole('alert')).toHaveTextContent('未能保存到此浏览器')
+        expect(screen.getByRole('alert')).toHaveTextContent('面板地址未能保存到此浏览器')
         expect(screen.getByRole('alert')).toHaveTextContent(label)
       } finally {
         spy.mockRestore()
       }
       await user.click(save)
-      await screen.findByText('连接配置已保存')
+      await screen.findByText('面板地址已保存')
       expect(onSaved).toHaveBeenCalledTimes(1)
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       expect(hasUnsavedGuard()).toBe(false)
       expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({
         baseUrl: 'https://panel-b.example.com',
-        apiKey: 'demo',
       })
+      expect(useConnectionStore.getState().apiKey).toBe('demo')
     },
   )
 
@@ -748,7 +754,7 @@ describe('ConnectionForm 保存', () => {
     await user.type(screen.getByLabelText('API Key'), 'test-key-abc')
     await user.click(screen.getByRole('button', { name: '保存连接' }))
 
-    expect(await screen.findByText('连接配置已保存')).toBeInTheDocument()
+    expect(await screen.findByText('面板地址已保存')).toBeInTheDocument()
     const s = useConnectionStore.getState()
     expect(s.baseUrl).toBe('https://192.168.1.100:25566')
     expect(s.apiKey).toBe('test-key-abc')
@@ -818,13 +824,14 @@ describe('ConnectionForm 登录会话凭据（有会话时 API Key 可空）', (
     await user.type(screen.getByLabelText('面板地址'), 'https://192.168.1.100:25566')
     await user.click(screen.getByRole('button', { name: '保存连接' }))
 
-    expect(await screen.findByText('连接配置已保存')).toBeInTheDocument()
+    expect(await screen.findByText('面板地址已保存')).toBeInTheDocument()
     expect(screen.queryByText('请填写 API Key')).not.toBeInTheDocument()
     expect(capturedAuth).toBe('Bearer sess-token-abc')
     expect(capturedKey).toBeNull()
     const s = useConnectionStore.getState()
     expect(s.baseUrl).toBe('https://192.168.1.100:25566')
     expect(s.apiKey).toBe('')
+    expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({ baseUrl: s.baseUrl })
     // 会话即凭据：状态行进位到已连接
     expect(s.status).toBe('ready')
     expect(onSaved).toHaveBeenCalledTimes(1)
@@ -951,7 +958,7 @@ describe('ConnectionForm 重新生成 API Key', () => {
         expect.objectContaining({ type: 'success' }),
       )
       expect(screen.getByRole('alert')).toHaveTextContent(
-        /新 API Key 已生效.*旧 Key 已失效.*未能保存到此浏览器.*备份.*保存连接/,
+        /新 API Key 已生效.*旧 Key 已失效.*面板地址未能保存到此浏览器.*备份.*保存连接/,
       )
       expect(hasUnsavedGuard()).toBe(true)
       await user.type(screen.getByLabelText('API Key'), 'x')
@@ -964,12 +971,10 @@ describe('ConnectionForm 重新生成 API Key', () => {
       spy.mockRestore()
     }
     await user.click(screen.getByRole('button', { name: '保存连接' }))
-    await screen.findByText('连接配置已保存')
+    await screen.findByText('面板地址已保存')
     expect(rotate).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({
-      baseUrl: '',
-      apiKey: 'demo-new',
-    })
+    expect(JSON.parse(localStorage.getItem('mcs-connection')!)).toEqual({ baseUrl: '' })
+    expect(useConnectionStore.getState().apiKey).toBe('demo-new')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(hasUnsavedGuard()).toBe(false)
   })
@@ -982,7 +987,11 @@ describe('ConnectionForm 重新生成 API Key', () => {
     await user.type(screen.getByLabelText('API Key'), 'old-key-abc')
     await user.click(screen.getByRole('button', { name: '重新生成' }))
 
-    expect(await screen.findByText('新 API Key 已生成并启用，旧 Key 已失效')).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        '新 API Key 已生成并启用，旧 Key 已失效。请在刷新或关闭页面前备份新 Key',
+      ),
+    ).toBeInTheDocument()
     // 输入框回填新 key
     expect(screen.getByLabelText('API Key')).toHaveValue('mcck-mock-0000-0000-0000-0001')
     // store 立即更新（旧 key 已失效，必须同步否则后续请求 401）
@@ -1102,7 +1111,7 @@ describe('ConnectionForm API Key 轮换入口的可见性', () => {
 
     expect(await screen.findByText(/部署配置已关闭 API Key 通道/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重新生成' })).not.toBeInTheDocument()
-    // 通道关闭不影响已有 Key 的粘贴与保存（Key 仍可按原样留存），只藏「生成新 Key」
+    // 通道关闭不妨碍编辑草稿，只隐藏轮换入口。
     expect(screen.getByLabelText('API Key')).toBeInTheDocument()
     // 关闭原因与恢复路径收进信息入口：正文只留状态与后果（「填了也没用」的直接解释）
     expect(screen.queryByText(/值仍保留在服务端/)).not.toBeInTheDocument()
@@ -1159,8 +1168,32 @@ describe('ConnectionForm API Key 轮换入口的可见性', () => {
     const urlInput = screen.getByLabelText('面板地址')
     await user.clear(urlInput)
     await user.type(urlInput, 'https://panel-b.example.com')
+    expect(screen.getByLabelText('API Key')).toHaveValue('')
+    await user.click(screen.getByLabelText('API Key'))
+    await user.paste('demo')
     expect(await screen.findByText(/部署配置已关闭 API Key 通道/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重新生成' })).not.toBeInTheDocument()
+  })
+
+  it('粘贴导入切换地址时，防抖期间不把新 Key 送到原面板', async () => {
+    const panelA = 'https://panel-a.example.com'
+    const panelB = 'https://panel-b.example.com'
+    const targets: string[] = []
+    server.use(
+      http.get('*/api/v1/auth/capabilities', ({ request }) => {
+        if (request.headers.has('X-API-Key')) targets.push(new URL(request.url).origin)
+        return okEnvelope({ apiKeyEnabled: false })
+      }),
+    )
+    useConnectionStore.setState({ baseUrl: panelA, apiKey: '' })
+    const user = userEvent.setup()
+    const { queryClient } = renderForm()
+    await user.click(screen.getByRole('button', { name: '粘贴导入' }))
+    await user.click(screen.getByLabelText('粘贴连接配置'))
+    await user.paste(`面板地址: ${panelB}\nAPI Key: demo`)
+    await user.click(screen.getByRole('button', { name: '填入表单' }))
+    await waitCapabilitiesSettled(queryClient, panelB)
+    expect(targets).toEqual([panelB])
   })
 
   /**
@@ -1193,7 +1226,11 @@ describe('ConnectionForm API Key 轮换入口的可见性', () => {
     expect(rotate).toBeEnabled()
     // 「可操作」：入口不只是画出来，点下去仍走真实轮换链路
     await user.click(rotate)
-    expect(await screen.findByText('新 API Key 已生成并启用，旧 Key 已失效')).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        '新 API Key 已生成并启用，旧 Key 已失效。请在刷新或关闭页面前备份新 Key',
+      ),
+    ).toBeInTheDocument()
   })
 })
 
@@ -1374,6 +1411,7 @@ describe('ConnectionForm 复制 / 粘贴导入', () => {
 
     await waitFor(() => expect(written).toHaveLength(1))
     expect(written[0]).toBe('面板地址: https://panel-a.example.com')
+    expect(screen.getByText('仅复制了面板地址，不含登录凭据。')).toBeInTheDocument()
   })
 
   it.each([

@@ -59,9 +59,12 @@ describe('installSessionExpiryHandler 接线', () => {
 
     expect(useConnectionStore.getState().status).toBe('ready')
     expect(navigate).not.toHaveBeenCalled()
-    expect(infoSpy).toHaveBeenCalledWith('登录会话已过期，已转为使用本机保存的 API Key', {
-      id: 'session-expired-key-fallback',
-    })
+    expect(infoSpy).toHaveBeenCalledWith(
+      '登录会话已过期，已改用当前页面的 API Key，刷新后需重新登录或直连',
+      {
+        id: 'session-expired-key-fallback',
+      },
+    )
   })
 
   it('凭据已清空：带 returnTo 跳登录页', () => {
